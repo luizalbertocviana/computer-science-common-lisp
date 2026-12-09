@@ -7541,15 +7541,649 @@ Every library defines a package, and a name conflict is the most common load-tim
 
 ---
 
+# Chapter 13: Lists and Cons Cells
+
+## 13.1 Learning objectives
+
+* describe a list as a chain of cons cells, and distinguish **proper**, **dotted**, and **circular** lists by their structure;
+* use `eq` on cells to *see* structure sharing, and predict which operations share, copy, or destroy cells;
+* write a persistent update that shares the unchanged tail, and test that it never touches its input;
+* explain exactly what `nconc`, `nreverse`, `delete`, and `sort` do to their arguments, and why the result must always be used;
+* detect a cycle in constant space (Floyd's tortoise and hare), compute where it starts and how long it is, and prove the algorithm correct;
+* choose between association lists and property lists, and predict shadowing;
+* state what a cons costs in memory, and what garbage collection does with an unreachable one.
+
+## 13.2 Motivation
+
+The cons cell is the one data structure Lisp cannot do without: source code, lists, trees, association tables, and the environments of the evaluator of Chapter 12 are all built from it. Because a cell is an *object with identity*, two lists can share part of their structure, a function can destroy its argument, and a list can be its own tail. Those three facts explain a large share of the bugs that newcomers meet (a list that "changed by itself", a variable that lost elements, a loop that never ends), and each is easy to reproduce and easy to test once the model is clear.
+
+## 13.3 Intuitive explanation
+
+A **cons cell** is a pair of two pointers, the *car* and the *cdr*. A list is a cell whose cdr is another list, or `nil`:
+
+```mermaid
+flowchart LR
+    L["(1 2 3)"] --> C1["cons"]
+    C1 -- car --> A1["1"]
+    C1 -- cdr --> C2["cons"]
+    C2 -- car --> A2["2"]
+    C2 -- cdr --> C3["cons"]
+    C3 -- car --> A3["3"]
+    C3 -- cdr --> N["nil"]
+```
+
+`(cons 0 old)` makes **one** new cell and points its cdr at `old`; nothing is copied. So `old` and the new list *share* every cell of `old`:
+
+```mermaid
+flowchart LR
+    NEW["new = (0 1 2 3)"] --> N0["cons 0"]
+    N0 -- cdr --> OLDC["cons 1"]
+    OLD["old = (1 2 3)"] --> OLDC
+    OLDC -- cdr --> R["cons 2 -> cons 3 -> nil"]
+```
+
+This is why prepending is cheap and why lists are *persistent*: the old list is still intact. It is also why a destructive operation on one list can change another.
+
+## 13.4 Formal definition
+
+A **cons cell** is a mutable pair `(car, cdr)` with identity (`eq`). The set of **S-expressions** over atoms A is the least set containing A and every cell whose car and cdr are S-expressions (Chapter 11); with sharing and cycles allowed, it is better described as a *directed graph* in which every cell node has out-degree two.
+
+Starting from an object `x`, let `x₀ = x` and `x_{i+1} = cdr(x_i)` while `x_i` is a cell. Then:
+
+* `x` is a **proper list** if the sequence ends at `nil`;
+* a **dotted list** if it ends at an atom other than `nil` (including `x` itself being a non-`nil` atom: zero cells);
+* a **circular list** if the sequence never ends, which happens exactly when some `x_i = x_j` with `i < j`.
+
+For a circular list let **μ** be the least index of a cell that repeats, and **λ** the least positive j - i with `x_i = x_j` (the cycle length). A non-circular list has *n* cells, and we write μ = n, λ = 0.
+
+## 13.5 Mathematical foundations
+
+* **Identity versus equality.** `eq` is identity of the cell; `equal` is structural equality, which for two cells is equality of their cars and of their cdrs. `equal` **does not terminate on circular lists** (it walks forever): it is a total function only on acyclic structure. Everything in this chapter that must work on circular input (`list-shape`, `count-distinct-conses`) therefore remembers or compares *cells*, not contents.
+* **Persistence.** If an operation never modifies a cell after creating it, every list ever built remains valid, and structure can be shared freely. The sharing is *safe exactly as long as nobody mutates a shared cell*, which is why destructive operations are the dangerous part of the language.
+* **Floyd's cycle detection.** Run a *tortoise* one step at a time and a *hare* two steps at a time. If the list is not circular, the hare reaches an atom. If it is circular, both enter the cycle after μ steps, and then the hare gains one cell per step on the tortoise, so they meet. Proof of the meeting point: after *i* tortoise steps the hare has made 2*i*. Both are in the cycle once *i* ≥ μ, and they are at the same cell when 2*i* ≡ *i* (mod λ), that is when λ divides *i*. The first such *i* ≥ μ exists and is at most μ + λ, so the loop ends. At that meeting, the tortoise has made *i* = *k*λ steps, so its offset into the cycle is (*i* - μ) mod λ = (-μ) mod λ; moving **μ** more steps from there reaches offset 0, the **first cell of the cycle**. A pointer started at the head also reaches the first cell of the cycle after μ steps. So moving one pointer from the head and one from the meeting point, one step at a time, they meet exactly at the cycle's first cell, and the number of steps counted is μ. Walking once around from that cell counts λ.
+* **Space.** Floyd uses two pointers and a counter: O(1) extra space. The obvious alternative, remembering every visited cell in a hash table, uses O(μ + λ).
+
+## 13.6 How it works: pseudocode
+
+```text
+SHAPE(x):                                 -- Floyd; returns (shape, μ, λ)
+    slow ← x;  fast ← x
+    loop:
+        repeat twice:
+            if fast is a cell: fast ← cdr(fast)
+            else:              return (proper or dotted by the atom, #cells, 0)
+        slow ← cdr(slow)
+        if slow = fast: break              -- both inside the cycle
+    μ ← 0;  start ← x
+    while start ≠ fast:                    -- walk from the head and from the meeting point
+        start ← cdr(start);  fast ← cdr(fast);  μ ← μ + 1
+    λ ← 1
+    for p ← cdr(start);  p ≠ start;  p ← cdr(p):  λ ← λ + 1
+    return (circular, μ, λ)
+
+LIST-SET-NTH(list, n, v):                 -- persistent update
+    if n = 0:  return cons(v, cdr(list))   -- the tail is shared
+    return cons(car(list), LIST-SET-NTH(cdr(list), n - 1, v))
+
+NREVERSE(list):                           -- in place: turn every cdr around
+    previous ← nil
+    while list is a cell:
+        next ← cdr(list);  cdr(list) ← previous;  previous ← list;  list ← next
+    return previous
+```
+
+## 13.7 Common Lisp implementation: shape detection
+
+`list-conses` gives the cells of a list as a fresh list; it is the tool the later tests use to talk about *which cells* a result is made of. It is safe on dotted lists and **not** safe on circular ones, which is what `list-shape` is for.
+
+`list-shape` is the pseudocode above. `list-shape-oracle` is the brute-force alternative (a hash table of visited cells) and exists only to test it. `make-shaped-list` builds exactly the structure we ask for, including the cell a cycle returns to.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(in-package :cs)
+(defun list-conses (list)
+  "The conses of LIST in order, as a fresh list. Stops at the first non-cons, so it is safe
+on dotted lists and NOT safe on circular ones."
+  (loop for tail = list then (cdr tail)
+        while (consp tail)
+        collect tail))
+
+(defun non-circular-shape (object)
+  (let ((count 0) (tail object))
+    (loop while (consp tail) do (incf count) (setf tail (cdr tail)))
+    (values (if (null tail) :proper :dotted) count 0)))
+
+(defun list-shape (object)
+  "Floyd's tortoise and hare. Returns (values SHAPE MU LAMBDA): SHAPE is :PROPER, :DOTTED or
+:CIRCULAR; MU is the number of conses before the cycle starts (all of them when there is no
+cycle); LAMBDA is the length of the cycle (0 when there is none). Constant extra space."
+  (let ((slow object) (fast object))
+    (loop
+      (dotimes (i 2)
+        (declare (ignorable i))
+        (if (consp fast)
+            (setf fast (cdr fast))
+            (return-from list-shape (non-circular-shape object))))
+      (setf slow (cdr slow))
+      (when (eq slow fast) (return)))
+    ;; SLOW and FAST are now both inside the cycle. Walking one from the start and the
+    ;; other from the meeting point, one step at a time, they meet at the cycle's first cons.
+    (let ((mu 0) (start object))
+      (loop until (eq start fast)
+            do (setf start (cdr start) fast (cdr fast))
+               (incf mu))
+      (let ((cycle-length 1))
+        (loop for tail = (cdr start) then (cdr tail)
+              until (eq tail start)
+              do (incf cycle-length))
+        (values :circular mu cycle-length)))))
+
+(defun list-shape-oracle (object)
+  "The same answer by brute force: remember every cons visited (linear space)."
+  (let ((seen (make-hash-table :test 'eq)) (index 0) (x object))
+    (loop
+      (cond ((not (consp x))
+             (return (values (if (null x) :proper :dotted) index 0)))
+            ((gethash x seen)
+             (return (values :circular (gethash x seen) (- index (gethash x seen)))))
+            (t (setf (gethash x seen) index)
+               (incf index)
+               (setf x (cdr x)))))))
+
+(defun make-shaped-list (n tail)
+  "N fresh conses whose cars are 0..N-1. TAIL is NIL (proper), any atom (dotted), or
+(:CYCLE K), which links the last cdr to the cons number K."
+  (let ((cells (loop for i below n collect (cons i nil))))
+    (loop for (cell next) on cells
+          do (setf (cdr cell) next))
+    (when cells
+      (let ((last (car (last cells))))
+        (cond ((and (consp tail) (eq (first tail) :cycle))
+               (setf (cdr last) (nth (second tail) cells)))
+              (t (setf (cdr last) tail)))))
+    (if cells (first cells) tail)))
+
+(defun gen-shaped-list ()
+  (lambda (rng)
+    (let ((n (random-below rng 9)))
+      (make-shaped-list
+       n
+       (case (random-below rng 3)
+         (0 nil)
+         (1 :end)
+         (t (if (zerop n) nil (list :cycle (random-below rng n)))))))))
+```
+
+The test compares `list-shape` with the oracle on 500 random structures: proper lists, dotted lists, and circular lists with the loop-back point chosen at random. It also requires that the generator reaches all three shapes, that more than twenty cycles start after the head (μ > 0), and that more than twenty are longer than one cell; a mutation run showed that without those two requirements a generator that always looped back to the first cell was not noticed.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-list-shape
+  (check (equal (multiple-value-list (list-shape nil)) '(:proper 0 0)))
+  (check (equal (multiple-value-list (list-shape '(1 2 3))) '(:proper 3 0)))
+  (check (equal (multiple-value-list (list-shape '(1 2 . 3))) '(:dotted 2 0)))
+  (check (equal (multiple-value-list (list-shape 5)) '(:dotted 0 0)))
+  (let ((one (list 1)))
+    (setf (cdr one) one)
+    (check (equal (multiple-value-list (list-shape one)) '(:circular 0 1))))
+  (let ((l (list 1 2 3 4 5)))
+    (setf (cdr (last l)) (cdddr l))          ; the last cdr points back to the 4th cons
+    (check (equal (multiple-value-list (list-shape l)) '(:circular 3 2))))
+  (check (equal (multiple-value-list (list-shape (make-shaped-list 4 '(:cycle 0))))
+                '(:circular 0 4))))
+
+(deftest test-list-shape-against-the-oracle
+  (let ((*property-trials* 500) (kinds '()) (deep-cycles 0) (long-cycles 0))
+    (check (for-all ((x (gen-shaped-list)))
+             (let ((mine (multiple-value-list (list-shape x)))
+                   (reference (multiple-value-list (list-shape-oracle x))))
+               (pushnew (first mine) kinds)
+               (when (and (eq (first mine) :circular) (> (second mine) 0)) (incf deep-cycles))
+               (when (and (eq (first mine) :circular) (> (third mine) 1)) (incf long-cycles))
+               (equal mine reference))))
+    ;; the generator must reach all three shapes, cycles that start AFTER the head (mu > 0),
+    ;; and cycles longer than one cell, or the comparison would miss whole classes of error
+    (check (= (length kinds) 3))
+    (check (> deep-cycles 20))
+    (check (> long-cycles 20))))
+```
+
+## 13.8 Structure sharing, shown with `eq`
+
+`common-tail` finds the first tail two proper lists have in common, by aligning them from the end. `list-set-nth` is the persistent update of §13.6.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(defun common-tail (a b)
+  "The first tail of proper list A that is EQ to a tail of proper list B, or NIL."
+  (let ((la (length a)) (lb (length b)))
+    (let ((a (nthcdr (max 0 (- la lb)) a))
+          (b (nthcdr (max 0 (- lb la)) b)))
+      ;; both lists now have the same length, so if they never become EQ they reach NIL
+      ;; together, and A is then NIL: the answer is A in every case
+      (loop until (or (eq a b) (null a))
+            do (setf a (cdr a) b (cdr b)))
+      a)))
+
+(defun list-set-nth (list n value)
+  "A NEW list equal to LIST with element N replaced by VALUE. LIST is not modified; the
+cons cells after position N are SHARED with LIST, the ones up to N are fresh."
+  (cond ((atom list) (error "Index out of range"))
+        ((zerop n) (cons value (cdr list)))
+        (t (cons (car list) (list-set-nth (cdr list) (1- n) value)))))
+(defun random-int-list (rng &optional (max-length 8) (range 5))
+  (loop repeat (random-below rng (1+ max-length))
+        collect (random-below rng (1+ range))))
+```
+
+The tests establish, with `eq`, the facts that the standard guarantees: `cons` does not copy; `append` **copies every argument but the last and shares the last**; `copy-list` copies the spine but not the elements; `copy-tree` copies every cell. The persistent update is tested twice: on examples, and as a property on random lists against a model (an ordinary copy followed by `(setf (nth n copy) v)`), checking that the input is untouched, that the cells *after* position `n` are shared, and that the cells up to `n` are fresh.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-structure-sharing
+  ;; CONS never copies its arguments
+  (let* ((old (list 2 3)) (new (cons 1 old)))
+    (check (eq (cdr new) old))
+    (check (equal new '(1 2 3))))
+  ;; common-tail finds the shared part and ignores equal-but-separate structure
+  (let* ((shared (list 3 4)) (a (cons 1 (cons 2 shared))) (b (cons 9 shared)))
+    (check (eq (common-tail a b) shared))
+    (check (null (common-tail (list 1 2) (list 1 2))))
+    (check (eq (common-tail a a) a))
+    (check (null (common-tail nil b))))
+  ;; APPEND copies every list but the last, and SHARES the last
+  (let* ((a (list 1 2)) (b (list 3 4)) (r (append a b)))
+    (check (equal r '(1 2 3 4)))
+    (check (eq (nthcdr 2 r) b))                      ; the last argument is shared
+    (check (not (eq r a)))
+    (check (not (eq (cdr r) (cdr a))))               ; the first argument is copied
+    (check (equal a '(1 2))))
+  ;; COPY-LIST copies the spine, not the elements; COPY-TREE copies every cons
+  (let* ((inner (list 'x)) (l (list inner 2)))
+    (check (eq (first (copy-list l)) inner))
+    (check (not (eq (cdr (copy-list l)) (cdr l))))
+    (check (not (eq (first (copy-tree l)) inner)))
+    (check (equal (copy-tree l) l)))
+  ;; a persistent update
+  (let* ((old (list 1 2 3 4)) (new (list-set-nth old 1 :b)))
+    (check (equal old '(1 2 3 4)))
+    (check (equal new '(1 :b 3 4)))
+    (check (eq (nthcdr 2 new) (nthcdr 2 old)))       ; the tail after the change is shared
+    (check (not (eq (cdr new) (cdr old))))
+    (check (not (eq new old))))
+  (check (handler-case (progn (list-set-nth (list 1 2) 5 :x) nil) (error () t))))
+
+(deftest test-persistent-update-property
+  (check (for-all ((l (lambda (rng) (loop repeat (1+ (random-below rng 7)) collect (random-below rng 9))))
+                   (n (gen-integer 0 6))
+                   (v (gen-integer 10 19)))
+           (or (>= n (length l))
+               (let* ((before (copy-list l))
+                      (new (list-set-nth l n v))
+                      (model (let ((c (copy-list l))) (setf (nth n c) v) c)))
+                 (and (equal new model)
+                      (equal l before)                                   ; input untouched
+                      (eq (nthcdr (1+ n) new) (nthcdr (1+ n) l))         ; tail shared
+                      (loop for i from 0 to n                             ; prefix fresh
+                            never (eq (nthcdr i new) (nthcdr i l)))))))))
+```
+
+## 13.9 Destructive operations
+
+A destructive operation reuses the cells of its arguments instead of allocating new ones. The standard permits it to do so for `nconc`, `nreverse`, `delete`, `sort`, and a few others, and says that the *only* safe way to use them is to use the **returned value** and to treat the old variable as garbage. What actually happens to the old variable is implementation-specific; the tests record what SBCL does, and label each such expectation.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-destructive-operations
+  ;; NCONC links the LAST cdr of every list but the last: the arguments change
+  (let* ((a (list 1 2)) (b (list 3)))
+    (check (eq (nconc a b) a))
+    (check (equal a '(1 2 3)))
+    (check (eq (cddr a) b)))
+  (check (null (nconc)))
+  (check (equal (nconc nil (list 1) nil (list 2)) '(1 2)))
+  ;; NCONC on a list and itself makes a circle
+  (let ((l (list 1 2)))
+    (nconc l l)
+    (check (equal (multiple-value-list (list-shape l)) '(:circular 0 2))))
+  ;; RPLACA and RPLACD return the cons, and modify it in place
+  (let ((c (cons 1 2)))
+    (check (eq (rplaca c :a) c))
+    (check (eq (rplacd c :d) c))
+    (check (equal c '(:a . :d))))
+  ;; REMOVE never changes its argument; DELETE may
+  (let* ((l (list 1 2 3)) (r (remove 2 l)))
+    (check (equal l '(1 2 3)))
+    (check (equal r '(1 3))))
+  (let* ((l (list 1 2 3)) (r (delete 2 l)))
+    (check (equal r '(1 3)))
+    ;; SBCL (typical, not guaranteed by the standard): the old variable sees the splice
+    (check (equal l '(1 3))))
+  (let* ((l (list 1 2 3)) (r (delete 1 l)))
+    (check (equal r '(2 3)))
+    ;; deleting the FIRST element: the result is the old tail, and L still looks complete.
+    ;; This is why the idiom is (setf l (delete ... l)) and never a bare (delete ... l).
+    (check (equal l '(1 2 3))))
+  ;; NREVERSE: the result is the new head; the old variable now points to what was the first
+  ;; cons, which is the LAST of the result (SBCL's behavior; the standard says nothing)
+  (let* ((l (list 1 2 3)) (r (nreverse l)))
+    (check (equal r '(3 2 1)))
+    (check (equal l '(1)))
+    (check (eq l (last r))))
+  ;; SORT on a list returns the sorted list; the old variable is NOT the sorted list
+  (let* ((l (list 3 1 2)) (r (sort l #'<)))
+    (check (equal r '(1 2 3))))
+  ;; the safe pattern: copy first
+  (let* ((l (list 3 1 2)) (r (sort (copy-list l) #'<)))
+    (check (equal l '(3 1 2)))
+    (check (equal r '(1 2 3)))))
+```
+
+Three of those results are worth memorizing:
+
+* `(delete 1 l)` when `1` is the first element returns the old tail, and **`l` still looks complete**; `(delete 2 l)` splices the cell out and `l` now misses the `2`. The same call can therefore appear to work or not depending on the data. The idiom that is always right is `(setf l (delete x l))`; Exercise 8 turns it into a macro.
+* `nreverse` leaves the variable pointing at what was the *first* cell and is now the *last*, so using `l` afterwards sees `(1)`.
+* `nconc` of a list with itself builds a circular list, which `list-shape` identifies as μ = 0, λ = 2.
+
+The second test states a stronger fact about SBCL: `nreverse` and `delete` allocate **no new cells**; the result is made of the same cells, checked as a property on random lists.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-destructive-operations-reuse-cells
+  ;; NREVERSE and DELETE allocate no new conses on SBCL: the result is made of the same cells
+  (check (for-all ((l (lambda (rng) (random-int-list rng 8 9))))
+           (let* ((original (copy-list l))
+                  (cells (list-conses original))
+                  (result (nreverse original)))
+             (and (equal result (reverse l))
+                  (every (lambda (c) (member c cells :test #'eq)) (list-conses result))
+                  (= (length cells) (length (list-conses result)))))))
+  (check (for-all ((l (lambda (rng) (random-int-list rng 8 3))))
+           (let* ((original (copy-list l))
+                  (cells (list-conses original))
+                  (result (delete 1 original)))
+             (and (equal result (remove 1 l))
+                  (every (lambda (c) (member c cells :test #'eq)) (list-conses result)))))))
+```
+
+**The literal-constant trap.** A quoted list in source code is a constant of the program, and modifying it is undefined. SBCL notices when it can: compiling `(setf (car l) :x)` where `l` is bound to a quoted list prints a warning (`Destructive function ... called on constant data`; this appeared while building Chapter 12's solutions, and the solution was rewritten). The tests in this chapter therefore build every list they mutate with `list` or `copy-list`.
+
+## 13.10 Association lists and property lists
+
+An **association list** is a list of pairs, searched from the front, so a newer pair *shadows* an older one without removing it. A **property list** is a flat list of alternating keys and values, and `getf` is its lookup.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-association-and-property-lists
+  ;; ACONS conses a pair on the FRONT, so a newer pair shadows an older one; the older one
+  ;; is still there, and dropping the newer pair uncovers it
+  (let ((a (acons :x 1 (acons :x 2 (acons :y 3 nil)))))
+    (check (equal (assoc :x a) '(:x . 1)))
+    (check (equal (assoc :x (cdr a)) '(:x . 2)))
+    (check (equal (assoc :y a) '(:y . 3)))
+    (check (null (assoc :z a)))
+    (check (equal (rassoc 3 a) '(:y . 3)))
+    (check (= (length a) 3)))
+  ;; the default test is EQL: strings are not found, unless a :TEST says so
+  ;; (the strings are built at run time: identical string LITERALS in one file may be merged
+  ;; by COMPILE-FILE into a single object, which would make them EQL: see section 13.10)
+  (check (null (assoc (copy-seq "a") (list (cons (copy-seq "a") 1)))))
+  (check (equal (assoc (copy-seq "a") (list (cons (copy-seq "a") 1)) :test #'string=) '("a" . 1)))
+  ;; COPY-ALIST copies the pairs too, so changing a pair in the copy leaves the original alone
+  (let* ((a (list (cons :k 1))) (c (copy-alist a)))
+    (setf (cdr (first c)) 99)
+    (check (equal a '((:k . 1))))
+    (check (equal c '((:k . 99)))))
+  ;; a plist is a flat list of alternating keys and values
+  (let ((p (list :a 1 :b 2)))
+    (check (eql (getf p :b) 2))
+    (check (eq (getf p :z :missing) :missing))
+    (setf (getf p :c) 3)                     ; a NEW key goes on the FRONT
+    (check (equal p '(:c 3 :a 1 :b 2)))
+    (setf (getf p :a) 10)                    ; an existing key is changed in place
+    (check (equal p '(:c 3 :a 10 :b 2)))
+    (check (remf p :a))
+    (check (equal p '(:c 3 :b 2)))
+    (check (not (remf p :nothing))))
+  ;; ASSOC skips NIL elements of an alist, but a plist cannot hold a NIL key safely:
+  (check (equal (assoc :a (list nil (cons :a 1))) '(:a . 1))))
+```
+
+Two traps are tested. `assoc` compares with `eql`, so two *different string objects* with the same text do not match, and the `:test` argument is required. (This test failed under `compile-file` the first time: with the literal `"a"` written twice, SBCL's file compiler merged the two literals into one object, which *is* `eql` to itself, so `assoc` found it. The standard allows the file compiler to coalesce similar constants. A test of identity must build its strings at run time, which is what `copy-seq` does here; it passed under `load` and failed under `compile-file`, the only difference between the two modes.) And `(setf (getf p :new) v)` puts a new key at the **front** of the plist, while an existing key is changed in place.
+
+## 13.11 Property tests against a model
+
+The standard functions are tested against simple models of themselves on random lists of small integers (small so that duplicates occur): `append` against `concatenate`, `reverse` against an explicit loop, `remove` against a filtering loop, `ldiff`/`tailp`/`butlast`/`last` against `subseq`, and sorting for being a permutation, ordered, and **stable** (equal keys keep their input order). Every property also checks that the inputs were not modified.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(deftest test-list-functions-against-a-model
+  (check (for-all ((a (lambda (rng) (random-int-list rng)))
+                    (b (lambda (rng) (random-int-list rng))))
+           (let ((a0 (copy-list a)) (b0 (copy-list b)))
+             (and (equal (append a b) (concatenate 'list a b))
+                  (equal (reverse a) (let ((out '())) (dolist (x a out) (push x out))))
+                  (eq (nthcdr (length a) (append a b)) b)              ; the last is shared
+                  (equal a a0) (equal b b0)                            ; inputs untouched
+                  (= (length (append a b)) (+ (length a) (length b)))
+                  (equal (reverse (reverse a)) a)
+                  (equal (reverse (append a b)) (append (reverse b) (reverse a)))))))
+  (check (for-all ((l (lambda (rng) (random-int-list rng 8 4)))
+                    (k (gen-integer 0 9)))
+           (let ((before (copy-list l)))
+             (and (equal (remove k l) (loop for x in l unless (eql x k) collect x))
+                  (equal l before)
+                  (<= (length (remove k l)) (length l))
+                  (not (member k (remove k l)))))))
+  (check (for-all ((l (lambda (rng) (random-int-list rng)))
+                    (k (gen-integer 0 9)))
+           (let ((tail (nthcdr k l)))
+             (and (tailp tail l)
+                  (equal (ldiff l tail) (subseq l 0 (min k (length l))))
+                  (equal (append (ldiff l tail) tail) l)
+                  (or (null l) (equal (append (butlast l) (last l)) l))
+                  (equal (length (last l 2)) (min 2 (length l)))))))
+  ;; sorting: a permutation, in order, and stable
+  (check (for-all ((l (lambda (rng) (random-int-list rng 10 6))))
+           (let* ((pairs (loop for x in l for i from 0 collect (cons x i)))
+                  (sorted (stable-sort (copy-list pairs) #'< :key #'car)))
+             (and (equal (sort (copy-list (mapcar #'car pairs)) #'<) (mapcar #'car sorted))
+                  (equal (sort (copy-list sorted) #'< :key #'cdr) pairs)     ; a permutation
+                  (loop for (x y) on sorted
+                        while y
+                        always (or (< (car x) (car y))
+                                   (and (= (car x) (car y)) (< (cdr x) (cdr y)))))))))
+  ;; the copies: EQUAL but not EQ
+  (check (for-all ((l (lambda (rng) (random-int-list rng))))
+           (or (null l)
+               (let ((c (copy-list l)))
+                 (and (equal c l) (not (eq c l))
+                      (or (null (cdr l)) (not (eq (cdr c) (cdr l))))      ; (cdr of a 1-list is NIL)
+                      (tree-equal c l)))))))
+```
+
+## 13.12 Memory: what a cons costs
+
+A cell is two machine words. On 64-bit SBCL that is 16 bytes, which `bytes-per-cons` measures by consing a 200,000-element list and dividing the growth of the allocation counter (`sb-ext:get-bytes-consed`, SBCL-specific). The measurement gave 15.93 bytes per cell (the counter is slightly coarse), so the test accepts 15 to 17.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(defvar *list-sink* nil)
+
+(defun bytes-per-cons (&optional (n 200000))
+  "SBCL-SPECIFIC: bytes allocated per cons, measured by consing a fresh N-element list.
+The list is stored in *LIST-SINK* so the compiler cannot discard it."
+  (let ((before (sb-ext:get-bytes-consed)))
+    (setf *list-sink* (make-list n))
+    (let ((after (sb-ext:get-bytes-consed)))
+      (setf *list-sink* nil)
+      (/ (- after before) n))))
+(deftest test-a-cons-costs-two-words
+  ;; two 8-byte words on a 64-bit SBCL: 16 bytes. The counter is slightly coarse (a
+  ;; measurement of 200,000 conses gave 15.93), so the check allows 15 to 17; it is a
+  ;; statement about SBCL on x86-64 only.
+  (check (= (integer-length most-positive-fixnum) 62))       ; 64-bit words
+  (let ((measured (bytes-per-cons)))
+    (check (<= 15 measured 17))))
+```
+
+**Garbage collection (explanation, not tested).** A cell that no live variable, closure, or other reachable object points to can be reclaimed by the collector. Reachability is a property of the *graph*, which is why sharing matters: a long list stays alive as long as *any* reference to *any of its cells* exists, and holding a pointer to the last cell of a million-element list keeps only that cell alive, but holding the first keeps all of them. I did not write a test that observes collection directly: whether a particular object has been reclaimed at a given moment depends on the collector and on conservative stack scanning, and a test of it would be flaky.
+
+## 13.13 Iterating over cells: `map-conses` and `do-conses`
+
+`dolist` visits elements; `loop for x on l` visits cells, and so does `maplist`. `map-conses` is the function that visits cells and *refuses* a circular list instead of running forever (one constant-space pass first). `do-conses` is a thin macro on top of it that binds a variable the caller names and establishes a `nil` block, so `(return)` works.
+
+```lisp
+;;; [tested] lisp/ch13-lists.lisp
+(defun map-conses (function list)
+  "Call FUNCTION on each cons of LIST, in order. A dotted tail is ignored (as in LOOP ... ON);
+a CIRCULAR list is refused with an error (checked first, in one pass of constant space)."
+  (when (eq (list-shape list) :circular)
+    (error "MAP-CONSES: the list is circular"))
+  (loop for tail = list then (cdr tail)
+        while (consp tail)
+        do (funcall function tail))
+  nil)
+
+(defmacro do-conses ((variable list &optional result) &body body)
+  "Iterate VARIABLE over the conses of LIST (not the elements); (RETURN) exits early."
+  `(block nil
+     (map-conses (lambda (,variable) ,@body) ,list)
+     ,result))
+(deftest test-do-conses
+  (let ((l (list 1 2 3)))
+    (check (equal (let ((out '())) (do-conses (c l) (push (car c) out)) (nreverse out)) '(1 2 3)))
+    ;; the variable is the CONS, so it can be modified in place
+    (do-conses (c l) (setf (car c) (* 10 (car c))))
+    (check (equal l '(10 20 30)))
+    (check (equal (let ((out '())) (do-conses (c l) (push (length c) out)) (nreverse out)) '(3 2 1))))
+  ;; result form, early return, dotted list, empty list
+  (check (eq (do-conses (c (list 1) :done) (declare (ignorable c))) :done))
+  (check (eql (do-conses (c (list 1 2 3)) (when (= (car c) 2) (return (car c)))) 2))
+  (check (equal (let ((out '())) (do-conses (c '(1 2 . 3)) (push (car c) out)) out) '(2 1)))
+  (check (null (let ((out '())) (do-conses (c nil) (push c out)) out)))
+  ;; same visits as LOOP ... ON
+  (check (for-all ((l (lambda (rng) (random-int-list rng))))
+           (equal (let ((out '())) (do-conses (c l) (push c out)) (nreverse out))
+                  (loop for tail on l collect tail))))
+  ;; a circular list is an error, not an endless loop
+  (check (handler-case (progn (do-conses (c (make-shaped-list 3 '(:cycle 1)))
+                                (declare (ignorable c)))
+                              nil)
+           (error () t)))
+  ;; the list form is evaluated exactly once, and a user variable named like the internals is safe
+  (let ((count 0) (tail 7))
+    (do-conses (c (progn (incf count) (list 1 2))) (declare (ignorable c)))
+    (check (= count 1))
+    (check (= tail 7))))
+```
+
+## 13.14 Correctness
+
+* **`list-shape`** is the algorithm of §13.5, whose proof is given there, and is compared with a brute-force oracle on 500 random structures covering all three shapes (the test asserts that all three occur). Specific cases (the empty list, an atom, a one-cell cycle, a cycle with a tail) are checked by hand-computed μ and λ.
+* **Sharing and copying.** Every claim in §13.8 is a statement about `eq` of specific cells, tested on constructed examples; the persistent update is also a property over random lists and indices.
+* **Destructive operations.** The guaranteed behavior (`nconc` links the last cdr; `append` shares its last argument; `remove` does not modify) is tested; SBCL's *unspecified* behavior (what `l` points to after `delete` or `nreverse`, that no new cells are allocated) is tested and labeled as SBCL's.
+* **Models.** Each model test also checks that inputs are unchanged. The generators use small ranges so that duplicates, empty lists, and one-element lists all occur.
+* **Not covered.** `equal` and `tree-equal` on shared structure of large size; `sort` on lists in implementations other than SBCL; vectors (Chapter 14 onward); weak pointers and finalizers; concurrent modification.
+
+## 13.15 Complexity
+
+| Operation | Time | Extra space |
+|---|---|---|
+| `cons`, `car`, `cdr`, `rplaca`, `rplacd` | O(1) | O(1) (a new cell for `cons`) |
+| `length`, `last`, `nth n`, `nthcdr n` | O(n) | O(1) |
+| `append a b` | O(length a) | O(length a) fresh cells; the last argument is shared |
+| `nconc a b`, `nreverse` | O(length a), O(n) | O(1): no new cells |
+| `reverse`, `copy-list`, `remove` | O(n) | O(n) |
+| `list-set-nth l n v` | O(n) | O(n) fresh cells; the tail after n is shared |
+| `list-shape` (Floyd) | O(μ + λ) | O(1) |
+| `list-shape-oracle` | O(μ + λ) expected | O(μ + λ) |
+| `assoc`, `member`, `getf` | O(n) | O(1) |
+| `sort`, `stable-sort` on lists | O(n log n) | O(log n) to O(n), implementation-specific |
+
+Random access is O(n), which is the central trade-off against vectors: lists give O(1) prepend, cheap sharing, and a natural recursive structure; vectors give O(1) access and compact storage.
+
+## 13.16 Practical applications
+
+Source code and macros (every form handed to a macro is a tree of cells); the environments of interpreters (Chapter 12's `spec-eval` extends an alist by consing); persistent data in functional programs (undo histories, version trees); queues and stacks; symbol tables and small maps; the argument lists of `apply`; and the cell structure inspected by every printer and reader.
+
+## 13.17 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| a small ordered collection, prepend-heavy | list | O(1) cons; sharing |
+| fast random access, fixed size | vector (`simple-vector`) | O(1) `aref`; no sharing |
+| keyed lookup, small | alist or plist | O(n); shadowing by order |
+| keyed lookup, large | hash table | O(1) expected; mutable; no sharing |
+| persistent large maps | a tree (a later chapter) | O(log n) updates that share structure |
+| a queue | two lists, or a list with a tail pointer | `nconc` on a queue is O(n) each time unless the tail is kept |
+| a copy that must not share | `copy-list`, `copy-tree`, `copy-alist` | each copies a different amount |
+
+## 13.18 Common mistakes
+
+* **Ignoring the return value of a destructive function.** `(delete 1 l)` or `(sort l #'<)` without `setf` or a binding leaves `l` in a state nobody specified (tested for `delete` and `nreverse`).
+* **Destroying a quoted constant.** Build with `list` or `copy-list` (the compiler warns when it can see it).
+* **Using `sort` on data someone else holds.** It reuses the cells of its argument. Sort a copy (tested).
+* **Using `equal` on a list that may be circular.** It never returns. Test with `list-shape` first.
+* **`(assoc "key" alist)` with strings.** The default `eql` test fails for separately built strings (tested), and *sometimes appears to work* when two identical literals are merged by the file compiler (found when the test failed under `compile-file`); give `:test #'string=` or `#'equal`.
+* **Expecting `copy-list` to copy the elements.** It copies the spine only (tested); `copy-tree` copies every cell.
+* **Calling `nconc` or `append` in a loop to build a list,** which is O(n²) because each call walks the whole accumulated list. Push and `nreverse` once, or keep a pointer to the tail.
+* **Treating a list as a random-access collection.** `(nth i l)` in a loop over *i* is O(n²).
+* **Assuming `(cdr (last l))` is safe on a dotted or circular list,** and `length` on a circular list (an error or a hang).
+* **Believing `delete` and `remove` are interchangeable.** They agree on the *value* (tested as a property) and differ on what happens to the argument (tested).
+* **Using `nreverse`'s old variable afterwards.** In SBCL it points to the last cell, which looks like a one-element list (tested).
+* **Comparing property lists with `assoc`, or alists with `getf`.** They are different structures with different lookups.
+
+## 13.19 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `list-conses`, `list-shape`, `list-shape-oracle`, `common-tail`, `list-set-nth`, `map-conses`, `bytes-per-cons`, `make-shaped-list`, the generators | **Functions.** |
+| `do-conses` | **Marginal, a thin wrapper.** All the substance (the cell iteration, the refusal of a circular list) is in the function `map-conses`. The macro adds only a caller-named variable and a `nil` block so that `(return)` works, which is what `loop for tail on l` already gives you. Its one real advantage over `loop ... on` is the circularity check. It would earn its place in a library only if that check is wanted at many call sites; otherwise the function with a `lambda` is enough. |
+| a macro for persistent update or for `delete` | **Not warranted** as a `defmacro`: `list-set-nth` is a function. The `deletef` of Exercise 8 is a `define-modify-macro` (Chapter 23 on places), which exists to evaluate a place's subforms exactly once. |
+
+## 13.20 Exercises
+
+1. **(Beginner)** Predict the printed form of `(cons 1 (cons 2 3))`, `(cons nil nil)`, `'(a . (b . (c . nil)))`, `(list 'a (list 'b))`, `(cdr '(a))`, `(cons (cons 1 2) 3)`, then check.
+2. **(Beginner)** With `a = (list 1 2 3)`, decide which of `(cons 0 (cdr a))`, `(append a nil)`, `(append nil a)`, `(copy-list a)`, `(append (list 9) a)` share cells with `a`, and which cells; test your answers with `eq`.
+3. **(Intermediate)** Write the persistent `list-insert-nth`, and a property test that it equals the obvious `subseq`/`append` model and shares the tail from the insertion point.
+4. **(Intermediate)** Write `my-nreverse`, which reverses by turning every cdr around, and test that it returns the *same cells* in the opposite order.
+5. **(Intermediate)** Write `count-distinct-conses` for a tree with shared and circular structure, and compare it with a count that ignores sharing.
+6. **(Advanced)** Implement Brent's cycle detection and test it against `list-shape` on random structures. Which of the two would you use on a very long list, and why?
+7. **(Advanced)** Write a destructive stable merge sort on lists that reuses the cells, and test it against `stable-sort` on copies and for cell reuse.
+8. **(Advanced)** Write `deletef`, so that `(deletef place item)` means `(setf place (delete item place))` with the subforms of `place` evaluated once, and test it on a variable and on `(aref v (incf i))`.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 13.21 Further reading
+
+* *Common Lisp HyperSpec*, chapter 14 (Conses), and the notes on modification of literal objects (section 3.7.1).
+* Steele, *Common Lisp the Language*, 2nd edition, chapter 15.
+* McCarthy, "Recursive functions of symbolic expressions and their computation by machine, Part I," 1960 (the cons cell).
+* Floyd's cycle-finding algorithm is described in Knuth, *The Art of Computer Programming*, volume 2, exercise 3.1-6; Brent, "An improved Monte Carlo factorization algorithm," *BIT* 20, 1980, gives the variant of Exercise 6.
+* Okasaki, *Purely Functional Data Structures*, Cambridge University Press, 1998 (persistence and sharing).
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §2.2 and §3.3.
+
+## 13.22 Chapter summary
+
+* A cons cell is a mutable pair with identity; a list is a chain of cells that is proper, dotted, or circular, and `eq` on cells reveals sharing.
+* `cons` shares and `append` shares only its last argument; persistent updates copy the path to the change and share the rest.
+* Destructive operations reuse the argument's cells: always use the returned value, never the old variable, and never mutate a quoted constant.
+* Floyd's algorithm finds a cycle, where it starts, and how long it is, in constant space; its proof is a congruence argument on the tortoise's position.
+* An alist's newer pair shadows an older one; `assoc` needs a `:test` for strings; a new plist key goes at the front.
+* A cell is 16 bytes on 64-bit SBCL, and a list stays alive as long as any cell of it is reachable.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 95   files generated: 25   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 106   files generated: 27   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 136 tests, 7725 checks, 0 failures
-mode compile : 136 tests, 7725 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 154 tests, 7853 checks, 0 failures
+mode compile : 154 tests, 7853 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -7595,8 +8229,14 @@ Notes, for honesty:
   5. **Real oracle used.** The REPL is compared with a fresh SBCL process's own REPL on a 14-form script (`sb-ext:*runtime-pathname*`, SBCL-specific). That oracle covers no error cases.
 * **Mutation testing of chapter 12.** **38 mutants** were run (35 of the chapter and solutions code, 3 deliberately wrong *expectations* used as controls); each applies one textual change and runs the whole suite. First run: **5 survived**, and I examined each. (a) *Symbol macros ignored by `form-kind`*: a real gap; I added a test with a global symbol macro in a scratch package. (b) *The guard in `with-scratch-package` around `delete-package`*: **an equivalent mutant**, because the standard says `delete-package` on an already deleted package object returns `nil`; I removed the guard from the code. (c) *Function cell reading the value cell in `symbol-anatomy`*: a real gap (no test had a value without a function); added. (d) *`print-symbol-in` ignoring its package argument*: a real gap, because a qualified name reads back to the same symbol from anywhere; I added a property that the printed text differs between home and foreign package. (e) *A generator producing shorter names*: a weak mutant, and it showed that the generator itself was untested; I added a test that it produces every length 0 to 8 and every alphabet character, and two stronger generator mutants (always empty, truncated alphabet) are now detected. One further mutant, in the solutions (`when status` replaced by `when symbol`), is also **equivalent** (a symbol is non-nil exactly when its status is). After these changes, every non-equivalent mutant is detected. Two mutants (the scratch-name collision check removed, `import` instead of `shadowing-import`) were detected only as an unhandled error that stopped the run, which I rate as weaker evidence than a named failing check. The three controls (wrong expectations) all failed their tests, as they should.
 * **What is and is not established in chapter 12.** (a) `spec-eval` agrees with `eval` on 400 random closed forms of one grammar (integers, five arithmetic operators, `if`, `progn`, `let`, `quote`, lambda calls); that is evidence for those rules, not for Lisp evaluation in general. (b) The REPL history is checked against SBCL's REPL for non-error input only. (c) Package behavior is shown for the operations listed, on scratch packages; nicknames, `rename-package`, `do-all-symbols` and `readtable-case` other than `:upcase` are not covered. (d) The package-lock facts are SBCL's. (e) The complexity table is stated from the standard data structures and **was not measured**.
+* **Installment 10 (chapter 13: lists and cons cells).** Environment as in installment 9. Chapter code and tests were developed in a scratch file first (10 tests, 90 checks), then spliced into the book together with 8 solution tests; the first spliced build passed in `load` mode and **failed one check in `compile-file` mode**.
+  1. **A difference between the two modes.** `(assoc "a" (list (cons "a" 1)))` returned a match when compiled: the file compiler merged the two identical string literals into one object, which is `eql` to itself. The test now builds its strings with `copy-seq`; the text records the failure and the rule (a test of identity must create its objects at run time). This is exactly the kind of difference that justifies running both modes.
+  2. **Mistakes in my own tests, found by running them.** Two solution tests had wrong expectations (a check that two fresh cells are `eq`, and a leftover draft check comparing pairs with `<`); the printing test for exercise 13.1 fell into the package trap again (symbols printed as `CS::A` under `with-standard-io-syntax`); the `copy-list` property wrongly required `(cdr c)` and `(cdr l)` to differ for one-element lists, where both are `nil`.
+  3. **A measurement.** Consing a 200,000-cell list grows SBCL's allocation counter by 15.93 bytes per cell (a 16-byte cell, with a slightly coarse counter), so the test accepts 15 to 17 and is labeled SBCL on x86-64. At 1,000 cells the counter is far too coarse (32.5), which is why the size is large.
+* **Mutation testing of chapter 13.** **27 mutants** (22 of the chapter code, 5 of the solutions; 3 of the chapter mutants are deliberately wrong *expectations*, used as controls). First run: **3 survived**. (a) *A generator that always looped a cycle back to the first cell*: a real gap, since the oracle comparison agrees with any structure; the test now requires more than twenty cycles with μ > 0 and more than twenty with λ > 1. (b) *`common-tail` returning `a` unconditionally*: **an equivalent mutant**, because when the aligned lists never become `eq` they reach `nil` together, so the `if` was redundant; I simplified the code. (c) *`deletef` built on `remove` instead of `delete`*: a real gap, since both give the same value; a test of cell reuse (SBCL) now tells them apart. After the fixes all three are detected, and every control failed as intended. **Weaker evidence**, stated plainly: four mutants (the hare moving one step, a shifted meeting test, no circular check in `map-conses`, and two solution mutants that remove the cycle or sharing guard) were detected only by a **timeout** (an infinite loop), and one by heap exhaustion in the oracle; these show the tests do not pass, not that a named check failed.
+* **What is and is not established in chapter 13.** (a) Floyd's algorithm is proved on paper (§13.5) and tested against a brute-force oracle on 500 random shapes, with the generator checked to reach cycles with a tail and cycles longer than one cell. (b) Statements about what happens to the *old variable* after `delete`, `nreverse`, and `nconc` are SBCL's behavior, not the standard's, and are labeled where they are tested. (c) The garbage-collection paragraph is an explanation and has **no test**, deliberately. (d) The complexity table is stated, not measured, apart from the one allocation measurement above.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 9. Next: Chapter 13 (lists and cons cells).*
+*End of installment 10. Next: Chapter 14 (bindings, scope, closures).*

@@ -5,8 +5,8 @@
  "foundations/ch06-proofs.lisp" "foundations/ch07-number-theory.lisp"
  "foundations/ch08-combinatorics.lisp" "foundations/ch09-probability.lisp"
  "foundations/ch10-information-theory.lisp" "lisp/ch11-reader.lisp"
- "lisp/ch12-evaluation.lisp" "solutions/ch01.lisp" "solutions/ch02.lisp"
- "solutions/ch03.lisp" "solutions/ch04.lisp" "solutions/ch05.lisp"
- "solutions/ch06.lisp" "solutions/ch07.lisp" "solutions/ch08.lisp"
- "solutions/ch09.lisp" "solutions/ch10.lisp" "solutions/ch11.lisp"
- "solutions/ch12.lisp")
+ "lisp/ch12-evaluation.lisp" "lisp/ch13-lists.lisp" "solutions/ch01.lisp"
+ "solutions/ch02.lisp" "solutions/ch03.lisp" "solutions/ch04.lisp"
+ "solutions/ch05.lisp" "solutions/ch06.lisp" "solutions/ch07.lisp"
+ "solutions/ch08.lisp" "solutions/ch09.lisp" "solutions/ch10.lisp"
+ "solutions/ch11.lisp" "solutions/ch12.lisp" "solutions/ch13.lisp")

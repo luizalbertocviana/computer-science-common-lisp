@@ -97,3 +97,10 @@
 **Special operator.** One of 25 primitive forms with their own evaluation rule (`if`, `let`, `quote`, ...); every other form is a macro or function call (Ch. 12).
 **Symbol macro.** A symbol that, evaluated as a variable, expands into another form (Ch. 12).
 **Uninterned symbol.** A symbol with no home package, made by `make-symbol` or `gensym`; prints as `#:name` (Ch. 12).
+**Circular list.** A list whose cdr chain returns to an earlier cell, so it never reaches `nil`; `equal`, `length`, and printing do not terminate on it (Ch. 13).
+**Destructive operation.** An operation allowed to reuse or modify the cells of its arguments (`nconc`, `nreverse`, `delete`, `sort`); only its returned value may be relied on (Ch. 13).
+**Dotted list.** A chain of cells ending in an atom other than `nil`, such as `(1 2 . 3)` (Ch. 13).
+**Floyd's algorithm.** Cycle detection with a pointer moving one step and one moving two, in constant space; it also yields where the cycle starts and its length (Ch. 13).
+**Persistent update.** An update that builds a new structure sharing the unchanged part with the old, leaving the old valid (Ch. 13).
+**Proper list.** A chain of cells ending in `nil` (Ch. 13).
+**Structure sharing.** Two structures containing the very same cell (`eq`); safe as long as no one mutates it (Ch. 13).

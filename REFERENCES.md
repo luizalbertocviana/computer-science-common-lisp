@@ -50,3 +50,6 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Velleman, D. J. *How to Prove It: A Structured Approach.* Cambridge University Press.
 * *Common Lisp HyperSpec* (ANSI X3.226) and the *SBCL Manual*, for all claims about standard and implementation behavior.
 * Pitman, K. M. "Special Forms in Lisp." *Proceedings of the 1980 ACM Conference on LISP and Functional Programming*, 1980.
+* Knuth, D. E. *The Art of Computer Programming*, vol. 2: *Seminumerical Algorithms*, 3rd ed. Addison-Wesley, 1997 (cycle finding, exercises 3.1-6 and 3.1-7).
+* Brent, R. P. "An improved Monte Carlo factorization algorithm." *BIT* 20, 1980.
+* Okasaki, C. *Purely Functional Data Structures.* Cambridge University Press, 1998.

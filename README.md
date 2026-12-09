@@ -4,7 +4,7 @@ A university-level computer science textbook that uses Common Lisp, and especial
 
 * **Book:** [BOOK.md](BOOK.md) (source of truth)
 * **Plan:** [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md), with the rationale for every change from the original outline
-* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II is under way: chapters 11-12 done)
+* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II is under way: chapters 11-13 done)
 * **Solutions:** [SOLUTIONS.md](SOLUTIONS.md) · **Glossary:** [GLOSSARY.md](GLOSSARY.md) · **References:** [REFERENCES.md](REFERENCES.md)
 
 ## Reproduce
