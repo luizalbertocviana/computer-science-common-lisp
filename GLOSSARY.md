@@ -88,3 +88,12 @@
 **S-expression.** An atom or a pair of S-expressions; lists are chains of pairs ending in nil (Ch. 11).
 **Terminating macro character.** A macro character that ends a token even in the middle of one; used to forbid package markers (Ch. 11).
 **with-standard-io-syntax.** A macro that binds every printer and reader variable to its standard value (Ch. 11).
+**Accessible (symbol).** A symbol that a package can name without a qualifier: present in it (internal or external) or inherited from a used package (Ch. 12).
+**Environment.** The set of bindings visible to a form; `eval` uses the null lexical environment, so it sees only global and special bindings (Ch. 12).
+**Home package.** The package a symbol was first interned in; `import` does not change it (Ch. 12).
+**Intern.** To find a symbol of a given name in a package, creating it if absent; the reader does this for every new name (Ch. 12).
+**Name conflict.** The error of making two different symbols with the same name accessible in one package (Ch. 12).
+**Shadowing symbol.** A symbol a package declares as its own, so that an inherited symbol of the same name does not conflict (Ch. 12).
+**Special operator.** One of 25 primitive forms with their own evaluation rule (`if`, `let`, `quote`, ...); every other form is a macro or function call (Ch. 12).
+**Symbol macro.** A symbol that, evaluated as a variable, expands into another form (Ch. 12).
+**Uninterned symbol.** A symbol with no home package, made by `make-symbol` or `gensym`; prints as `#:name` (Ch. 12).

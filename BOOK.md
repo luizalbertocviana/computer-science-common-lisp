@@ -6502,15 +6502,1054 @@ Configuration and data files in `.lisp` or `.sexp` form; saving and restoring pr
 
 ---
 
+# Chapter 12: Evaluation, the REPL, Symbols and Packages
+
+## 12.1 Learning objectives
+
+* state the evaluation rules of Common Lisp as a *specification*, classify any form by the rule that applies to it, and explain why `eval` knows nothing about your lexical variables;
+* implement those rules in a short evaluator and check it against the real one on random programs;
+* write a read-eval-print loop in twenty lines, including the history variables `*`, `**`, `***`, `+`, `++`, `+++`, `/`, `//`, `///`, and check it against the REPL of the running implementation;
+* describe a symbol as an object with five parts (name, home package, value cell, function cell, property list), and explain what "Lisp-2" means in terms of those parts;
+* use `intern`, `find-symbol` (and its second value), `import`, `export`, `shadow`, `shadowing-import`, `use-package`, and `unintern` correctly, and predict name conflicts;
+* explain why a symbol prints differently in different packages, and test that print-then-read finds the same symbol.
+
+## 12.2 Motivation
+
+Chapter 11 ended with text becoming objects. This chapter is about what happens next: the objects are *evaluated*. Almost everything surprising about Lisp for a newcomer, and almost every bug in a first macro, comes from one of three misunderstandings: which forms evaluate their arguments, what a symbol *is*, and which package a symbol lives in. The REPL, the compiler, `eval`, `load`, and the macro expander are all variations of one idea (read a form, decide which rule applies, apply it), and symbols and packages are the vocabulary that idea works over. Part II's later chapters (scope, closures, macros, conditions) assume this chapter's rules, so they are stated precisely here and every one is run.
+
+## 12.3 Intuitive explanation
+
+Evaluating a form is answering the question "what does this stand for?":
+
+* a number, string, character, or vector stands for itself;
+* a symbol stands for the value currently attached to it as a *variable*;
+* a list stands for a *computation*, and its first element says which kind: a **special operator** (`if`, `quote`, `let`...) has its own private rule, a **macro** is rewritten into another form and that form is evaluated instead, and anything else is a **function**, called on the values of the remaining elements, left to right.
+
+```mermaid
+flowchart TD
+    F["form"] --> S{"symbol?"}
+    S -- yes --> K{"nil, t or keyword?"}
+    K -- yes --> SELF["itself"]
+    K -- no --> SM{"symbol macro?"}
+    SM -- yes --> RE["expand, then evaluate the expansion"]
+    SM -- no --> VAR["value of the variable"]
+    S -- no --> C{"cons?"}
+    C -- no --> SELF2["itself (number, string, character, array)"]
+    C -- yes --> H{"first element"}
+    H -- "special operator" --> SPECIAL["that operator's own rule"]
+    H -- "macro" --> MAC["expand, then evaluate the expansion"]
+    H -- "function name" --> FUN["evaluate arguments left to right, call the function"]
+    H -- "(lambda ...)" --> LAM["same, with an anonymous function"]
+    H -- "anything else" --> ERR["error"]
+```
+
+A **symbol** is not a string and not a variable. It is an object that *has* a name and can carry a variable's value, a function, and a property list, all independently. Two symbols with the same name are the same object only if the same **package** supplies both; a package is a table from names to symbols, and the reader consults the current one (Chapter 11's `*package*` trap, now explained).
+
+## 12.4 Formal definition
+
+**Evaluation** is a partial function `eval : Form × Env → Values`, where a *form* is any object, an *environment* holds lexical bindings and the dynamic (special) bindings, and *values* is a list (zero or more). The function `eval` of the language is `eval(form, null-lexical-environment)`: it sees global and dynamic bindings, and no lexical ones.
+
+The rules, for a form `f` in environment `e`:
+
+```text
+f is a symbol
+    nil, t, or a keyword:                eval(f, e) = f
+    defined as a symbol macro in e:      eval(f, e) = eval(expansion of f, e)
+    otherwise:                           the value of the variable f in e   (error if unbound)
+f is an atom that is not a symbol:       eval(f, e) = f
+f = (op a1 ... an), op a symbol:
+    op is a special operator:            op's own rule (25 of them are standardized)
+    op is a macro in e:                  eval(expansion of f, e)
+    otherwise:                           apply(function op, eval(a1, e), ..., eval(an, e)),
+                                         arguments evaluated left to right
+f = ((lambda ...) a1 ... an):            as above with the anonymous function
+anything else:                           error
+```
+
+A **symbol** is a record `(name, package, value, function, plist)`; `name` is a string, `package` is a package or nothing (an *uninterned* symbol), and the other three are independent cells. A **package** is a record `(name, nicknames, symbols, shadowing, uses)` where `symbols` maps names to symbols, each *accessible* in exactly one of three ways: **internal** (present, not exported), **external** (present and exported), or **inherited** (external in a package this one uses). The **home package** of a symbol is the package it was first interned in, and it never changes when the symbol is imported elsewhere.
+
+## 12.5 Mathematical foundations
+
+* **Structural recursion.** `eval` is defined by recursion on the structure of the form, with the special operators supplying the cases that do *not* recurse on every subform (`quote` recurses on none, `if` on at most two of three). The correctness of any evaluator that follows these rules is a structural induction (Chapter 3).
+* **Environments are finite maps, extended functionally.** `let` and function application *extend* an environment (a new map that agrees with the old one except on the new names); the old map is untouched. Our evaluator represents the map as an association list, so extension is `cons` onto the front and *shadowing* is lookup order.
+* **A package is a finite partial function** from strings to symbols, plus a set of packages it inherits from. `find-symbol` is function application; `intern` is function application that, when undefined, extends the function. Distinct packages are distinct functions, which is why two symbols with the same name can differ.
+* **Accessibility is a closure property.** The symbols accessible in `P` are the union of the present ones and the exported ones of `uses(P)`. It is *not transitive*: inheritance follows one step of `use`, not the transitive closure, unless the intermediate package re-exports (tested in Exercise 7).
+* **Idempotence.** `intern` is idempotent: `intern(n, P)` called twice returns the same symbol, which is what makes symbols usable as names (`eq` comparison is enough). This is tested as a property in §12.12.
+
+## 12.6 How it works: pseudocode
+
+```text
+EVAL(form, env):
+    if form is a symbol:
+        if form is nil, t, or a keyword: return form
+        if form is a symbol macro in env: return EVAL(expansion, env)
+        return LOOKUP(form, env)                    -- error if unbound
+    if form is not a cons: return form
+    op ← first(form)
+    if op is a special operator:  return the operator's rule applied to rest(form), env
+    if op is a macro in env:      return EVAL(MACROEXPAND-1(form), env)
+    if op is a lambda expression: function ← CLOSURE(op, env)
+    else if op is a symbol:       function ← the global function named op   (error if none)
+    else error
+    args ← [EVAL(a, env) for a in rest(form), in order]
+    return APPLY(function, args)
+
+REPL(history):
+    loop:
+        form ← READ()
+        values ← EVAL(form, null-environment)       -- errors are reported, history unchanged
+        PRINT(values)
+        shift: *** ← **, ** ← *, * ← first(values); +++ ← ++, ++ ← +, + ← form;
+               /// ← //, // ← /, / ← values
+
+INTERN(name, package):
+    if FIND-SYMBOL(name, package) finds one: return it and its status
+    s ← new symbol with that name; home package ← package
+    store s in package.symbols[name]
+    return s, nil                                   -- nil: it was new
+
+FIND-SYMBOL(name, package):
+    if name in package.symbols:     return that symbol, :internal or :external
+    for each u in package.uses:
+        if name in u.symbols and it is external in u:  return it, :inherited
+    return nil, nil
+
+USE-PACKAGE(u, package):                            -- must not make two different symbols accessible by one name
+    for each external name n of u:
+        if FIND-SYMBOL(n, package) finds a different symbol, and package does not shadow n:
+            signal a name conflict
+    add u to package.uses
+```
+
+## 12.7 Common Lisp implementation: the rules as a classifier
+
+`form-kind` is the decision tree of §12.3 as a function. It asks the *implementation* the questions the rules ask (`special-operator-p`, `macro-function`, `macroexpand-1`), so that the tests can compare our classification with what the language really does. It works in the null lexical environment, so a local `macrolet` or `symbol-macrolet` is not seen (the limits are listed in §12.14).
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(in-package :cs)
+(defun form-kind (form)
+  "Which evaluation rule applies to FORM, in the null lexical environment.
+Returns :SELF-EVALUATING, :CONSTANT, :SYMBOL-MACRO, :VARIABLE, :SPECIAL-FORM, :MACRO-FORM,
+:LAMBDA-CALL, :FUNCTION-CALL or :INVALID."
+  (cond ((symbolp form)
+         (cond ((or (null form) (eq form t) (keywordp form)) :constant)
+               ((nth-value 1 (macroexpand-1 form)) :symbol-macro)
+               (t :variable)))
+        ((atom form) :self-evaluating)
+        ((symbolp (car form))
+         (cond ((special-operator-p (car form)) :special-form)
+               ((macro-function (car form)) :macro-form)
+               (t :function-call)))
+        ((and (consp (car form)) (eq (caar form) 'lambda)) :lambda-call)
+        (t :invalid)))
+
+(defparameter *standard-special-operators*
+  '(block catch eval-when flet function go if labels let let* load-time-value locally macrolet
+    multiple-value-call multiple-value-prog1 progn progv quote return-from setq
+    symbol-macrolet tagbody the throw unwind-protect)
+  "The 25 special operators of ANSI Common Lisp (CLHS figure 3-2).")
+
+(defvar *ch12-special-variable* :global)
+```
+
+The tests run each rule, including the failures: a cons is *never* self-evaluating, a constant cannot be assigned, and `eval` ignores lexical variables.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun safe-eval-outcome (thunk)
+  "(:value v) or (:error). SBCL's EVAL compiles, and warns at compile time about forms that
+cannot work (arithmetic on a keyword); those expected warnings are muffled and the compiler's
+notes are discarded, so that a passing run prints nothing."
+  (let ((*error-output* (make-broadcast-stream)))
+    (handler-case (handler-bind ((warning #'muffle-warning))
+                    (list :value (funcall thunk)))
+      (error () (list :error)))))
+
+(deftest test-evaluation-rules
+  (check (eq (form-kind 42) :self-evaluating))
+  (check (eq (form-kind "text") :self-evaluating))
+  (check (eq (form-kind #\a) :self-evaluating))
+  (check (eq (form-kind #(1 2 3)) :self-evaluating))
+  (check (eq (form-kind :key) :constant))
+  (check (eq (form-kind nil) :constant))
+  (check (eq (form-kind t) :constant))
+  (check (eq (form-kind 'some-variable) :variable))
+  ;; a global symbol macro (made in a scratch package, which is deleted afterwards)
+  (let ((package (make-package "CS-CH12-SYMBOL-MACRO" :use nil)))
+    (unwind-protect
+         (let ((s (intern "TWENTY-ONE" package)))
+           (eval `(define-symbol-macro ,s (* 3 7)))
+           (check (eq (form-kind s) :symbol-macro))
+           (check (eql (eval s) 21)))
+      (delete-package package)))
+  (check (eq (form-kind '(quote x)) :special-form))
+  (check (eq (form-kind '(if a b c)) :special-form))
+  (check (eq (form-kind '(when a b)) :macro-form))
+  (check (eq (form-kind '(loop)) :macro-form))
+  (check (eq (form-kind '(car x)) :function-call))
+  (check (eq (form-kind '(no-such-function 1)) :function-call))
+  (check (eq (form-kind '((lambda (x) x) 1)) :lambda-call))
+  (check (eq (form-kind '(1 2)) :invalid))
+  (check (eq (form-kind '("f" 1)) :invalid))
+  (check (eq (form-kind 'most-positive-fixnum) :variable))
+  (check (= (length *standard-special-operators*) 25))
+  (check (every #'special-operator-p *standard-special-operators*))
+  (check (notany #'special-operator-p '(when unless cond and or case do dolist dotimes loop defun defmacro setf push)))
+  (check (every #'macro-function '(when unless cond and or case do dolist dotimes loop defun defmacro setf push)))
+  (check (not (some #'macro-function *standard-special-operators*)))
+  ;; Arrays and strings evaluate to themselves (the same object, not a copy)
+  (let ((v (vector 1 2)))
+    (check (eq (eval v) v)))
+  ;; A cons is NEVER self-evaluating
+  (check (eq (first (safe-eval-outcome (lambda () (eval '(1 2 3))))) :error))
+  ;; Constants cannot be assigned
+  (check (eq (first (safe-eval-outcome (lambda () (eval '(setq t 1))))) :error))
+  ;; Argument forms are evaluated left to right
+  (let ((trace '()))
+    (list (progn (push 1 trace) 1) (progn (push 2 trace) 2) (progn (push 3 trace) 3))
+    (check (equal (reverse trace) '(1 2 3)))))
+
+(deftest test-eval-has-no-lexical-environment
+  (check (handler-case (let ((cs-zz 1)) (declare (ignorable cs-zz)) (eval 'cs-zz)) (unbound-variable () t)))
+  (check (eql (let ((cs-zz 1)) (declare (special cs-zz)) (eval 'cs-zz)) 1))
+  (check (eq (eval '*ch12-special-variable*) :global))
+  (check (eq (let ((*ch12-special-variable* :bound)) (eval '*ch12-special-variable*)) :bound))
+  (check (equal (eval ''(a b)) '(a b)))
+  (check (eql (eval '(let ((x 2)) (* x x))) 4)))
+```
+
+Two facts in those tests deserve emphasis. The standard defines exactly **25** special operators (`*standard-special-operators*` is the list from the *HyperSpec*, section 3.1.2.1.2.1), and every other familiar construct (`when`, `cond`, `and`, `loop`, `defun`, `setf`, `push`) is a *macro* that must have a macro function, which the tests check. And `eval` is **not** the evaluation you get inside a `let`: `(let ((cs-zz 1)) (eval 'cs-zz))` is an unbound-variable error, because `eval` has no lexical environment, while a *special* declaration makes the same binding visible to it. That is the reason `eval` is almost never the right tool (§12.17).
+
+## 12.8 An evaluator for a subset: the rules as a program
+
+A specification you cannot run is a claim; a specification you can run is a test oracle. `spec-eval` implements the rules for constants, variables, `quote`, `if`, `progn`, `let`, calls to global functions, and calls of lambda expressions. It signals an error for anything else, instead of guessing.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun spec-eval (form &optional env)
+  "A specification-grade evaluator for a subset of Lisp: constants, variables (an alist ENV),
+QUOTE, IF, PROGN, LET, calls to global functions, and calls of lambda expressions.
+Everything else is an error, so that nothing is silently mis-evaluated."
+  (labels ((ev (f e) (spec-eval f e))
+           (body (forms e) (let ((r nil)) (dolist (f forms r) (setf r (ev f e))))))
+    (cond ((symbolp form)
+           (cond ((or (null form) (eq form t) (keywordp form)) form)
+                 (t (let ((cell (assoc form env)))
+                      (if cell (cdr cell) (error "Unbound variable ~S" form))))))
+          ((atom form) form)
+          (t (case (car form)
+               (quote (second form))
+               (if (if (ev (second form) env) (ev (third form) env) (ev (fourth form) env)))
+               (progn (body (cdr form) env))
+               (let (body (cddr form)
+                          (append (mapcar (lambda (b) (cons (first b) (ev (second b) env)))
+                                          (second form))
+                                  env)))
+               (t (let ((args (mapcar (lambda (a) (ev a env)) (cdr form)))
+                        (head (car form)))
+                    (cond ((and (consp head) (eq (car head) 'lambda))
+                           (body (cddr head)
+                                 (append (mapcar #'cons (second head) args) env)))
+                          ((and (symbolp head) (fboundp head)
+                                (not (special-operator-p head)) (not (macro-function head)))
+                           (apply head args))
+                          (t (error "Cannot evaluate ~S" form))))))))))
+```
+
+Note what each rule *does not* do. `quote` does not look at its argument; `if` evaluates the test and exactly one branch; `let` evaluates *every* initial value in the *outer* environment before binding any (parallel binding, so `(let ((x 2) (y x)) y)` sees the outer `x`); a call evaluates the arguments and *then* the function; and a macro or special operator we did not implement is refused, because treating `(when a b)` as a function call would silently compute something else.
+
+The test below is the point of the section: `spec-eval` is compared with the real `eval` on random closed forms, including forms that raise errors, so "agree" means "same value, or both signal an error".
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun gen-closed-form (&optional (depth 4))
+  "A generator of random closed forms over integers: the variables X and Y are bound by an
+outer LET that this generator supplies."
+  (lambda (rng)
+    (labels ((pick (list) (nth (random-below rng (length list)) list))
+             (expr (d)
+               (if (zerop d)
+                   (if (zerop (random-below rng 100))
+                       :k                          ; a keyword: arithmetic on it is an error
+                       (pick (list 'x 'y 'x 'y 0 1 -3 7 '(quote 5) 2)))
+                   (case (random-below rng 8)
+                     (0 (list (pick '(+ - * max min)) (expr (1- d)) (expr (1- d))))
+                     (1 (list (pick '(+ * max min)) (expr (1- d)) (expr (1- d)) (expr (1- d))))
+                     (2 `(if (< ,(expr (1- d)) ,(expr (1- d))) ,(expr (1- d)) ,(expr (1- d))))
+                     (3 `(progn ,(expr (1- d)) ,(expr (1- d))))
+                     (4 `(let ((x ,(expr (1- d)))) ,(expr (1- d))))
+                     (5 `((lambda (x) ,(expr (1- d))) ,(expr (1- d))))
+                     (6 `(let ((x ,(expr (1- d))) (y ,(expr (1- d)))) ,(expr (1- d))))
+                     (t (expr 0))))))
+      `(let ((x ,(- (random-below rng 21) 10)) (y ,(- (random-below rng 21) 10)))
+         ,(expr depth)))))
+
+```
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-spec-eval
+  (check (eql (spec-eval '(+ 1 2)) 3))
+  (check (eql (spec-eval '(let ((x 2)) (* x x))) 4))
+  (check (eql (spec-eval '((lambda (a b) (- a b)) 10 3)) 7))
+  (check (eql (spec-eval '(if nil 1 2)) 2))
+  (check (null (spec-eval '(if nil 1))))
+  (check (equal (spec-eval '(quote (a b))) '(a b)))
+  (check (eq (spec-eval :k) :k))
+  (check (eql (spec-eval 'x '((x . 9))) 9))
+  ;; inner binding shadows; outer env untouched
+  (check (eql (spec-eval '(let ((x 1)) (let ((x 2)) x)) nil) 2))
+  (check (eql (spec-eval '(+ x (let ((x 10)) x)) '((x . 1))) 11))
+  ;; LET evaluates all inits in the OUTER environment (parallel binding)
+  (check (eql (spec-eval '(let ((x 1)) (let ((x 2) (y x)) y))) 1))
+  ;; errors: unbound variable, unsupported operator, macro
+  (check (handler-case (progn (spec-eval 'zzz) nil) (error () t)))
+  (check (handler-case (progn (spec-eval '(when t 1)) nil) (error () t)))
+  (check (handler-case (progn (spec-eval '(setq x 1) '((x . 0))) nil) (error () t))))
+
+(deftest test-spec-eval-against-eval
+  ;; The specification agrees with the real evaluator on 400 random closed forms, including
+  ;; the cases that raise errors (MAX of a keyword, and so on): same value, or both error.
+  (let ((*property-trials* 400) (compared 0) (errors 0))
+    (check (for-all ((form (gen-closed-form 4)))
+             (let ((mine (safe-eval-outcome (lambda () (spec-eval form))))
+                   (real (safe-eval-outcome (lambda () (eval form)))))
+               (incf compared)
+               (when (eq (first real) :error) (incf errors))
+               (equal mine real))))
+    (check (= compared 400))
+    ;; the generator must exercise both outcomes, or the comparison would be vacuous
+    (check (> errors 5))
+    (check (> (- compared errors) 100))))
+```
+
+SBCL's `eval` compiles the form and warns at compile time about the ones that cannot work, so `safe-eval-outcome` (defined with the rules above) muffles those expected warnings. On the fixed seed, 44 of the 400 random forms raise an error (a keyword reaching arithmetic is the only source), and the other 356 compute integers; the test requires both outcomes to occur, so the comparison cannot be vacuous.
+
+## 12.9 A REPL in twenty lines
+
+The read-eval-print loop is the evaluator with a *reader in front and a printer behind*, plus nine variables the standard promises it maintains. `repl-session` takes the input as a list of strings instead of a terminal, so it can be tested. It rebinds the history variables with `let`, which is legal (they are standardized special variables, so the binding is dynamic) and keeps the session from disturbing the caller's.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun repl-session (inputs &key (package (find-package :cs)))
+  "Run INPUTS (strings) through a REPL we wrote ourselves. Returns one entry per input:
+a string of the printed values, or (:error TYPE) when evaluation signals an error. The
+history variables are rebound, so the session cannot disturb the caller's."
+  (let ((* nil) (** nil) (*** nil) (+ nil) (++ nil) (+++ nil) (/ nil) (// nil) (/// nil)
+        (*package* package))
+    (loop for text in inputs
+          collect (handler-case
+                      (let* ((form (read-from-string text))
+                             (values (multiple-value-list (eval form))))
+                        (setf +++ ++  ++ +  + form
+                              /// //  // /  / values
+                              *** **  ** *  * (first values))
+                        (format nil "~{~S~^ ~}" values))
+                    (error (condition) (list :error (type-of condition)))))))
+```
+
+Three details are easy to get wrong, and the tests pin each of them. `+` holds the previous *form* and is updated **after** evaluation, so a form that mentions `+` sees the form before it, never itself. `/` holds a *list* of all the values, and `*` only the first, so after `(values)` the value of `*` is `nil` and the value of `/` is the empty list. An error leaves the history untouched.
+
+The strongest test available is to run the same script through the REPL of the running SBCL and compare. The helper below starts a fresh SBCL process (`sb-ext:*runtime-pathname*` and `sb-ext:*core-pathname*` are **SBCL-specific**) and feeds it the script on standard input; the parser then splits what the real REPL printed.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun parse-real-repl-output (output)
+  "Split the text a real REPL printed into one string per input form (the values of one form
+joined by a space). Every prompt \"* \" starts a new entry, including a prompt printed
+directly after another one, which is what a form returning no values leaves behind. The
+last prompt, printed when the input ends, belongs to no form and is dropped. Valid for
+scripts that print nothing themselves and whose values do not begin with \"* \"."
+  (let ((entries '()) (current '()) (open nil))
+    (with-input-from-string (in output)
+      (loop for line = (read-line in nil nil)
+            while line
+            do (loop while (and (>= (length line) 2) (string= "* " line :end2 2))
+                     do (when open (push (nreverse current) entries))
+                        (setf open t current '() line (subseq line 2)))
+               (when (and open (plusp (length line)))
+                 (push line current))))
+    (when open (push (nreverse current) entries))
+    (mapcar (lambda (lines) (format nil "~{~A~^ ~}" lines))
+            (butlast (nreverse entries)))))
+
+(defun run-in-real-repl (inputs)
+  "SBCL-SPECIFIC: feed INPUTS to a fresh SBCL process's own REPL and return its output."
+  (with-output-to-string (out)
+    (sb-ext:run-program sb-ext:*runtime-pathname*
+                        (list "--core" (namestring sb-ext:*core-pathname*)
+                              "--noinform" "--no-sysinit" "--no-userinit" "--disable-debugger")
+                        :input (make-string-input-stream
+                                (format nil "~{~A~%~}" inputs))
+                        :output out :error nil :wait t)))
+```
+
+One parsing subtlety was found by running it: a form that returns no values prints nothing, so the *next* prompt follows on the same line (`* * (NIL NIL)`), and the parser has to treat every prompt as starting a new entry.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-repl-history-variables
+  (check (equal (repl-session '("(+ 1 2)" "*" "(list * **)" "(values 1 2)" "/"))
+                '("3" "3" "(3 3)" "1 2" "(1 2)")))
+  ;; + holds the PREVIOUS FORM: it is updated after the evaluation, not before
+  (check (equal (repl-session '("(+ 1 2)" "+" "(list + ++)"))
+                '("3" "(+ 1 2)" "(+ (+ 1 2))")))
+  ;; three levels of history, shifting by one each time
+  (check (equal (repl-session '("10" "20" "30" "(list * ** ***)"))
+                '("10" "20" "30" "(30 20 10)")))
+  ;; an error does not disturb the history
+  (check (equal (repl-session '("5" "(car 1)" "*"))
+                (list "5" (list :error 'type-error) "5")))
+  ;; a form returning no values leaves * as NIL and / as the empty list
+  (check (equal (repl-session '("5" "(values)" "(list * /)"))
+                '("5" "" "(NIL NIL)")))
+  ;; the session leaves the caller's variables alone
+  (let ((before (list * ** +)))
+    (repl-session '("1" "2" "3"))
+    (check (equal before (list * ** +)))))
+
+(deftest test-repl-against-the-real-repl
+  ;; The strongest check available: the same script through SBCL's own REPL.
+  (let ((script '("(+ 1 2)" "*" "(list + ++ * **)" "(values 1 2)" "/" "(list // /// *)"
+                  ":keyword" "(* 6 7)" "(list *** ** *)" "(length '(a b c))"
+                  "(values)" "(list * /)" "(floor 7 2)" "(list * /)")))
+    (check (equal (repl-session script) (parse-real-repl-output (run-in-real-repl script))))))
+```
+
+The oracle script covers history shifting, multiple values, `(values)`, and a form that reads all nine variables. It does *not* cover errors (the real REPL would enter the debugger, which `--disable-debugger` turns into process exit), so error behavior is tested only against our own specification.
+
+## 12.10 Scratch packages and the anatomy of a symbol
+
+Every package experiment in this chapter creates a package, and a failed test must not leave one behind. That is a scope with guaranteed cleanup around a body the caller supplies, with a name the caller chooses: the shape of `with-open-file`, and the one construct in this chapter that earns a macro (§12.19).
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defvar *scratch-package-counter* 0)
+
+(defun make-scratch-package (&key use)
+  "A fresh package with a name no existing package has. USE defaults to nothing."
+  (loop for name = (format nil "CS-SCRATCH-~D" (incf *scratch-package-counter*))
+        unless (find-package name)
+          return (make-package name :use use)))
+
+(defmacro with-scratch-package ((variable &key use) &body body)
+  "Bind VARIABLE to a fresh, empty package for the extent of BODY, and delete it afterwards,
+however control leaves (return, throw, error)."
+  `(let ((,variable (make-scratch-package :use ,use)))
+     (unwind-protect (progn ,@body)
+       (delete-package ,variable))))
+```
+
+The tests cover every way control can leave the body, the *evaluation* of the `:use` form (once, and before the body), that no package leaks, that the name never collides with an existing package, and that a user variable named like the macro's internals is not captured.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-with-scratch-package
+  (let ((before (sort (mapcar #'package-name (list-all-packages)) #'string<)))
+    ;; normal exit: the body's value is returned, and the package is gone afterwards
+    (let ((remembered nil))
+      (check (eql (with-scratch-package (p) (setf remembered p) (intern "X" p) 7) 7))
+      (check (null (package-name remembered))))
+    ;; error exit
+    (let ((remembered nil))
+      (check (handler-case (with-scratch-package (p) (setf remembered p) (error "boom"))
+               (error () t)))
+      (check (null (package-name remembered))))
+    ;; non-local exits: return-from and throw
+    (let ((remembered nil))
+      (block escape
+        (with-scratch-package (p) (setf remembered p) (return-from escape nil)))
+      (check (null (package-name remembered))))
+    (let ((remembered nil))
+      (catch 'out (with-scratch-package (p) (setf remembered p) (throw 'out nil)))
+      (check (null (package-name remembered))))
+    ;; the body may already have deleted the package itself
+    (check (eq (with-scratch-package (p) (delete-package p) :done) :done))
+    ;; nesting: names differ, and the inner package goes first
+    (with-scratch-package (outer)
+      (with-scratch-package (inner :use (list outer))
+        (check (not (string= (package-name outer) (package-name inner))))
+        (check (member outer (package-use-list inner)))))
+    ;; no package leaked by any of the above
+    (check (equal before (sort (mapcar #'package-name (list-all-packages)) #'string<))))
+  ;; the :USE form is evaluated exactly once, and before the body
+  (let ((count 0) (order '()))
+    (with-scratch-package (p :use (progn (incf count) (push :use order) nil))
+      (push :body order))
+    (check (= count 1))
+    (check (equal (reverse order) '(:use :body))))
+  ;; no capture: a user variable named like the macro's internals is untouched
+  (let ((*scratch-package-counter* *scratch-package-counter*) (counter 5) (variable 6))
+    (with-scratch-package (p)
+      (check (and (= counter 5) (= variable 6) (packagep p))))
+    (check (= counter 5)))
+  ;; the scratch name never collides with an existing package
+  (let ((squatter (make-package (format nil "CS-SCRATCH-~D" (1+ *scratch-package-counter*))
+                                :use nil)))
+    (unwind-protect
+         (with-scratch-package (p)
+           (check (not (eq p squatter))))
+      (delete-package squatter))))
+```
+
+A symbol carries five things. `symbol-anatomy` reports them, and the test shows that the three cells are independent: the same symbol is a variable, a function, and a property list holder at once, and `makunbound` does not touch the function. That independence *is* the Lisp-2 design: `(list list)` calls the function `list` on the value of the variable `list`.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun symbol-anatomy (symbol)
+  "The five things a symbol carries, as a plist."
+  (list :name (symbol-name symbol)
+        :package (let ((p (symbol-package symbol))) (and p (package-name p)))
+        :value (if (boundp symbol) (list (symbol-value symbol)) :unbound)
+        :function (if (fboundp symbol) :bound :unbound)
+        :plist (copy-list (symbol-plist symbol))))
+```
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-symbols-have-five-cells
+  (with-scratch-package (p)
+    (let ((s (intern "WIDGET" p)))
+      (check (equal (symbol-anatomy s)
+                    (list :name "WIDGET" :package (package-name p) :value :unbound
+                          :function :unbound :plist '())))
+      ;; the cells are independent: a value alone leaves the function cell empty
+      (setf (symbol-value s) 42)
+      (check (equal (getf (symbol-anatomy s) :function) :unbound))
+      (check (equal (getf (symbol-anatomy s) :value) '(42)))
+      (setf (symbol-function s) (lambda (x) (* 2 x))
+            (get s 'color) :red)
+      (check (equal (symbol-anatomy s)
+                    (list :name "WIDGET" :package (package-name p) :value '(42)
+                          :function :bound :plist '(color :red))))
+      ;; Lisp-2: the SAME symbol is a variable AND a function, independently
+      (check (eql (symbol-value s) 42))
+      (check (eql (funcall s 21) 42))
+      (check (eql (eval `(,s ,s)) 84))
+      ;; the cells are independent
+      (makunbound s)
+      (check (not (boundp s)))
+      (check (fboundp s))
+      (fmakunbound s)
+      (check (not (fboundp s)))
+      (check (eq (get s 'color) :red))
+      (remprop s 'color)
+      (check (null (symbol-plist s)))))
+  ;; the name is immutable text, the package is a back pointer
+  (let ((list '(1 2 3)))
+    (check (equal (list list) '((1 2 3)))))   ; variable LIST and function LIST in one form
+  (check (eq (symbol-package :foo) (find-package :keyword)))
+  (check (null (symbol-package (make-symbol "FOO"))))
+  (check (null (symbol-package (gensym))))
+  (check (string= (symbol-name 'cs::abc) "ABC"))
+  (check (eq (symbol-value :foo) :foo))
+  (check (handler-case (progn (set (read-from-string ":foo") 1) nil) (error () t)))
+  (check (eq (symbol-value nil) nil))
+  (check (eq (symbol-value t) t)))
+
+(deftest test-symbol-identity
+  (with-scratch-package (p)
+    (check (eq (intern "A" p) (intern "A" p)))
+    (check (not (eq (intern "A" p) (intern "a" p))))      ; case matters in names
+    (check (not (eq (make-symbol "A") (make-symbol "A"))))
+    (check (not (eq (gensym) (gensym))))
+    ;; a symbol interned in two different packages is two different symbols
+    (with-scratch-package (q)
+      (check (not (eq (intern "A" p) (intern "A" q)))))
+    ;; the reader upcases, so these are the same symbol; |a| is a different one
+    (let ((*package* p))
+      (check (eq (read-from-string "foo") (read-from-string "FOO")))
+      (check (not (eq (read-from-string "foo") (read-from-string "|foo|"))))
+      (check (string= (symbol-name (read-from-string "|foo|")) "foo")))))
+```
+
+Three identity facts follow. Names are case-sensitive, and the *reader* upcases unless bars protect the text (`|foo|` is a different symbol from `FOO`). `make-symbol` and `gensym` produce symbols with *no* package, never `eq` to anything else; Chapter 11 showed that they do not survive a print/read round trip, and Chapter 17 uses them to avoid variable capture. And the keywords evaluate to themselves because they live in `KEYWORD`, and assigning to one is an error.
+
+## 12.11 Packages: every operation, demonstrated
+
+Each operation is shown in a scratch package, with its effect on `find-symbol`'s two values. `symbol-status` extracts the second value: `:internal`, `:external`, `:inherited`, or `nil`.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun symbol-status (name package)
+  "How NAME is accessible in PACKAGE: :INTERNAL, :EXTERNAL, :INHERITED, or NIL."
+  (nth-value 1 (find-symbol name package)))
+(deftest test-intern-and-find-symbol
+  (with-scratch-package (p)
+    ;; before: nothing
+    (check (equal (multiple-value-list (find-symbol "X" p)) '(nil nil)))
+    ;; INTERN creates and reports NIL for "was new", then :INTERNAL afterwards
+    (multiple-value-bind (symbol status) (intern "X" p)
+      (check (null status))
+      (check (eq (symbol-package symbol) p))
+      (check (eq (symbol-status "X" p) :internal))
+      (multiple-value-bind (again status-again) (intern "X" p)
+        (check (eq again symbol))
+        (check (eq status-again :internal))))
+    ;; EXPORT changes the status
+    (export (find-symbol "X" p) p)
+    (check (eq (symbol-status "X" p) :external))
+    (unexport (find-symbol "X" p) p)
+    (check (eq (symbol-status "X" p) :internal)))
+  ;; from CS, CAR is inherited from COMMON-LISP; a keyword is external in KEYWORD
+  (check (eq (symbol-status "CAR" :cs) :inherited))
+  (check (eq (symbol-status "CAR" :common-lisp) :external))
+  ;; the READER interns: a keyword nobody has written yet appears when it is first read
+  (check (eq (symbol-status "CH12-NEVER-READ" :keyword) nil))
+  (read-from-string ":ch12-never-read")
+  (check (eq (symbol-status "CH12-NEVER-READ" :keyword) :external))
+  (unintern (find-symbol "CH12-NEVER-READ" :keyword) :keyword)
+  (intern "CH12-KEYWORD-STATUS" :keyword)
+  (check (eq (symbol-status "CH12-KEYWORD-STATUS" :keyword) :external))
+  (unintern (find-symbol "CH12-KEYWORD-STATUS" :keyword) :keyword))
+```
+
+Notice that the *reader* is an interning operation: reading `:ch12-never-read` creates the keyword. That is why Chapter 11's untrusted reader had to forbid colons.
+
+`use-package` makes the exported symbols of another package inherited; `import` makes any one symbol accessible without changing its home. Both are tested, including that inheritance is *not* a copy (the symbol is the same object):
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-use-import-export
+  (with-scratch-package (a)
+    (with-scratch-package (b)
+      (let ((x (intern "X" a)) (y (intern "Y" a)))
+        (export x a)
+        ;; B does not see X until it uses A, and then only the exported one, as :inherited
+        (check (null (find-symbol "X" b)))
+        (use-package a b)
+        (check (eq (find-symbol "X" b) x))
+        (check (eq (symbol-status "X" b) :inherited))
+        (check (null (find-symbol "Y" b)))              ; Y is internal to A
+        (check (equal (package-use-list b) (list a)))
+        (check (equal (package-used-by-list a) (list b)))
+        (unuse-package a b)
+        (check (null (find-symbol "X" b)))
+        ;; IMPORT makes any symbol accessible, as INTERNAL; the home package does not change
+        (import y b)
+        (check (eq (find-symbol "Y" b) y))
+        (check (eq (symbol-status "Y" b) :internal))
+        (check (eq (symbol-package y) a))))))
+```
+
+A **name conflict** arises when two different symbols with one name would both be accessible. The standard says it is an error to cause one (with `use-package`, `import`, or `export`), and SBCL signals a `package-error` and changes nothing; the test shows that the failed `use-package` leaves the use list empty. The two resolutions: `shadow` (keep your own symbol, or create a fresh one) and `shadowing-import` (take the other package's symbol, which *displaces* yours: the old symbol becomes homeless).
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-name-conflicts-and-shadowing
+  (with-scratch-package (a)
+    (with-scratch-package (b)
+      (export (intern "X" a) a)
+      (let ((own (intern "X" b)))
+        ;; B already has its own X: using A would make two different X accessible
+        (check (handler-case (progn (use-package a b) nil) (package-error () t)))
+        (check (null (package-use-list b)))            ; the failed USE-PACKAGE changed nothing
+        (check (eq (find-symbol "X" b) own))
+        ;; The documented resolutions: shadow (keep B's), or shadowing-import (take A's)
+        (shadow "X" b)
+        (check (eq (find-symbol "X" b) own))
+        (check (member own (package-shadowing-symbols b)))
+        (use-package a b)
+        (check (eq (find-symbol "X" b) own))
+        (check (not (eq (find-symbol "X" b) (find-symbol "X" a))))
+        (shadowing-import (find-symbol "X" a) b)
+        (check (eq (find-symbol "X" b) (find-symbol "X" a)))
+        ;; the displaced symbol is no longer accessible in B
+        (check (null (symbol-package own)))))))
+
+(deftest test-shadow-creates-a-fresh-symbol-when-needed
+  (with-scratch-package (b :use (list (find-package :common-lisp)))
+    ;; CAR is inherited; SHADOW gives B its own CAR, a different symbol
+    (check (eq (find-symbol "CAR" b) 'car))
+    (shadow "CAR" b)
+    (check (not (eq (find-symbol "CAR" b) 'car)))
+    (check (eq (symbol-status "CAR" b) :internal))
+    (check (eq (symbol-package (find-symbol "CAR" b)) b))
+    ;; and the shadowing symbol is NOT the function CL:CAR
+    (check (not (fboundp (find-symbol "CAR" b))))))
+```
+
+The second test shows what `shadow` does when the name is only *inherited*: it creates a **new** symbol in your package, which is not the function `cl:car`. This is how a package defines its own `first` without disturbing the standard one, and why such a symbol is `fboundp` only after you define it.
+
+`unintern` removes a symbol from a package: the symbol object survives, but loses its home if that package was it. Deleting a package removes its name.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-unintern-and-deletion
+  (with-scratch-package (p)
+    (let ((s (intern "GONE" p)))
+      (check (unintern s p))
+      (check (null (find-symbol "GONE" p)))
+      (check (null (symbol-package s)))               ; the symbol survives, homeless
+      (check (not (unintern s p)))))                  ; second time: nothing to remove
+  (let ((name nil))
+    (with-scratch-package (p)
+      (setf name (package-name p))
+      (check (find-package name)))
+    (check (null (find-package name)))))
+```
+
+The printer chooses the shortest text the reader would read back to the same symbol *in the current package*: unqualified if accessible, `p:name` if external in `p`, `p::name` if only internal, `#:name` if homeless. Printing is therefore a function of `*package*` as well as of the symbol (a *new* finding about the round trip of Chapter 11, tested here). One more fact surfaced while writing: `*print-readably*`, which `with-standard-io-syntax` turns on, **overrides** `*print-gensym*`, so the gensym prefix `#:` cannot be switched off without also switching off readability.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-printing-depends-on-the-current-package
+  (with-scratch-package (a)
+    (with-scratch-package (b)
+      (let ((internal (intern "HIDDEN" a))
+            (external (intern "SHOWN" a)))
+        (export external a)
+        (with-standard-io-syntax
+          (let ((*package* a))
+            (check (string= (prin1-to-string internal) "HIDDEN"))
+            (check (string= (prin1-to-string external) "SHOWN")))
+          (let ((*package* b))
+            (check (string= (prin1-to-string internal)
+                            (format nil "~A::HIDDEN" (package-name a))))
+            (check (string= (prin1-to-string external)
+                            (format nil "~A:SHOWN" (package-name a)))))
+          (check (string= (prin1-to-string :key) ":KEY"))
+          (check (string= (prin1-to-string (make-symbol "G")) "#:G"))
+          ;; *PRINT-READABLY* (true under standard syntax) overrides *PRINT-GENSYM*:
+          (let ((*print-gensym* nil))
+            (check (string= (prin1-to-string (make-symbol "G")) "#:G")))
+          (let ((*print-gensym* nil) (*print-readably* nil))
+            (check (string= (prin1-to-string (make-symbol "G")) "G"))))))))
+```
+
+**Package locks (implementation-specific).** The standard makes it *undefined* to add symbols to `COMMON-LISP` or to redefine its functions. SBCL turns that into a `package-error` (its subtype `package-locked-error`), which is why this book names its own `with-gensyms` and never `when`:
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-package-lock-is-implementation-specific
+  ;; SBCL: COMMON-LISP is locked. Interning a NEW symbol there is a PACKAGE-ERROR.
+  ;; (The standard says the consequences are undefined; this is what SBCL does.)
+  (check (handler-case (progn (intern "CS-CH12-NEW-SYMBOL" :common-lisp) nil)
+           (package-error () t)))
+  (check (null (find-symbol "CS-CH12-NEW-SYMBOL" :common-lisp)))
+  ;; Redefining a standard function is refused as well:
+  (check (handler-case (progn (eval '(defun car (x) x)) nil) (error () t)))
+  (check (equal (car '(1 2)) 1)))
+```
+
+`defpackage` is a macro that expands into package operations (create or update, then `shadow`, `use`, `import-from`, `export`...), done at *all three times* (compile, load, execute) so that later forms in the same file can be read in the package. The test builds one with every kind of option and checks each resulting status, including that `:export` *creates* a symbol even when nothing defines it, which is the typo hazard §12.13 checks for.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-defpackage
+  (let ((name "CS-CH12-DEFPACKAGE-DEMO"))
+    (when (find-package name) (delete-package name))
+    (unwind-protect
+         (progn
+           (eval `(defpackage ,name
+                    (:use :common-lisp)
+                    (:export "PUBLIC-ONE" "PUBLIC-TWO")
+                    (:shadow "FIRST")
+                    (:import-from :cs "FOR-ALL")))
+           (let ((package (find-package name)))
+             (check (eq (symbol-status "PUBLIC-ONE" package) :external))
+             (check (eq (symbol-status "PUBLIC-TWO" package) :external))
+             (check (eq (symbol-status "FIRST" package) :internal))
+             (check (not (eq (find-symbol "FIRST" package) 'first)))
+             (check (eq (find-symbol "FOR-ALL" package) 'for-all))
+             (check (eq (symbol-status "FOR-ALL" package) :internal))
+             (check (eq (symbol-status "CAR" package) :inherited))
+             ;; DEFPACKAGE creates the exported symbols even though nothing defines them
+             (check (equal (sort (mapcar #'symbol-name
+                                         (let ((names '()))
+                                           (do-external-symbols (s package names) (push s names))))
+                                 #'string<)
+                           '("PUBLIC-ONE" "PUBLIC-TWO")))))
+      (when (find-package name) (delete-package name)))))
+```
+
+Finally, `*package*` has a dynamic scope that matters for files: `load` and `compile-file` bind it (and `*readtable*`), so an `in-package` at the top of a file does not leak into the session that loaded it. The test writes a file and loads it. The expansion of `in-package` is an `eval-when` of all three situations, as the standard specifies; the exact printed shape is SBCL's.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-load-rebinds-package
+  ;; LOAD binds *PACKAGE* (and *READTABLE*), so an IN-PACKAGE inside a file does not leak.
+  (let ((file (format nil "/tmp/cs-ch12-load-~D.lisp" (random 1000000 (make-random-state t))))
+        (name "CS-CH12-LOAD-DEMO"))
+    (when (find-package name) (delete-package name))
+    (make-package name :use '(:common-lisp))
+    (unwind-protect
+         (progn
+           (with-open-file (out file :direction :output :if-exists :supersede)
+             (format out "(in-package ~S)~%(defparameter cl-user::*ch12-seen-package* *package*)~%"
+                     name))
+           (let ((before *package*))
+             (load file)
+             (check (eq *package* before))
+             (check (string= (package-name (symbol-value 'cl-user::*ch12-seen-package*)) name))))
+      (ignore-errors (delete-file file))
+      (makunbound 'cl-user::*ch12-seen-package*)
+      (delete-package name))))
+
+(deftest test-in-package-is-evaluated-at-all-three-times
+  ;; The standard says IN-PACKAGE is (EVAL-WHEN (:COMPILE-TOPLEVEL :LOAD-TOPLEVEL :EXECUTE) ...).
+  ;; The printed shape of the expansion is SBCL's; the head and situations are the claim.
+  (let ((expansion (macroexpand-1 '(in-package :cs))))
+    (check (eq (first expansion) 'eval-when))
+    (check (equal (second expansion) '(:compile-toplevel :load-toplevel :execute)))))
+```
+
+## 12.12 Property tests on random names
+
+The scenarios above use hand-picked names. The properties below hold for *every* name, so they are tested on random names built from a deliberately hostile alphabet (a test checks that the generator really produces every length from 0 to 8 and every character): both cases, digits, whitespace, every delimiter, a colon, a bar, a backslash, a dot, and two non-ASCII letters. The empty name is included.
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defparameter *name-characters*
+  (coerce (list #\A #\B #\z #\a #\0 #\1 #\- #\_ #\Space #\: #\| #\\ #\( #\) #\' #\" #\; #\. #\#
+                #\, #\` #\Tab #\Newline (code-char 233) (code-char 955))
+          'simple-string)
+  "Characters that stress the printer: case, digits, whitespace, every delimiter, a colon,
+a bar, a backslash, a dot, and two non-ASCII letters.")
+
+(defun gen-symbol-name (&optional (max-length 8))
+  (lambda (rng)
+    (let ((name (make-string (random-below rng (1+ max-length)))))
+      (dotimes (i (length name) name)
+        (setf (char name i)
+              (char *name-characters* (random-below rng (length *name-characters*))))))))
+
+(defun read-symbol-in (text package)
+  "Read TEXT under standard syntax with *PACKAGE* bound to PACKAGE; one form."
+  (with-standard-io-syntax
+    (let ((*package* package))
+      (values (read-from-string text)))))
+
+(defun print-symbol-in (symbol package)
+  (with-standard-io-syntax
+    (let ((*package* package))
+      (prin1-to-string symbol))))
+```
+
+Chapter 11's round trip for symbols (property 4) is the one that connects the two chapters: whatever the name, printing a symbol under standard syntax in package `P` and reading it back in `P` returns the *identical* symbol, and the same holds when the symbol is printed from another package, where the printer must add a qualifier (property 5), and when it is inherited through `use-package` (property 6).
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(deftest test-package-properties-on-random-names
+  (with-scratch-package (p)
+    (with-scratch-package (q)
+      (let ((*property-trials* 400))
+        ;; 1. interning is idempotent, and the second call reports :INTERNAL
+        (check (for-all ((name (gen-symbol-name)))
+                 (let ((first (intern name p)))
+                   (multiple-value-bind (again status) (intern name p)
+                     (and (eq first again) (eq status :internal))))))
+        ;; 2. FIND-SYMBOL agrees with INTERN, and the symbol keeps its exact name
+        (check (for-all ((name (gen-symbol-name)))
+                 (let ((symbol (intern name p)))
+                   (and (eq symbol (find-symbol name p))
+                        (string= (symbol-name symbol) name)
+                        (eq (symbol-package symbol) p)))))
+        ;; 3. the same name in two packages gives two symbols
+        (check (for-all ((name (gen-symbol-name)))
+                 (not (eq (intern name p) (intern name q)))))
+        ;; 4. print then read finds the SAME symbol (Chapter 11's round trip, now for symbols)
+        (check (for-all ((name (gen-symbol-name)))
+                 (let ((symbol (intern name p)))
+                   (eq symbol (read-symbol-in (print-symbol-in symbol p) p)))))
+        ;; 5. ... also from another package, where the printer must qualify the name
+        (check (for-all ((name (gen-symbol-name)))
+                 (let ((symbol (intern name p)))
+                   (eq symbol (read-symbol-in (print-symbol-in symbol q) q)))))
+        ;; 5b. the text depends on the current package: unqualified at home, qualified elsewhere
+        (check (for-all ((name (gen-symbol-name)))
+                 (let ((symbol (intern name p)))
+                   (string/= (print-symbol-in symbol p) (print-symbol-in symbol q)))))
+        ;; 6. an external symbol, read back through a package that uses its home package.
+        ;; A third, empty package R does the using, so no name can already be there.
+        (with-scratch-package (r)
+          (use-package p r)
+          (check (for-all ((name (gen-symbol-name)))
+                   (let ((symbol (intern name p)))
+                     (export symbol p)
+                     (and (eq symbol (find-symbol name r))
+                          (eq (symbol-status name r) :inherited)
+                          (eq symbol (read-symbol-in (print-symbol-in symbol r) r))))))
+          (unuse-package p r))))))
+
+(deftest test-the-name-generator
+  ;; a property test is only as good as its generator: check that it covers what it claims
+  (let ((rng (make-rng 99)) (lengths '()) (seen '()))
+    (dotimes (i 2000)
+      (let ((name (funcall (gen-symbol-name) rng)))
+        (pushnew (length name) lengths)
+        (loop for c across name do (pushnew c seen))))
+    (check (equal (sort (copy-list lengths) #'<) '(0 1 2 3 4 5 6 7 8)))
+    (check (every (lambda (c) (member c seen)) (coerce *name-characters* 'list)))))
+
+(deftest test-reader-upcases-and-bars-preserve
+  (with-scratch-package (p)
+    (check (for-all ((name (gen-symbol-name 6)))
+             ;; a token made of letters only reads as the UPCASED name
+             (let ((letters (remove-if-not #'alpha-char-p (remove-if (lambda (c) (> (char-code c) 127)) name))))
+               (or (zerop (length letters))
+                   (string= (symbol-name (read-symbol-in letters p)) (string-upcase letters))))))
+    ;; bars preserve the text exactly; the only characters needing a backslash inside are | and \
+    (check (for-all ((name (gen-symbol-name 6)))
+             (let ((escaped (with-output-to-string (out)
+                              (write-char #\| out)
+                              (loop for c across name
+                                    do (when (find c "|\\") (write-char #\\ out))
+                                       (write-char c out))
+                              (write-char #\| out))))
+               (string= (symbol-name (read-symbol-in escaped p)) name))))))
+```
+
+## 12.13 Checking the exports of a package
+
+A misspelled name in `:export` is silently accepted by `defpackage`, which *creates* the symbol (§12.11). The typo surfaces much later as an undefined function in client code. `undefined-exports` finds such names: run it after loading a system. Its blind spot is stated in its docstring and tested: type names made with `deftype` and declaration identifiers cannot be detected portably, and the check run on `COMMON-LISP` itself lists them (lambda-list keywords such as `&rest`, qualities such as `speed`, declarations such as `ignore`, and pure type specifiers such as `boolean`).
+
+```lisp
+;;; [tested] lisp/ch12-evaluation.lisp
+(defun defined-symbol-p (symbol)
+  "Does SYMBOL name anything: a variable, a function or macro, or a class (which includes
+structures and conditions)? DEFTYPE names and declaration identifiers cannot be detected
+portably, so they are reported as undefined."
+  (or (boundp symbol) (fboundp symbol) (and (find-class symbol nil) t)))
+
+(defun undefined-exports (package)
+  "The exported symbols of PACKAGE that name nothing. Run it AFTER the system is loaded:
+a misspelled export is a typo that DEFPACKAGE accepts without complaint."
+  (let ((missing '()))
+    (do-external-symbols (symbol package (sort missing #'string< :key #'symbol-name))
+      (unless (defined-symbol-p symbol)
+        (push symbol missing)))))
+(deftest test-undefined-exports
+  (with-scratch-package (p)
+    (let ((function-name (intern "GOOD-FUNCTION" p))
+          (variable-name (intern "*GOOD-VARIABLE*" p))
+          (class-name (intern "GOOD-CLASS" p))
+          (typo (intern "GOOD-FUNCTON" p))
+          (macro-name (intern "GOOD-MACRO" p)))
+      (dolist (s (list function-name variable-name class-name typo macro-name))
+        (export s p))
+      (check (equal (undefined-exports p) (sort (list function-name variable-name class-name typo macro-name) #'string< :key #'symbol-name)))
+      (setf (symbol-function function-name) #'identity)
+      (setf (symbol-value variable-name) 1)
+      (eval `(defclass ,class-name () ()))
+      (eval `(defmacro ,macro-name () nil))
+      (check (equal (undefined-exports p) (list typo)))))
+  )
+
+(deftest test-undefined-exports-limits
+  ;; What the check CANNOT see: lambda-list keywords, declaration identifiers, optimization
+  ;; qualities, and type names made by DEFTYPE or built in as pure type specifiers.
+  (let ((missing (undefined-exports :common-lisp)))
+    (check (every (lambda (name) (member name missing))
+                  '(&rest &key optimize speed ignore declare boolean signed-byte keyword)))
+    (check (notany (lambda (name) (member name missing)) '(car list *package* pi t nil integer)))))
+```
+
+## 12.14 Correctness
+
+* **The rules.** `form-kind` asks the implementation and is tested on every rule, including the negative ones. `spec-eval` is an executable statement of the rules for its subset and is **compared with the real `eval` on 400 random closed forms** (356 values, 44 errors), plus targeted tests of shadowing, parallel `let`, and refusal of anything unimplemented. This is evidence, not a proof; the structural induction that `spec-eval` computes the same function as `eval` on this subset follows from the rules being identical case by case.
+* **The REPL.** The history variables are tested against the specification we wrote *and* against the REPL of the running SBCL, on a ten-form script with multiple values and an empty value list.
+* **Symbols and packages.** Every operation is demonstrated with its observable effects, in scratch packages that are verified not to leak. The random-name properties (idempotence, agreement of `find-symbol` with `intern`, distinctness across packages, print/read identity, inherited access) run 400 trials each.
+* **What is not covered.** Local macros and symbol macros in `form-kind` (it works in the null environment); the full special-operator semantics (`spec-eval` implements five); error behavior of the real REPL; packages other than the ones created here (nicknames, `rename-package`, `do-all-symbols`); `readtable-case` other than `:upcase`; and every statement about implementations other than SBCL 2.2.9.
+
+## 12.15 Complexity
+
+| Operation | Cost |
+|---|---|
+| `find-symbol`, `intern` | O(length of the name) expected: hash of the name, then a lookup in the package and, for inheritance, in each used package |
+| `use-package` | O(number of exported symbols), each checked for conflicts |
+| `delete-package` | O(number of symbols present) |
+| `spec-eval` | O(size of the form) for variables found at depth d: O(d) alist search per lookup |
+| `undefined-exports` | O(number of exported symbols) |
+
+These are the expected costs of the standard data structures (hash tables), stated and not measured; Chapter 16A-style measurement of the package system was not done.
+
+## 12.16 Practical applications
+
+Every library defines a package, and a name conflict is the most common load-time failure in a large system. The REPL's history variables are used constantly in interactive work (`*` to name the last result, `/` for all values). Understanding that `eval` has no lexical environment is what prevents the most common abuse of `eval`. Symbols as cheap, `eq`-comparable names underlie macros (Chapter 17), property lists, enumerations, and the symbol tables of the interpreters and compilers of Part XI.
+
+## 12.17 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| run code built at run time | `eval` | no lexical environment; compiles on each call; a security boundary |
+| the same, with local variables | build a lambda form with the values as constants (Exercise 6), or use a function and `funcall` | the local variable's *value* is copied, never shared |
+| a name comparable in one instruction | symbol (`eq`) | interning cost paid once, at read time |
+| names that must never collide | uninterned symbol (`gensym`) | no package, no printed identity |
+| names grouped by library | package | namespaces by convention; locks vary by implementation |
+| a name from outside the program | string, *not* `intern` | `intern` on untrusted input fills the package forever (Chapter 11) |
+| a nickname for a package | `:local-nicknames` (SBCL and others) | **not** standard |
+
+## 12.18 Common mistakes
+
+* **Calling `eval` on a form that mentions local variables** (tested: unbound variable). Pass values in, or restructure.
+* **Reading in the wrong package.** A symbol written in a file is interned by the reader in whichever package is current; save and send *qualified* names, or strings (Chapter 11).
+* **`(intern "foo")`** creates a symbol named `foo` (lower case), which is **not** the symbol the reader gives for `foo` (tested in `test-symbol-identity`). Intern `"FOO"`, or use `string-upcase`.
+* **Believing `import` moves a symbol.** The home package never changes (tested); the symbol is simply accessible in two places.
+* **Resolving a conflict with `shadowing-import` without noticing what it displaces**: the old symbol is silently unaccessible, and any code that held it still has an object that no longer prints as you expect (tested: it becomes homeless).
+* **Expecting `use-package` to be transitive.** It inherits only what the used package *exports* (Exercise 7).
+* **Misspelling an `:export` name.** `defpackage` creates the symbol and nothing complains (tested; use `undefined-exports`).
+* **Defining a symbol in `COMMON-LISP`** or redefining one of its functions: undefined by the standard, an error on SBCL (tested).
+* **Printing a symbol and expecting the text to be the same everywhere.** It depends on `*package*` (tested). `*print-readably*` also overrides `*print-gensym*` (found while writing this chapter, and the first version of the test was wrong).
+* **Testing in the wrong package** (the harness binds `*package*` to `CS`, Chapter 11).
+* **Assuming `+` is updated before the form is evaluated.** It is not: a form that mentions `+` sees the previous one (tested against the real REPL).
+* **A parser for REPL output that assumes one prompt per line.** A form with no values prints nothing, and the next prompt shares the line (found when the oracle test first ran).
+* **Leaking packages from tests.** Every failing test that creates a package without `unwind-protect` leaves it for the next run; `with-scratch-package` and a test that lists `list-all-packages` before and after prevent it.
+* **Reading too much into `fboundp` or `boundp` for exports.** Types, declarations, and lambda-list keywords are exported but neither bound nor fbound (tested on `COMMON-LISP`).
+
+## 12.19 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `form-kind`, `spec-eval`, `repl-session`, `parse-real-repl-output`, `run-in-real-repl`, `symbol-anatomy`, `symbol-status`, `undefined-exports`, `make-scratch-package`, the generators | **Functions.** |
+| `with-scratch-package` | **Macro earns its keep.** It binds a variable the caller names, establishes a scope, and guarantees cleanup (`unwind-protect`) around the caller's body: the `with-open-file` shape, which a function could imitate only by making every caller write a `lambda`. The tests check the three obligations of such a macro: the variable is not captured, `:use` is evaluated once and in order, and cleanup happens on every exit. |
+| a `define-package` macro that verifies the exports | **Not warranted, and wrong in principle.** The check has to run *after the system is loaded*, when definitions exist; a macro runs at *expansion* time, before them. `defpackage` already exists, so a function (`undefined-exports`) called by a test or a build step is both simpler and correct. |
+| `defpackage` itself | **A standard macro whose expansion matters:** it works at compile, load, and execute time, which a function could not (§12.11). |
+
+## 12.20 Exercises
+
+1. **(Beginner)** Classify by hand, then check with `form-kind`: `(quote x)`, `'x`, `#'car`, `(lambda (x) x)`, `((lambda (x) x) 1)`, `"s"`, `(setf x 1)`, `(declare (ignore x))`.
+2. **(Beginner)** Predict the output of `repl-session` for `("1" "2" "3" "(list + ++ +++)" "(list * ** ***)")`, then run it.
+3. **(Intermediate)** Add `let*`, `and`, `or`, and `cond` to `spec-eval` *by rewriting them into forms it already understands*, and test the result against `eval` on examples. Which of them are macros in the language, and what does that say about the rewriting?
+4. **(Intermediate)** Write `symbol-home-report`, which for a name lists every package in which `find-symbol` finds a symbol of that name, with its status. Test it on three scratch packages.
+5. **(Intermediate)** Add a `:current t` option to `with-scratch-package` that also binds `*package*` to the new package for the body. Test that reading inside the body interns in the scratch package, and that `*package*` is restored afterwards.
+6. **(Advanced)** Write `eval-with`, a macro taking a list of variable names and a form, which evaluates the form with `eval` while giving it the *current values* of those variables. Show that it passes copies, not shared variables.
+7. **(Advanced)** Is package inheritance transitive? Predict, then test with three scratch packages A, B, C where B uses A and C uses B. Then make A's symbol visible in C. Also: can two packages use each other?
+8. **(Advanced)** Add the variable `-` (the form being evaluated) to `repl-session`, and test it against the real REPL.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 12.21 Further reading
+
+* *Common Lisp HyperSpec*, section 3.1 (Evaluation), chapter 11 (Packages), section 25.1.1 (the REPL variables), and the entries for `intern`, `find-symbol`, `use-package`, `shadow`, `defpackage`, and `in-package`: authoritative for every standard behavior stated here.
+* Steele, *Common Lisp the Language*, 2nd edition, chapters 5 and 11.
+* McCarthy, "Recursive functions of symbolic expressions and their computation by machine, Part I," *Communications of the ACM* 3(4), 1960: the original `eval`.
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §4.1 (the metacircular evaluator).
+* Pitman, "Special Forms in Lisp," 1980, on why the evaluation rules distinguish functions, macros, and special forms.
+* *SBCL Manual*, the section on package locks, for the implementation-specific behavior tested in §12.11.
+
+## 12.22 Chapter summary
+
+* A form is evaluated by one of a handful of rules: self-evaluating atoms, variables, special operators, macros (rewritten, then evaluated), and function calls (arguments left to right). The standard defines exactly 25 special operators, and everything else familiar is a macro or a function.
+* `eval` has no lexical environment, so it cannot see a `let` variable; a special declaration makes the variable visible.
+* The rules fit in a thirty-line evaluator, tested against the real `eval`; the REPL is that evaluator with a reader in front, a printer behind, and nine history variables, tested against the REPL of the running implementation.
+* A symbol has a name, a home package, a value cell, a function cell, and a property list, all independent; that independence is Lisp-2.
+* A package maps names to symbols and inherits the exported symbols of the packages it uses; accessibility is internal, external, or inherited, and not transitive. Name conflicts are errors; `shadow` and `shadowing-import` resolve them.
+* The printer chooses the text the reader would read back to the same symbol *in the current package*, so print then read is the identity on symbols, in every package, as the random-name properties show.
+* A scope macro (`with-scratch-package`) is justified by cleanup and a caller-named variable; a macro to check exports is not, because the check must happen after loading.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 71   files generated: 23   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 95   files generated: 25   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 104 tests, 7485 checks, 0 failures
-mode compile : 104 tests, 7485 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 136 tests, 7725 checks, 0 failures
+mode compile : 136 tests, 7725 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -6548,8 +7587,16 @@ Notes, for honesty:
 * One claim in `SOLUTIONS.md` (Warshall's loop order) was checked separately: with `k` innermost the chain `((0 3) (3 2) (2 1))` yields 5 of 6 pairs, while `0→1→2→3` happens to work.
 * The first run of the suite passed. Because a suite that has never failed proves little, I **mutated the code on purpose** (broke the NNF constant case, the Fibonacci doubling formula, and a derivative rule) and confirmed that tests fail. That exercise exposed one real gap: the exhaustive formula universe contained only variables, so the constant cases of `nnf` were untested. I added a universe with `t` and `nil`; the mutation is now caught.
 * During drafting I replaced a meaningless "inert macro" test in Chapter 2 with a real single-evaluation test that counts operand evaluations.
+* **Installment 9 (chapter 12: evaluation, the REPL, symbols and packages).** Environment: SBCL 2.2.9 installed from the Ubuntu package in a fresh sandbox; the baseline (104 tests, 7,485 checks) was re-run green before any change. The chapter was developed in a scratch file, section by section, and spliced into `BOOK.md`; the spliced build then had **one failing check**, my own wrong expectation in a solution test (I had written that `-` evaluates to `((LIST -))` for the form `(progn (list -))`; `-` is the *whole* form, `((PROGN (LIST -)))`, and the real REPL agrees).
+  1. **Facts found by running, now in the text and tests.** (a) `+` is updated *after* evaluation, `-` *before*; (b) a form that returns no values prints nothing, so the next REPL prompt shares its line, which broke my first output parser (three attempts: wrong end of the list dropped, then reversed order, then the shared-line case); (c) `*print-readably*`, which `with-standard-io-syntax` turns on, **overrides** `*print-gensym*`: my first test of gensym printing was wrong; (d) a keyword such as `:foo` is already interned in `KEYWORD` if any earlier code *read* it, which made a "not yet interned" test fail until I used a name nobody had written; (e) `/` is declared to hold a list, so my first draft's `(let ((/ 2)) ...)` was a compile-time type error.
+  2. **A weak comparison, found by measuring.** The first random-form generator made 44% of its forms raise errors (275 of 400), because a keyword leaf was too likely, so the "agree with the real `eval`" test compared mostly error against error. I lowered the keyword probability; the fixed seed now gives 44 errors and 356 integer values, and the test asserts that both outcomes occur.
+  3. **Noise from the oracle.** SBCL's `eval` compiles, so the deliberately bad forms printed 175 compile-time warnings; `safe-eval-outcome` now muffles them, and the final `compile-file` run prints **no** warnings, notes or errors (checked by searching the log for "caught"). One solution test mutated a quoted constant, which SBCL warned about and the standard leaves undefined; it now checks `eq` instead.
+  4. **An editing accident.** My first attempt to move `safe-eval-outcome` deleted a block of text (the build showed 133 tests instead of 135). I restored the chapter from my backup and redid the edit with assertions that each replaced string occurs exactly once.
+  5. **Real oracle used.** The REPL is compared with a fresh SBCL process's own REPL on a 14-form script (`sb-ext:*runtime-pathname*`, SBCL-specific). That oracle covers no error cases.
+* **Mutation testing of chapter 12.** **38 mutants** were run (35 of the chapter and solutions code, 3 deliberately wrong *expectations* used as controls); each applies one textual change and runs the whole suite. First run: **5 survived**, and I examined each. (a) *Symbol macros ignored by `form-kind`*: a real gap; I added a test with a global symbol macro in a scratch package. (b) *The guard in `with-scratch-package` around `delete-package`*: **an equivalent mutant**, because the standard says `delete-package` on an already deleted package object returns `nil`; I removed the guard from the code. (c) *Function cell reading the value cell in `symbol-anatomy`*: a real gap (no test had a value without a function); added. (d) *`print-symbol-in` ignoring its package argument*: a real gap, because a qualified name reads back to the same symbol from anywhere; I added a property that the printed text differs between home and foreign package. (e) *A generator producing shorter names*: a weak mutant, and it showed that the generator itself was untested; I added a test that it produces every length 0 to 8 and every alphabet character, and two stronger generator mutants (always empty, truncated alphabet) are now detected. One further mutant, in the solutions (`when status` replaced by `when symbol`), is also **equivalent** (a symbol is non-nil exactly when its status is). After these changes, every non-equivalent mutant is detected. Two mutants (the scratch-name collision check removed, `import` instead of `shadowing-import`) were detected only as an unhandled error that stopped the run, which I rate as weaker evidence than a named failing check. The three controls (wrong expectations) all failed their tests, as they should.
+* **What is and is not established in chapter 12.** (a) `spec-eval` agrees with `eval` on 400 random closed forms of one grammar (integers, five arithmetic operators, `if`, `progn`, `let`, `quote`, lambda calls); that is evidence for those rules, not for Lisp evaluation in general. (b) The REPL history is checked against SBCL's REPL for non-error input only. (c) Package behavior is shown for the operations listed, on scratch packages; nicknames, `rename-package`, `do-all-symbols` and `readtable-case` other than `:upcase` are not covered. (d) The package-lock facts are SBCL's. (e) The complexity table is stated from the standard data structures and **was not measured**.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 8. Next: Chapter 12 (evaluation, the REPL, symbols and packages).*
+*End of installment 9. Next: Chapter 13 (lists and cons cells).*
