@@ -1,0 +1,51 @@
+# References
+
+Works cited so far. Each is a work I know to exist; page and section pointers are given at chapter level in "Further reading". No URLs are listed because none were re-fetched.
+
+* Abelson, H., and Sussman, G. J. *Structure and Interpretation of Computer Programs.* MIT Press.
+* Agrawal, M., Kayal, N., and Saxena, N. "PRIMES is in P." *Annals of Mathematics* 160, 2004.
+* Alford, W. R., Granville, A., and Pomerance, C. "There are infinitely many Carmichael numbers." *Annals of Mathematics* 139, 1994.
+* Biere, A., Heule, M., van Maaren, H., and Walsh, T. (eds.). *Handbook of Satisfiability.* IOS Press.
+* Church, A. "A note on the Entscheidungsproblem." *Journal of Symbolic Logic* 1, 1936.
+* Chan, T. F., Golub, G. H., and LeVeque, R. J. "Algorithms for computing the sample variance: analysis and recommendations." *The American Statistician* 37(3), 1983.
+* Claessen, K., and Hughes, J. "QuickCheck: a lightweight tool for random testing of Haskell programs." *ICFP 2000.*
+* Cook, S. A. "The complexity of theorem-proving procedures." *STOC 1971.*
+* Cover, T. M., and Thomas, J. A. *Elements of Information Theory.* Wiley.
+* Cormen, T. H., Leiserson, C. E., Rivest, R. L., and Stein, C. *Introduction to Algorithms.* MIT Press.
+* Enderton, H. B. *A Mathematical Introduction to Logic.* Academic Press.
+* Gentzen, G. "Untersuchungen über das logische Schließen." *Mathematische Zeitschrift* 39, 1935.
+* Feller, W. *An Introduction to Probability Theory and Its Applications*, Volume 1. Wiley.
+* Goldberg, D. "What every computer scientist should know about floating-point arithmetic." *ACM Computing Surveys* 23(1), 1991.
+* Grinstead, C. M., and Snell, J. L. *Introduction to Probability.* American Mathematical Society.
+* Graham, R. L., Knuth, D. E., and Patashnik, O. *Concrete Mathematics.* Addison-Wesley.
+* Graham, P. *On Lisp.* Prentice Hall, 1993.
+* Huffman, D. A. "A method for the construction of minimum-redundancy codes." *Proceedings of the IRE* 40(9), 1952.
+* Huth, M., and Ryan, M. *Logic in Computer Science.* Cambridge University Press.
+* Knuth, D. E. *The Art of Computer Programming.* Addison-Wesley.
+* Lemmon, E. J. *Beginning Logic.* Nelson, 1965.
+* MacKay, D. J. C. *Information Theory, Inference, and Learning Algorithms.* Cambridge University Press.
+* Miller, G. L. "Riemann's hypothesis and tests for primality." *Journal of Computer and System Sciences* 13, 1976.
+* Mitzenmacher, M., and Upfal, E. *Probability and Computing.* Cambridge University Press.
+* Motwani, R., and Raghavan, P. *Randomized Algorithms.* Cambridge University Press.
+* McCarthy, J. "Recursive functions of symbolic expressions and their computation by machine, Part I." *Communications of the ACM* 3(4), 1960.
+* Norvig, P. *Paradigms of Artificial Intelligence Programming.* Morgan Kaufmann.
+* Heap, B. R. "Permutations by interchanges." *The Computer Journal* 6(3), 1963.
+* Hardy, G. H., and Wright, E. M. *An Introduction to the Theory of Numbers.* Oxford University Press.
+* Hamming, R. W. "Error detecting and error correcting codes." *Bell System Technical Journal* 29(2), 1950.
+* Halmos, P. R. *Naive Set Theory.* Springer.
+* Paterson, M. S., and Wegman, M. N. "Linear unification." *Journal of Computer and System Sciences* 16(2), 1978.
+* Pollard, J. M. "A Monte Carlo method for factorization." *BIT* 15, 1975.
+* Park, S. K., and Miller, K. W. "Random number generators: good ones are hard to find." *Communications of the ACM* 31(10), 1988.
+* Post, E. L. "Introduction to a general theory of elementary propositions." *American Journal of Mathematics* 43, 1921.
+* Rabin, M. O. "Probabilistic algorithm for testing primality." *Journal of Number Theory* 12, 1980.
+* Robinson, J. A. "A machine-oriented logic based on the resolution principle." *Journal of the ACM* 12(1), 1965.
+* Rosen, K. H. *Discrete Mathematics and Its Applications.* McGraw-Hill.
+* Steele, G. L. *Common Lisp the Language*, 2nd edition. Digital Press, 1990.
+* Seibel, P. *Practical Common Lisp.* Apress.
+* Sorenson, J., and Webster, J. "Strong pseudoprimes to twelve prime bases." *Mathematics of Computation* 86, 2017.
+* Shannon, C. E. "A mathematical theory of communication." *Bell System Technical Journal* 27, 1948.
+* Stanley, R. P. *Enumerative Combinatorics*, Volume 1. Cambridge University Press.
+* Stanley, R. P. *Catalan Numbers.* Cambridge University Press.
+* Welford, B. P. "Note on a method for calculating corrected sums of squares and products." *Technometrics* 4(3), 1962.
+* Velleman, D. J. *How to Prove It: A Structured Approach.* Cambridge University Press.
+* *Common Lisp HyperSpec* (ANSI X3.226) and the *SBCL Manual*, for all claims about standard and implementation behavior.

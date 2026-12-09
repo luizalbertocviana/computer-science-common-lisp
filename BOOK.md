@@ -1,0 +1,6555 @@
+# The Complete Computer Science Book in Common Lisp
+
+### Computation as the Transformation of Programs: Functions, Closures, and Macros as a Way to Understand How Computers Work
+
+> *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
+
+**Status:** Installment 8 of the long-term project (Phase 1 architecture complete; Phase 2 in progress). Chapters written so far: **1 to 11** (Part I complete; Part II begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+
+---
+
+# Preface: How This Book Works
+
+## The thesis
+
+Most computer science textbooks pick a language and then treat it as a notation for algorithms. This book picks Common Lisp for the opposite reason: it lets a program treat *programs as data*, so that the central objects of computer science (algorithms, machines, languages, proofs, queries, protocols) can be written, inspected, transformed, and compiled by ordinary code.
+
+Three mechanisms recur in every part:
+
+```text
+  functions ──►  abstract over COMPUTATION   (they run when the program runs)
+  closures  ──►  abstract over STATE         (they remember where they were made)
+  macros    ──►  abstract over SYNTAX        (they run when the program is compiled)
+```
+
+Every chapter ends with a **Macro Verdict**: a short table that says where a macro earned its keep, where it was a thin wrapper over a function, and where *no macro was warranted*. The best macro is often no macro. Learning to say so is part of the discipline.
+
+## What this book adds to a conventional CS text
+
+1. **Theory first, then executable theory.** Each concept gets an intuition, a definition, a proof or invariant, pseudocode, and a Common Lisp implementation that is *run* before it is claimed to work.
+2. **Language-embedded capstones.** Each Part ends by building a small embedded language for its domain: a logic DSL, a data-structure definer, a DP definer, a DFA compiler, an interpreter and compiler, a relational query language, a rule engine. The macro does compile-time analysis; ordinary functions do the work.
+3. **Testing as a first-class topic.** Exhaustive testing over small universes, reproducible property-based testing, and expansion tests for macros, all built from scratch in the first three chapters.
+4. **Honest verification.** See below.
+
+## Honesty about verification
+
+* Every code block whose first line is `;;; [tested] path/to/file.lisp` was extracted by `tools/extract.lisp` into `code/path/to/file.lisp` and executed on **SBCL 2.2.9.debian**, in two ways: by `load`ing the source, and by `compile-file` followed by loading the fasl. The results are in the [verification record](#verification-record) at the end of this installment.
+* Blocks without the marker are illustrative: pseudocode, REPL transcripts, or fragments. They are labeled.
+* Pseudocode is never presented as Common Lisp, and untested code is never presented as verified.
+* Claims about *other* Common Lisp implementations rest on the ANSI standard, not on runs. I tested only SBCL.
+* The bibliography lists works I know to exist. URLs are deliberately omitted where I could not re-check them.
+
+## Reproducing everything
+
+```text
+$ sh tools/build.sh
+```
+
+extracts the code from `BOOK.md` and `SOLUTIONS.md` and runs the whole test suite in both modes. `BOOK.md` is the source of truth; `code/` is generated and can be deleted and rebuilt at any time.
+
+## The chapter template
+
+Every chapter follows the same seventeen steps (some are brief when the topic is small): learning objectives; motivation; intuitive explanation; formal definition; mathematical foundations; how it works; pseudocode; Common Lisp implementation; correctness; complexity; applications; alternatives; common mistakes; exercises; solutions (in [SOLUTIONS.md](SOLUTIONS.md)); further reading; summary. We add one item to the template: the **Macro Verdict**.
+
+## A Lisp survival kit
+
+Part II teaches Common Lisp properly. Until then, here is everything the first chapters assume:
+
+| Form | Meaning |
+|---|---|
+| `(f a b)` | call function `f` with the *values* of `a` and `b` |
+| `'x` or `(quote x)` | the symbol or list itself, not evaluated |
+| `` `(a ,x ,@xs) `` | template: insert `x`'s value, splice the list `xs` |
+| `(let ((v 1)) ...)` | local variable |
+| `(lambda (x) ...)`, `#'f` | function value; `#'f` names function `f` |
+| `(funcall f a)`, `(apply f list)` | call a function value |
+| `(defun f (x) ...)` | define function |
+| `(defmacro m (x) ...)` | define a macro: a function from code to code, run at compile time |
+| `(destructuring-bind (a b) list ...)` | take a list apart |
+| `(cond (test result) ...)`, `(ecase x (a ...) (b ...))` | conditionals; `ecase` signals an error if no case matches |
+| `(assoc k alist)` | look up `k` in a list of `(key . value)` pairs |
+| `nil`, `t` | false (and the empty list); true |
+
+## The test harness
+
+The book's tests use a minimal harness so that they run on a bare SBCL. It is also our first macro. Notice the disciplines that Part II will explain: `with-gensyms` creates names no user code can collide with, and `check` evaluates its argument **exactly once**.
+
+```lisp
+;;; [tested] foundations/harness.lisp
+(defpackage :cs
+  (:use :common-lisp))
+(in-package :cs)
+
+(defmacro with-gensyms ((&rest names) &body body)
+  "Bind each symbol in NAMES to a fresh uninterned symbol named after it."
+  `(let ,(mapcar (lambda (name) `(,name (gensym ,(string name)))) names)
+     ,@body))
+
+(defvar *tests* '() "Registered test function names, in definition order.")
+(defvar *current-test* nil)
+(defvar *checks* 0)
+(defvar *failures* 0)
+
+(defmacro deftest (name &body body)
+  "Define a test function NAME and register it. The body runs with *PACKAGE* bound to CS, the
+package the tests are written in: the test runner itself starts in CL-USER, and symbols
+written in a test would otherwise print and read as different symbols (Chapter 11)."
+  `(progn
+     (setf *tests* (append (remove ',name *tests*) (list ',name)))
+     (defun ,name ()
+       (let ((*current-test* ',name)
+             (*package* (find-package :cs)))
+         ,@body))
+     ',name))
+
+(defmacro check (form)
+  "Evaluate FORM once; record a failure unless it returns true.
+An ERROR inside FORM counts as a failure and is reported."
+  (with-gensyms (result)
+    `(let ((,result
+             (handler-case ,form
+               (error (e)
+                 (format t "~&  ERROR in ~A, ~S:~%    ~A~%" *current-test* ',form e)
+                 nil))))
+       (incf *checks*)
+       (unless ,result
+         (incf *failures*)
+         (format t "~&  FAIL in ~A: ~S~%" *current-test* ',form))
+       ,result)))
+
+(defun run-tests ()
+  "Run every registered test. Returns true when there are no failures."
+  (setf *checks* 0 *failures* 0)
+  (dolist (name *tests*)
+    (funcall name))
+  (format t "~&~D tests, ~D checks, ~D failures~%"
+          (length *tests*) *checks* *failures*)
+  (zerop *failures*))
+```
+
+Run any one test from the REPL by calling it: `(test-name)`. A test body runs with `*package*` bound to `CS`, because the symbols written in a test live there; Chapter 11 explains why this matters (it was found by a failing test).
+
+---
+
+# Part I: Foundations of Computer Science
+
+```mermaid
+flowchart LR
+    C1["1 What is CS?<br/>programs as data"] --> C2["2 Propositional logic<br/>formulas as programs"]
+    C2 --> C3["3 Induction, recursion,<br/>recurrences, properties"]
+    C3 --> C4["4+ Predicate logic, sets,<br/>number theory, ..."]
+    C3 --> A["Part III: Algorithm analysis"]
+```
+
+---
+
+# Chapter 1: What Is Computer Science?
+
+## 1.1 Learning objectives
+
+After this chapter you can:
+
+* state the three questions computer science asks (*what can be computed, at what cost, how do we express it*);
+* explain why "program = data" is the idea that makes metaprogramming possible;
+* write an evaluator, a symbolic transformer, and a compile-time checker for a tiny expression language;
+* distinguish an **interpreter** from a **compiler** operationally, and say what a macro adds.
+
+## 1.2 Motivation
+
+Computer science is not the study of computers any more than astronomy is the study of telescopes. It is the study of **processes that transform information**, and of the notations in which those processes are described. A spreadsheet formula, a regular expression, a SQL query, a type rule, and a compiler pass are all *descriptions of transformations*. A good deal of the subject is learning to move between three views of the same description:
+
+```mermaid
+flowchart LR
+    S["Source text<br/>(+ (* 2 x) 1)"] -->|read| D["Data structure<br/>a list of symbols and numbers"]
+    D -->|interpret| V["Value<br/>(given x = 5, it is 11)"]
+    D -->|compile| F["Machine code<br/>a function object"]
+    D -->|transform| D2["Another description<br/>(derivative, simplified, optimized)"]
+```
+
+## 1.3 Intuitive explanation: three questions
+
+| Question | Area | Where in this book |
+|---|---|---|
+| *What* can be computed at all? | computability, logic | Parts I, X |
+| *How cheaply* can it be computed? | algorithms, complexity | Parts III–IX |
+| *How do we say it* so that people and machines agree? | languages, types, semantics, software engineering | Parts II, XI, XVI |
+
+Everything else (systems, databases, AI, security) applies those three questions to a particular kind of problem.
+
+The unifying object is the **description of a computation**. If descriptions are ordinary data, then *programs that manipulate descriptions* (evaluators, optimizers, verifiers, compilers) are ordinary programs. Lisp makes that literal: a Lisp program is a list.
+
+## 1.4 Formal definition: a small language
+
+We make "description of a computation" precise with a deliberately tiny language, **arithmetic expressions**:
+
+> An *expression* is (1) a number, (2) a symbol (a *variable*), or (3) a list `(op e₁ … eₙ)` where `op` is one of `+ - * / expt` and each `eᵢ` is an expression.
+
+This is an inductive definition (Chapter 3 returns to why that matters). An *environment* maps variables to numbers. The **meaning** of an expression in an environment is defined by structural recursion:
+
+```text
+⟦n⟧ρ                = n
+⟦x⟧ρ                = ρ(x)                       (error if x ∉ ρ)
+⟦(op e₁ … eₙ)⟧ρ     = op(⟦e₁⟧ρ, …, ⟦eₙ⟧ρ)
+```
+
+## 1.5 How it works, and the pseudocode
+
+*Evaluation* walks the tree bottom-up. *Differentiation* is a different walk over the same tree that produces a **new tree**, using the calculus rules as rewrite rules. *Simplification* is a third walk that removes `0`, `1`, and constants.
+
+```text
+EVALUATE(e, ρ):
+    if e is a number:     return e
+    if e is a variable:   return ρ(e), or signal an error
+    otherwise e = (op e1 ... en):
+        return op(EVALUATE(e1, ρ), ..., EVALUATE(en, ρ))
+
+DERIVATIVE(e, x):
+    number            →  0
+    variable v        →  1 if v = x else 0
+    (+ e1 ... en)     →  (+ DERIVATIVE(e1) ... DERIVATIVE(en))
+    (* e1 ... en)     →  sum over i of the product with factor i replaced by DERIVATIVE(ei)
+    (expt b n)        →  (* n (expt b (n-1)) DERIVATIVE(b))      for integer n
+```
+
+## 1.6 Common Lisp implementation
+
+### The functions
+
+Everything the later macros need *at compile time* is wrapped in `eval-when`, so it exists while `compile-file` expands macros. Chapter 24 explains why. For now treat it as the cost of using a function inside a macro.
+
+```lisp
+;;; [tested] foundations/ch01-expressions.lisp
+(in-package :cs)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+
+  (defparameter *operators*
+    (list (cons '+ #'+) (cons '- #'-) (cons '* #'*) (cons '/ #'/) (cons 'expt #'expt))
+    "The operator table: the only place where operator meaning is defined.")
+
+  (defun evaluate (expression &optional environment)
+    "The value of EXPRESSION; ENVIRONMENT is an alist of (variable . number)."
+    (cond ((numberp expression) expression)
+          ((symbolp expression)
+           (let ((binding (assoc expression environment)))
+             (unless binding (error "Unbound variable ~S" expression))
+             (cdr binding)))
+          ((consp expression)
+           (let ((function (cdr (assoc (first expression) *operators*))))
+             (unless function (error "Unknown operator ~S" (first expression)))
+             (apply function
+                    (mapcar (lambda (argument) (evaluate argument environment))
+                            (rest expression)))))
+          (t (error "Not an expression: ~S" expression))))
+
+  (defun derivative (expression variable)
+    "A NEW expression: the derivative of EXPRESSION with respect to VARIABLE.
+Not simplified; see SIMPLIFY."
+    (cond ((numberp expression) 0)
+          ((symbolp expression) (if (eq expression variable) 1 0))
+          (t
+           (destructuring-bind (operator &rest arguments) expression
+             (flet ((d (e) (derivative e variable)))
+               (case operator
+                 (+ `(+ ,@(mapcar #'d arguments)))
+                 (- `(- ,@(mapcar #'d arguments)))
+                 (* `(+ ,@(loop for i from 0 below (length arguments)
+                                collect `(* ,@(loop for a in arguments
+                                                    for j from 0
+                                                    collect (if (= i j) (d a) a))))))
+                 (expt
+                  (destructuring-bind (base exponent) arguments
+                    (unless (integerp exponent)
+                      (error "DERIVATIVE: exponent ~S must be an integer literal" exponent))
+                    (if (zerop exponent)
+                        0
+                        `(* ,exponent (expt ,base ,(1- exponent)) ,(d base)))))
+                 (t (error "DERIVATIVE: no rule for operator ~S" operator))))))))
+
+  (defun simplify-sum (arguments)
+    (let ((constant (reduce #'+ (remove-if-not #'numberp arguments)))
+          (terms (remove-if #'numberp arguments)))
+      (cond ((null terms) constant)
+            ((and (zerop constant) (null (rest terms))) (first terms))
+            ((zerop constant) `(+ ,@terms))
+            (t `(+ ,@terms ,constant)))))
+
+  (defun simplify-product (arguments)
+    (let ((constant (reduce #'* (remove-if-not #'numberp arguments)))
+          (terms (remove-if #'numberp arguments)))
+      (cond ((zerop constant) 0)
+            ((null terms) constant)
+            ((and (= constant 1) (null (rest terms))) (first terms))
+            ((= constant 1) `(* ,@terms))
+            (t `(* ,constant ,@terms)))))
+
+  (defun simplify (expression)
+    "A semantically equal expression with constants folded and 0/1 identities removed."
+    (if (atom expression)
+        expression
+        (let ((operator (first expression))
+              (arguments (mapcar #'simplify (rest expression))))
+          (cond ((and arguments (every #'numberp arguments)
+                      (member operator '(+ - * expt)))
+                 (apply (cdr (assoc operator *operators*)) arguments))
+                ((eq operator '+) (simplify-sum arguments))
+                ((eq operator '*) (simplify-product arguments))
+                ((eq operator 'expt)
+                 (destructuring-bind (base exponent) arguments
+                   (cond ((eql exponent 0) 1)
+                         ((eql exponent 1) base)
+                         (t `(expt ,base ,exponent)))))
+                (t (cons operator arguments)))))))
+```
+
+### Tests
+
+```lisp
+;;; [tested] foundations/ch01-expressions.lisp
+(deftest test-evaluate
+  (check (= (evaluate '(+ 1 (* 2 3))) 7))
+  (check (= (evaluate '(+ (* 2 x) 1) '((x . 5))) 11))
+  (check (= (evaluate '(/ 1 3)) 1/3))                       ; exact rationals
+  (check (= (evaluate 42) 42))
+  (check (handler-case (progn (evaluate 'y) nil) (error () t)))          ; unbound
+  (check (handler-case (progn (evaluate '(sqrt 4)) nil) (error () t)))   ; unknown op
+  (check (handler-case (progn (evaluate "text") nil) (error () t))))
+
+(deftest test-derivative-and-simplify
+  (check (equal (simplify '(+ (* 1 x) (* 0 y) (expt x 1) (+ 2 3))) '(+ x x 5)))
+  (check (equal (simplify (derivative '(+ (expt x 3) (* 2 x)) 'x))
+                '(+ (* 3 (expt x 2)) 2)))
+  (check (equal (simplify (derivative 7 'x)) 0))
+  (check (equal (simplify (derivative '(* x x) 'x)) '(+ x x)))
+  (check (handler-case (progn (derivative '(/ x 2) 'x) nil) (error () t)))
+  ;; Simplification preserves meaning, over a grid of environments:
+  (let ((expression '(+ (* 1 x) (* 0 y) (expt x 1) (+ 2 3) (* 2 (* 3 y)))))
+    (check (every (lambda (env)
+                    (= (evaluate expression env)
+                       (evaluate (simplify expression) env)))
+                  (loop for x from -3 to 3
+                        append (loop for y from -3 to 3
+                                     collect `((x . ,x) (y . ,y))))))))
+```
+
+### From interpreter to compiler: the first macro
+
+`evaluate` is an **interpreter**: it re-walks the tree on every call. But our expressions are *already valid Lisp*, so the "compiler" is almost trivial: wrap the expression in a `defun` and let SBCL's native compiler do the work. A macro lets the translation happen at compile time, and lets us **analyze the expression before the program runs**, reporting unknown operators and unbound variables as compile-time errors instead of runtime surprises:
+
+```lisp
+;;; [tested] foundations/ch01-expressions.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun check-expression (name expression parameters)
+    "Signal an error unless EXPRESSION uses only known operators and PARAMETERS."
+    (labels ((walk (e)
+               (cond ((numberp e) t)
+                     ((symbolp e)
+                      (unless (member e parameters)
+                        (error "~S: unbound variable ~S in ~S" name e expression)))
+                     ((consp e)
+                      (unless (assoc (first e) *operators*)
+                        (error "~S: unknown operator ~S in ~S" name (first e) expression))
+                      (mapc #'walk (rest e)))
+                     (t (error "~S: not an expression: ~S" name e)))))
+      (walk expression))))
+
+(defmacro define-expression-function (name parameters expression)
+  "Define NAME as a compiled function computing EXPRESSION. The expression is
+checked at macroexpansion time and remembered for later transformation."
+  (check-expression name expression parameters)
+  `(progn
+     (eval-when (:compile-toplevel :load-toplevel :execute)
+       (setf (get ',name 'expression) '(,parameters ,expression)))
+     (defun ,name ,parameters
+       (declare (ignorable ,@parameters))
+       ,expression)))
+
+(defmacro define-derivative (new-name old-name variable)
+  "Define NEW-NAME as the derivative of the expression function OLD-NAME.
+The symbolic differentiation happens when the macro expands, once."
+  (destructuring-bind (parameters expression)
+      (or (get old-name 'expression)
+          (error "DEFINE-DERIVATIVE: ~S is not an expression function" old-name))
+    `(define-expression-function ,new-name ,parameters
+       ,(simplify (derivative expression variable)))))
+
+(define-expression-function polynomial (x) (+ (expt x 3) (* 2 x)))
+(define-derivative polynomial-slope polynomial x)
+
+(deftest test-expression-macros
+  (check (= (polynomial 2) 12))
+  (check (= (polynomial-slope 2) 14))                         ; 3x^2 + 2 at x = 2
+  ;; The derivative was computed at macroexpansion time:
+  (check (equal (macroexpand-1 '(define-derivative polynomial-slope polynomial x))
+                '(define-expression-function polynomial-slope (x)
+                  (+ (* 3 (expt x 2)) 2))))
+  ;; Compare against a central difference, exactly, in rational arithmetic:
+  (let ((h 1/1000))
+    (check (< (abs (- (polynomial-slope 2)
+                      (/ (- (polynomial (+ 2 h)) (polynomial (- 2 h))) (* 2 h))))
+              1/100000)))
+  ;; Compile-time analysis of the object language:
+  (check (handler-case
+             (progn (macroexpand-1 '(define-expression-function f (x) (+ x y))) nil)
+           (error () t)))                                     ; unbound variable
+  (check (handler-case
+             (progn (macroexpand-1 '(define-expression-function f (x) (sqrt x))) nil)
+           (error () t)))                                     ; unknown operator
+  (check (handler-case
+             (progn (macroexpand-1 '(define-derivative d unknown-function x)) nil)
+           (error () t))))
+```
+
+## 1.7 Correctness
+
+`evaluate` is correct by **structural induction** on expressions: the three clauses of the definition in §1.4 are the three cases of the code. For `simplify`, the claim is *semantic preservation*: for every environment ρ, `⟦simplify e⟧ρ = ⟦e⟧ρ`. The proof is by structural induction as well; the interesting cases are the identities, for instance `(* 0 …) → 0`, which hold because multiplication by 0 gives 0 for every value of the other factors. The grid test above checks the claim on 49 environments; it is evidence, not a proof. Chapter 3 shows how to turn this kind of claim into thousands of reproducible random tests.
+
+A caution that this chapter's tests quietly respect: `(* 0 x)` is `0` over the *rationals*, but over IEEE floats it is not (`0 × ∞ = NaN`). **A simplifier is correct relative to the semantics of its number system.**
+
+## 1.8 Complexity
+
+| Operation | Time | Space |
+|---|---|---|
+| `evaluate` | O(size of expression) per call | O(depth) stack |
+| `derivative` (n-ary product rule) | O(size × arity) | O(size of result) |
+| `simplify` | O(size) after the arguments are simplified | O(size) |
+| compiled function (`polynomial`) | O(size) arithmetic operations, native speed, no tree walk | none beyond arithmetic |
+
+The product rule on `(* e₁ … eₙ)` produces n terms of n factors each: the result can be quadratically larger than the input. Simplification does not repair that.
+
+## 1.9 Practical applications
+
+* Computer algebra systems and automatic differentiation (Part XVII) are this chapter at scale.
+* Query optimizers rewrite relational-algebra trees exactly as `simplify` rewrites arithmetic trees (Part XIII).
+* Compilers are sequences of tree-to-tree transformations ending in machine code (Part XI).
+
+## 1.10 Alternatives and comparisons
+
+| Approach | Strength | Weakness |
+|---|---|---|
+| Interpreter (`evaluate`) | Accepts expressions built at **runtime**; trivial to debug | Re-walks the tree on every call |
+| Macro-compiled (`define-expression-function`) | Native speed; **compile-time errors**; derivative computed once | The expression must be a literal in the source |
+| `(compile nil (list 'lambda ...))` at runtime | Native speed for runtime-built expressions | Compilation latency; the compiler is now in your trust boundary |
+| Hand-written parser + evaluator for a non-Lisp syntax | Familiar notation (`2*x + 1`) | You must write the parser (Chapters 140–145) |
+
+## 1.11 Common mistakes
+
+* **Treating code as strings.** The expression `(+ 1 2)` is a list. Never build it with `format` and parse it back.
+* **Evaluating the wrong program.** In `define-derivative`, the `derivative` call runs at **compile time** and the generated function runs at **runtime**. Two programs, two times (Chapter 16).
+* **Forgetting `eval-when`.** Delete the `eval-when` around `derivative` and `simplify` and `compile-file` will fail when `define-derivative` expands, even though loading the source works. The tests in this book run both ways precisely to catch this.
+* **Assuming simplification is free of side conditions** (see §1.7).
+
+## 1.12 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `evaluate`, `derivative`, `simplify` | **Functions.** They must run on expressions built at runtime; a macro could not. |
+| `check-expression` | **Function** called by a macro: the analysis is testable without expanding anything. |
+| `define-expression-function` | **Macro earns its keep:** it defines a name, and analyzes its input at compile time. |
+| `define-derivative` | **Macro earns its keep:** computation at compile time, definition of a new function. |
+
+## 1.13 Exercises
+
+1. **(Beginner)** Add `sqrt` to the operator table. What other functions in the book break, and why?
+2. **(Beginner)** Predict `(simplify '(* x (+ 0 1)))`, then run it.
+3. **(Intermediate)** Add the quotient rule to `derivative` for `(/ a b)`. What must `simplify` never do with a denominator?
+4. **(Intermediate)** Write `free-variables` for expressions and use it to simplify `check-expression`.
+5. **(Advanced)** `derivative` of `(* x x x x)` yields a sum of four products. Write `expand-power-products` that rewrites repeated factors as `expt`, and prove it preserves meaning.
+6. **(Advanced)** Why can `define-derivative` not be applied to a function whose expression is built at runtime? Design a *function* `derivative-function` that can, and say what it costs.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 1.14 Further reading
+
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §2.3.2 (symbolic differentiation) and Chapter 4 (evaluators).
+* Seibel, *Practical Common Lisp*, chapters on macros.
+* Norvig, *Paradigms of Artificial Intelligence Programming*, chapter 8 (symbolic mathematics).
+* Knuth, *The Art of Computer Programming*, Volume 1, §2.3 (trees).
+
+## 1.15 Chapter summary
+
+* Computer science studies processes that transform information and the notations that describe them.
+* A *description* of a computation is data; interpreting, transforming, and compiling are all functions over that data.
+* A macro is a function from code to code that runs at compile time. It earns its place when it must analyze input before the program runs or define new names.
+* Correctness of tree-walking functions is structural induction, and tests are evidence, not proof.
+
+---
+
+# Chapter 2: Propositional Logic: Formulas as Programs
+
+## 2.1 Learning objectives
+
+* define the syntax and semantics of propositional formulas;
+* compute truth tables, tautologies, equivalences, and negation normal form;
+* prove a transformation correct by structural induction, then confirm it by **exhaustive testing over a finite universe**;
+* explain why a macro-compiled formula and an interpreted formula agree, and test that they do.
+
+## 2.2 Motivation
+
+Logic is the assembly language of reasoning. Digital circuits (Part XII) are formulas made of gates; program conditions are formulas; type systems, databases, and SAT solvers (Part IX) all reduce questions to the truth or satisfiability of formulas. Propositional logic is also the smallest setting in which we can say *exactly* what a proof of correctness means, because every question about it can be settled by checking finitely many cases.
+
+## 2.3 Intuitive explanation
+
+A **proposition** is something that is true or false. Formulas combine propositions with *not*, *and*, *or*, *implies*, *iff* (if and only if), and *xor* (exactly one). The surprising one is **implication**: `p ⇒ q` is false only when `p` is true and `q` is false. "If the moon is cheese then 2+2=5" is true, vacuously, because the premise is false. Treat `p ⇒ q` as the promise "whenever `p` holds, so does `q`": a promise is broken only by a counterexample.
+
+## 2.4 Formal definition
+
+**Syntax.** Fix a set of variables. A *formula* is `t` (true), `nil` (false), a variable, `(not φ)`, `(and φ₁ … φₙ)`, `(or φ₁ … φₙ)`, `(implies φ ψ)`, `(iff φ ψ)`, or `(xor φ ψ)`.
+
+**Semantics.** An *assignment* ρ sends each variable to a boolean. The truth value ⟦φ⟧ρ is defined by structural recursion with the usual truth tables (`and` of zero arguments is true, `or` of zero arguments is false).
+
+| p | q | ¬p | p∧q | p∨q | p⇒q | p⇔q | p⊕q |
+|---|---|----|-----|-----|-----|-----|-----|
+| T | T | F | T | T | T | T | F |
+| T | F | F | F | T | F | F | T |
+| F | T | T | F | T | T | F | T |
+| F | F | T | F | F | T | T | F |
+
+A formula is a **tautology** if ⟦φ⟧ρ is true for every ρ; **satisfiable** if true for some ρ; **unsatisfiable** if for none. Two formulas are **equivalent** (φ ≡ ψ) if they have the same value under every assignment.
+
+## 2.5 Mathematical foundations
+
+* A formula with *n* variables has 2ⁿ assignments, so there are 2^(2ⁿ) distinct *n*-ary truth functions: 4 unary, **16 binary**, 256 ternary.
+* `{not, and}` is **functionally complete**: every truth function is expressible with them (hence also `{not, or}`). Our tests confirm the binary case empirically; the general proof is by disjunctive normal form (Exercise 6).
+* **De Morgan's laws**: ¬(p∧q) ≡ ¬p∨¬q and ¬(p∨q) ≡ ¬p∧¬q.
+* **Negation normal form (NNF):** negation applies only to variables, and the only connectives are `and`/`or`. Every formula has an equivalent NNF, computed in two steps below.
+
+## 2.6 How it works: pseudocode
+
+```text
+DESUGAR(φ):                       -- remove implies, iff, xor
+    implies(a, b)  →  or(not a, b)
+    iff(a, b)      →  and(or(not a, b), or(not b, a))
+    xor(a, b)      →  and(or(a, b), not and(a, b))
+    other connectives: recurse on arguments
+
+NNF(φ, negated):                  -- push negations to the leaves
+    constant c            →  c, flipped if negated
+    variable v            →  v, or (not v) if negated
+    (not ψ)               →  NNF(ψ, not negated)
+    (and ψ1 ... ψn)       →  (and NNF(ψi, negated) ...)  but `or` if negated   -- De Morgan
+    (or  ψ1 ... ψn)       →  (or  NNF(ψi, negated) ...)  but `and` if negated
+
+TRUTH-TABLE(φ):  for each assignment ρ of FORMULA-VARIABLES(φ): record ⟦φ⟧ρ
+```
+
+## 2.7 Common Lisp implementation: the interpretive core
+
+Formulas are data, so the whole toolkit is functions over lists. `formula-variables` is wrapped in `eval-when` because the compile-time macro below uses it.
+
+```lisp
+;;; [tested] foundations/ch02-logic.lisp
+(in-package :cs)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun formula-variables (formula)
+    "The variables of FORMULA, in order of first appearance."
+    (let ((variables '()))
+      (labels ((walk (f)
+                 (cond ((or (null f) (eq f t)) nil)
+                       ((symbolp f) (pushnew f variables))
+                       (t (mapc #'walk (rest f))))))
+        (walk formula))
+      (nreverse variables))))
+
+(defun evaluate-formula (formula assignment)
+  "The truth value (exactly T or NIL) of FORMULA under ASSIGNMENT, an alist
+of (variable . boolean)."
+  (cond ((null formula) nil)
+        ((eq formula t) t)
+        ((symbolp formula)
+         (let ((binding (assoc formula assignment)))
+           (unless binding (error "Unbound propositional variable ~S" formula))
+           (not (not (cdr binding)))))
+        ((consp formula)
+         (destructuring-bind (operator &rest arguments) formula
+           (flet ((value (f) (evaluate-formula f assignment)))
+             (ecase operator
+               (not     (not (value (first arguments))))
+               (and     (every #'value arguments))
+               (or      (some #'value arguments))
+               (implies (or (not (value (first arguments))) (value (second arguments))))
+               (iff     (eq (value (first arguments)) (value (second arguments))))
+               (xor     (not (eq (value (first arguments)) (value (second arguments)))))))))
+        (t (error "Not a formula: ~S" formula))))
+
+(defun all-assignments (variables)
+  "Every assignment of T/NIL to VARIABLES, first variable varying slowest, T before NIL."
+  (if (null variables)
+      (list '())
+      (let ((rest (all-assignments (rest variables))))
+        (append (mapcar (lambda (a) (acons (first variables) t a)) rest)
+                (mapcar (lambda (a) (acons (first variables) nil a)) rest)))))
+
+(defun truth-table (formula)
+  "A list of (assignment . value), one row per assignment."
+  (mapcar (lambda (assignment) (cons assignment (evaluate-formula formula assignment)))
+          (all-assignments (formula-variables formula))))
+
+(defun tautology-p (formula)
+  (every #'cdr (truth-table formula)))
+
+(defun satisfiable-p (formula)
+  (and (some #'cdr (truth-table formula)) t))
+
+(defun formula-equivalent-p (a b)
+  (let ((variables (remove-duplicates
+                    (append (formula-variables a) (formula-variables b))
+                    :from-end t)))
+    (every (lambda (assignment)
+             (eq (evaluate-formula a assignment) (evaluate-formula b assignment)))
+           (all-assignments variables))))
+
+(defun desugar (formula)
+  "Rewrite IMPLIES, IFF and XOR using NOT, AND and OR only."
+  (if (atom formula)
+      formula
+      (destructuring-bind (operator &rest arguments) formula
+        (let ((a (mapcar #'desugar arguments)))
+          (ecase operator
+            ((not and or) (cons operator a))
+            (implies `(or (not ,(first a)) ,(second a)))
+            (iff `(and (or (not ,(first a)) ,(second a))
+                       (or (not ,(second a)) ,(first a))))
+            (xor `(and (or ,(first a) ,(second a))
+                       (not (and ,(first a) ,(second a))))))))))
+
+(defun nnf (formula negated)
+  (cond ((eq formula t) (not negated))
+        ((null formula) (and negated t))
+        ((symbolp formula) (if negated `(not ,formula) formula))
+        (t (ecase (first formula)
+             (not (nnf (second formula) (not negated)))
+             (and (cons (if negated 'or 'and)
+                        (mapcar (lambda (f) (nnf f negated)) (rest formula))))
+             (or  (cons (if negated 'and 'or)
+                        (mapcar (lambda (f) (nnf f negated)) (rest formula))))))))
+
+(defun to-nnf (formula)
+  (nnf (desugar formula) nil))
+
+(defun nnf-p (formula)
+  "True if FORMULA uses only AND/OR, with NOT applied directly to variables."
+  (cond ((atom formula) t)
+        ((eq (first formula) 'not) (and (symbolp (second formula)) (second formula) t))
+        ((member (first formula) '(and or)) (every #'nnf-p (rest formula)))
+        (t nil)))
+```
+
+### Tests: from one example to *every* formula of bounded depth
+
+Random testing samples a huge space. Here the space is small enough to **enumerate**: all formulas over `p` and `q` up to depth 2. That is 2,928 formulas, and for each one we can check the claim against all four assignments. A property verified this way is a *proof for that finite universe*.
+
+```lisp
+;;; [tested] foundations/ch02-logic.lisp
+(defun formulas-of-depth (depth variables)
+  "Every formula over VARIABLES with nesting depth at most DEPTH, using
+not, and, or, implies, iff and xor."
+  (if (zerop depth)
+      (copy-list variables)
+      (let ((smaller (formulas-of-depth (1- depth) variables)))
+        (append smaller
+                (mapcar (lambda (f) `(not ,f)) smaller)
+                (loop for operator in '(and or implies iff xor)
+                      append (loop for a in smaller
+                                   append (loop for b in smaller
+                                                collect (list operator a b))))))))
+
+(deftest test-truth-tables
+  (check (equal (mapcar #'cdr (truth-table '(implies p q))) '(t nil t t)))
+  (check (equal (mapcar #'cdr (truth-table '(xor p q))) '(nil t t nil)))
+  (check (equal (mapcar #'car (truth-table '(and p q)))
+                '(((p . t) (q . t)) ((p . t) (q . nil))
+                  ((p . nil) (q . t)) ((p . nil) (q . nil)))))
+  (check (tautology-p '(or p (not p))))
+  (check (not (satisfiable-p '(and p (not p)))))
+  (check (satisfiable-p '(implies p q)))
+  (check (tautology-p t))                                    ; zero variables: one assignment
+  (check (not (tautology-p nil)))
+  (check (handler-case (progn (evaluate-formula 'p '()) nil) (error () t))))
+
+(deftest test-classical-laws
+  (check (formula-equivalent-p '(not (and p q)) '(or (not p) (not q))))        ; De Morgan
+  (check (formula-equivalent-p '(not (or p q)) '(and (not p) (not q))))
+  (check (formula-equivalent-p '(implies p q) '(implies (not q) (not p))))     ; contrapositive
+  (check (tautology-p '(implies (and p (implies p q)) q)))                     ; modus ponens
+  ;; A classic fallacy is NOT a tautology: affirming the consequent.
+  (check (not (tautology-p '(implies (and q (implies p q)) p))))
+  (check (equal (cdr (find '((p . nil) (q . t))
+                           (truth-table '(implies (and q (implies p q)) p))
+                           :key #'car :test #'equal))
+                nil))                                                          ; the counterexample
+  (check (formula-equivalent-p '(iff p q) '(not (xor p q)))))
+
+(deftest test-exhaustive-nnf
+  (let ((universe (formulas-of-depth 2 '(p q))))
+    (check (= (length universe) 2928))
+    ;; Desugaring preserves meaning and removes the sugar:
+    (check (every (lambda (f) (formula-equivalent-p f (desugar f))) universe))
+    ;; NNF preserves meaning and has the promised shape:
+    (check (every (lambda (f) (formula-equivalent-p f (to-nnf f))) universe))
+    (check (every (lambda (f) (nnf-p (to-nnf f))) universe))
+    ;; Constants are part of the language too, so test a universe that includes them:
+    (let ((with-constants (formulas-of-depth 1 '(p q t nil))))
+      (check (every (lambda (f) (formula-equivalent-p f (to-nnf f))) with-constants))
+      (check (every (lambda (f) (nnf-p (to-nnf f))) with-constants)))
+    ;; Functional completeness, empirically: depth 2 realizes all 2^(2^2) = 16 functions.
+    (check (= 16 (length (remove-duplicates
+                          (mapcar (lambda (f) (mapcar #'cdr (truth-table-over f '(p q))))
+                                  universe)
+                          :test #'equal))))))
+```
+
+`truth-table-over` fixes the variable list so that formulas that mention only `p` still produce 4-row tables:
+
+```lisp
+;;; [tested] foundations/ch02-logic.lisp
+(defun truth-table-over (formula variables)
+  "Like TRUTH-TABLE, but over the given VARIABLES even if FORMULA mentions fewer."
+  (mapcar (lambda (assignment) (cons assignment (evaluate-formula formula assignment)))
+          (all-assignments variables)))
+```
+
+### Compiling formulas: the macro
+
+`evaluate-formula` is an interpreter. The host language already has `and`, `or`, `not`; it lacks only `implies`, `iff`, and `xor`. A **local macro** (`macrolet`) supplies them, so a formula becomes ordinary native Lisp with each argument evaluated exactly once. The defining macro also checks, at compile time, that the formula mentions no unbound variable.
+
+```lisp
+;;; [tested] foundations/ch02-logic.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun boolean-body-form (formula)
+    "Code for FORMULA in which IMPLIES, IFF and XOR are available as local macros."
+    `(macrolet ((implies (a b) `(or (not ,a) ,b))
+                (iff (a b) `(eq (not ,a) (not ,b)))
+                (xor (a b) `(not (eq (not ,a) (not ,b)))))
+       ,formula)))
+
+(defmacro define-boolean-function (name parameters formula)
+  "Define NAME as a compiled boolean function of PARAMETERS computing FORMULA.
+Unbound variables in FORMULA are an error at macroexpansion time."
+  (let ((free (set-difference (formula-variables formula) parameters)))
+    (when free
+      (error "DEFINE-BOOLEAN-FUNCTION ~S: unbound variables ~S in ~S" name free formula)))
+  `(defun ,name ,parameters
+     (declare (ignorable ,@parameters))
+     ,(boolean-body-form formula)))
+
+(defun boolean-vectors (n)
+  "All lists of N booleans."
+  (if (zerop n)
+      (list '())
+      (let ((rest (boolean-vectors (1- n))))
+        (append (mapcar (lambda (v) (cons t v)) rest)
+                (mapcar (lambda (v) (cons nil v)) rest)))))
+
+(defun function-tautology-p (function arity)
+  (every (lambda (arguments) (apply function arguments)) (boolean-vectors arity)))
+
+(defun function-equivalent-p (f g arity)
+  (every (lambda (arguments)
+           (eq (not (apply f arguments)) (not (apply g arguments))))
+         (boolean-vectors arity)))
+
+(define-boolean-function modus-ponens-law (p q) (implies (and p (implies p q)) q))
+(define-boolean-function de-morgan-left (p q) (not (and p q)))
+(define-boolean-function de-morgan-right (p q) (or (not p) (not q)))
+(define-boolean-function affirm-consequent (p q) (implies (and q (implies p q)) p))
+
+(defun compile-formula (formula variables)
+  "Compile FORMULA at runtime into a function of VARIABLES (quietly)."
+  (let ((*error-output* (make-broadcast-stream)))
+    (compile nil `(lambda ,variables
+                    (declare (ignorable ,@variables))
+                    ,(boolean-body-form formula)))))
+
+(deftest test-compiled-formulas
+  (check (function-tautology-p #'modus-ponens-law 2))
+  (check (function-equivalent-p #'de-morgan-left #'de-morgan-right 2))
+  (check (not (function-tautology-p #'affirm-consequent 2)))
+  ;; Single evaluation: each operand form of IFF and XOR runs exactly once.
+  (let* ((count 0)
+         (f (let ((*error-output* (make-broadcast-stream)))
+              (compile nil `(lambda (counter)
+                              ,(boolean-body-form
+                                '(iff (funcall counter)
+                                  (xor (funcall counter) (funcall counter)))))))))
+    (funcall f (lambda () (incf count) t))
+    (check (= count 3)))
+  ;; The interpreter and the compiler agree on every depth-1 formula, every assignment:
+  (let ((variables '(p q)))
+    (dolist (formula (formulas-of-depth 1 variables))
+      (let ((compiled (compile-formula formula variables)))
+        (check (every (lambda (assignment)
+                        (eq (evaluate-formula formula assignment)
+                            (not (not (apply compiled (mapcar #'cdr assignment))))))
+                      (all-assignments variables))))))
+  ;; Compile-time analysis:
+  (check (handler-case
+             (progn (macroexpand-1 '(define-boolean-function broken (p) (and p z))) nil)
+           (error () t))))
+```
+
+The single-evaluation test counts how often a side-effecting operand runs: `iff` and `xor` each mention their operands twice in their *meaning* (an `iff` is "both or neither"), yet the expansion `(eq (not a) (not b))` evaluates each operand once. That is the first macro discipline of Chapter 17, verified.
+
+## 2.8 Correctness
+
+**Claim 1 (desugar).** ⟦desugar φ⟧ρ = ⟦φ⟧ρ for all ρ.
+*Proof.* Structural induction on φ. Atoms are unchanged. For `not`/`and`/`or` the arguments are replaced by equivalent ones (induction hypothesis) under the same connective. For `implies`, ⟦(or (not a) b)⟧ is false exactly when `a` is true and `b` is false, which is the truth table of ⇒. The `iff` and `xor` cases are checked row by row against the table in §2.4. ∎
+
+**Claim 2 (nnf).** For desugared φ, `nnf(φ, false) ≡ φ` and `nnf(φ, true) ≡ ¬φ`, and the result is in NNF.
+*Proof.* Induction on φ with the two parts proved simultaneously. For `(not ψ)`: `nnf(¬ψ, false) = nnf(ψ, true) ≡ ¬ψ` by hypothesis, and `nnf(¬ψ, true) = nnf(ψ, false) ≡ ψ ≡ ¬¬ψ`. For `(and ψ₁…ψₙ)` with `negated = true`, the result is `(or nnf(ψᵢ,true)…) ≡ (or ¬ψ₁ … ¬ψₙ) ≡ ¬(and ψ₁…ψₙ)` by De Morgan. Shape: negation is only ever emitted in the variable case, and only `and`/`or` are produced. ∎
+
+The exhaustive test in `test-exhaustive-nnf` checks both claims for all 2,928 formulas of depth ≤ 2. It does not prove them for all formulas (the proof above does), but any bug in a *base case or a single rule* would almost certainly show up in that universe, because every rule is exercised many times.
+
+## 2.9 Complexity
+
+* `truth-table`, `tautology-p`, `satisfiable-p`: **O(2ⁿ · |φ|)** time. This is not a weakness of our code. Deciding satisfiability is **NP-complete** (Cook–Levin, Chapter 166) and tautology is co-NP-complete: no known algorithm avoids exponential worst-case time. SAT solvers (Chapter 149) are clever about *typical* instances.
+* `desugar` of `iff` duplicates both operands. Nested `iff`s can therefore blow up **exponentially** in size: `iff(iff(iff(a,b),c),d)` doubles at each level. Real systems use Tseitin's transformation to stay linear.
+* `nnf` is linear in the size of its (desugared) input.
+
+## 2.10 Practical applications
+
+Hardware design (gates are connectives), static analysis conditions, access-control policies, feature flags, configuration validation, database predicates, test-case reduction, and the front end of every SAT/SMT solver.
+
+## 2.11 Alternatives and comparisons
+
+| Method | Decides | Cost |
+|---|---|---|
+| Truth tables (this chapter) | everything, for tiny *n* | 2ⁿ |
+| DPLL/CDCL SAT solving | satisfiability of CNF | exponential worst case, fast on many real instances (Chapter 149) |
+| Binary decision diagrams | equivalence, with canonical form | size depends on variable order |
+| Resolution proofs | unsatisfiability, with a *certificate* | proofs can be exponentially long |
+
+## 2.12 Common mistakes
+
+* **Confusing `implies` with a conditional.** `(implies p q)` is a truth function, not control flow.
+* **Vacuous truth.** `(implies nil q)` is true for every `q`.
+* **Lisp truthiness.** Any non-`nil` value is "true" in Lisp, but `eq` on two different true values is false. That is why `evaluate-formula` normalizes with `(not (not ...))`, and why the macro's `iff` compares `(not a)` with `(not b)` and not `a` with `b`.
+* **Forgetting variables that disappear.** `p ∨ ¬p` mentions one variable; a table over `(p q)` has four rows, not two. Use `truth-table-over` when comparing.
+* **Trusting examples.** A test on three formulas says nothing about the other 2,925.
+
+## 2.13 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `evaluate-formula`, `desugar`, `to-nnf`, `truth-table` | **Functions.** Formulas are data, often built at runtime. |
+| `implies`/`iff`/`xor` as `macrolet` | **Macro earns its keep:** they must not evaluate operands eagerly or twice, and they cost nothing at runtime. |
+| `define-boolean-function` | **Macro earns its keep:** compile-time free-variable check, plus native compilation. |
+| `formulas-of-depth` for testing | **Function.** Enumeration is data generation. |
+
+## 2.14 Exercises
+
+1. **(Beginner)** Write the truth table of `(iff p (not p))`. What is special about it?
+2. **(Beginner)** Predict `(truth-table-over 'p '(p q))`, then run it.
+3. **(Intermediate)** Add a `nand` connective to `evaluate-formula`, `desugar`, and the `macrolet`. Show `{nand}` alone is functionally complete by expressing `not` and `and`.
+4. **(Intermediate)** Using the counting technique of `test-compiled-formulas`, predict how many operand evaluations `(implies (funcall counter) (funcall counter))` performs when the first call returns `nil`. Confirm it. Does `evaluate-formula` behave the same way? Is that a bug or a feature?
+5. **(Advanced)** Write `to-cnf` (conjunctive normal form) on top of `to-nnf` by distributing `or` over `and`. Find a family of formulas where the result is exponentially larger.
+6. **(Advanced)** Prove functional completeness of `{not, and}` using disjunctive normal form, and write `formula-from-truth-table` implementing the construction. Test it on all 16 binary functions.
+7. **(Advanced)** Implement Tseitin's transformation so that `iff` chains stay linear.
+
+## 2.15 Further reading
+
+* Enderton, *A Mathematical Introduction to Logic*, chapter 1.
+* Huth and Ryan, *Logic in Computer Science*, chapter 1.
+* Biere, Heule, van Maaren, and Walsh (eds.), *Handbook of Satisfiability*.
+* Cook, "The complexity of theorem-proving procedures," *STOC 1971*.
+
+## 2.16 Chapter summary
+
+* Propositional formulas are data; their meaning is defined by structural recursion, and the interpreter is a direct transcription of the definition.
+* Tautology, satisfiability, and equivalence are decided by truth tables in 2ⁿ time, and that exponential is believed unavoidable in the worst case.
+* Normal forms are correctness-preserving rewrites; their proofs are structural inductions, and their tests can be **exhaustive over small universes**.
+* A tiny macro turns formulas into native code and checks them at compile time.
+
+---
+
+# Chapter 3: Induction, Recursion, and Recurrences
+
+## 3.1 Learning objectives
+
+* state and apply mathematical induction and structural induction;
+* turn a recurrence into code and solve simple recurrences by induction;
+* build a reproducible **property-based testing** tool from scratch, and say precisely what it does and does not establish;
+* design a macro (`for-all`) with the disciplines of single evaluation and no capture.
+
+## 3.2 Motivation
+
+Every algorithm in this book is either a loop or a recursion, and every correctness proof about them is an induction. Recurrences are how we count the cost of recursion. Induction is the one proof technique that a student must own completely.
+
+## 3.3 Intuitive explanation
+
+Induction is dominoes: show the first falls, and show that whenever one falls the next does; then all fall. **Recursion** is the program that mirrors the proof: a base case that is solved directly, and a step that solves a larger problem using the solution of a smaller one. When you can write the recursive function, you have already outlined the inductive proof.
+
+## 3.4 Formal definition
+
+**Mathematical induction.** To prove P(n) for every natural n: (1) prove P(0) (*base case*); (2) prove that P(k) implies P(k+1) for arbitrary k (*inductive step*).
+
+**Strong induction.** Prove P(n) assuming P(m) for *all* m < n.
+
+**Structural induction.** For an inductively defined set (lists, trees, the expressions of Chapter 1, the formulas of Chapter 2), to prove P(x) for every x: prove P for each *base constructor*, and for each *compound constructor* prove that P holds of the compound assuming it holds of its parts. A list is either `nil` or `(cons a rest)`; so P holds of all lists if P(nil) and, for all `a` and `rest`, P(rest) ⇒ P(cons a rest).
+
+**Recurrence.** An equation T(n) = f(T(smaller arguments), n) together with base values.
+
+## 3.5 Mathematical foundations: three worked proofs
+
+**Example A: the sum of the first n odd numbers is n².**
+*Base:* n = 0: the empty sum is 0 = 0². *Step:* assume 1 + 3 + … + (2k−1) = k². Adding the next odd number, 2k+1, gives k² + 2k + 1 = (k+1)². ∎
+
+**Example B: Cassini's identity.** For n ≥ 1, F(n+1)·F(n−1) − F(n)² = (−1)ⁿ, where F(0)=0, F(1)=1, F(n+2)=F(n+1)+F(n).
+*Base:* n=1: F(2)F(0) − F(1)² = 0 − 1 = −1 = (−1)¹. *Step:* assume it for n. Then
+F(n+2)F(n) − F(n+1)² = (F(n+1)+F(n))F(n) − F(n+1)² = F(n)² + F(n+1)(F(n) − F(n+1)) = F(n)² − F(n+1)F(n−1) = −(−1)ⁿ = (−1)ⁿ⁺¹. ∎
+
+**Example C (structural): length(append(xs, ys)) = length(xs) + length(ys).**
+*Base:* xs = nil: append(nil, ys) = ys, and length(nil) = 0. *Step:* xs = (cons a rest), assume the claim for `rest`. Then append(xs, ys) = (cons a (append rest ys)), so its length is 1 + length(append(rest, ys)) = 1 + length(rest) + length(ys) = length(xs) + length(ys). ∎
+
+**Example D: a divide-and-conquer recurrence.** T(1) = 0 and T(n) = 2T(n/2) + n for n a power of two has the solution T(2ᵏ) = k·2ᵏ.
+*Base:* T(2⁰) = 0 = 0·1. *Step:* T(2ᵏ⁺¹) = 2T(2ᵏ) + 2ᵏ⁺¹ = 2k·2ᵏ + 2ᵏ⁺¹ = (k+1)·2ᵏ⁺¹. ∎ (This is the shape of merge sort's comparison count; Chapter 31 generalizes it into the Master theorem.)
+
+## 3.6 How it works: the recursion–induction correspondence
+
+| Proof | Program |
+|---|---|
+| base case | the `cond` clause that returns without recursing |
+| inductive hypothesis | "assume the recursive call returns the right answer" |
+| inductive step | the code that combines the recursive result |
+| well-founded order (n decreases) | termination argument |
+
+```text
+FIB-PAIR(n)  returns (F(n), F(n+1)):                  -- fast doubling
+    if n = 0: return (0, 1)
+    (a, b) ← FIB-PAIR(floor(n/2))
+    c ← a · (2b − a)            -- F(2k)
+    d ← a² + b²                 -- F(2k+1)
+    if n is even: return (c, d) else return (d, c + d)
+```
+
+The two doubling identities, F(2k) = F(k)(2F(k+1) − F(k)) and F(2k+1) = F(k)² + F(k+1)², can themselves be proved by induction. They reduce the *number of steps* from n to log n.
+
+## 3.7 Common Lisp implementation
+
+### Recurrences as code
+
+```lisp
+;;; [tested] foundations/ch03-induction.lisp
+(in-package :cs)
+
+(defun sum-of-first-odds (n)
+  "1 + 3 + ... + (2n - 1), computed by a loop (NOT by the closed form)."
+  (loop for i from 1 to n sum (1- (* 2 i))))
+
+(defun fib-naive (n)
+  "F(n) straight from the recurrence. Exponential time."
+  (if (< n 2) n (+ (fib-naive (- n 1)) (fib-naive (- n 2)))))
+
+(defun fib-pair (n)
+  "Two values: F(n) and F(n+1), by fast doubling. O(log n) arithmetic steps."
+  (if (zerop n)
+      (values 0 1)
+      (multiple-value-bind (a b) (fib-pair (floor n 2))
+        (let ((c (* a (- (* 2 b) a)))
+              (d (+ (* a a) (* b b))))
+          (if (evenp n)
+              (values c d)
+              (values d (+ c d)))))))
+
+(defun fib-doubling (n)
+  (check-type n (integer 0))
+  (values (fib-pair n)))
+
+(defun halving-cost (n)
+  "T(1) = 0, T(n) = 2 T(n/2) + n, for N a power of two."
+  (if (= n 1)
+      0
+      (+ n (* 2 (halving-cost (/ n 2))))))
+```
+
+### A reproducible random-number generator
+
+Property-based testing needs random inputs, but a failing test must be **reproducible**. Implementation-specific `random` state handling is not portable, so we implement the Park–Miller "minimal standard" generator: `state ← state × 48271 mod (2³¹ − 1)`.
+
+```lisp
+;;; [tested] foundations/ch03-induction.lisp
+(defun make-rng (seed)
+  "A closure returning the next raw state (1 .. 2^31-2) of a Park-Miller
+generator. The same SEED always gives the same sequence, on every implementation."
+  (let ((state (1+ (mod (1- seed) 2147483646))))
+    (lambda ()
+      (setf state (mod (* state 48271) 2147483647)))))
+
+(defun random-below (rng n)
+  "An integer in [0, N). For N below the generator's modulus it uses MOD directly. For
+larger N it combines several draws as digits in base 2^31 - 1 and takes MOD, so ranges
+beyond 31 bits are really reached. Both paths use MOD, so there is a (tiny, for N well
+below the number of combinations) bias: acceptable for testing, not for statistics or
+cryptography."
+  (if (< n 2147483647)
+      (mod (funcall rng) n)
+      (let ((value 0))
+        (loop repeat (+ 2 (ceiling (integer-length n) 30))
+              do (setf value (+ (* value 2147483647) (funcall rng))))
+        (mod value n))))
+
+(defun gen-integer (low high)
+  "A generator: a function of an RNG returning an integer in [LOW, HIGH]."
+  (lambda (rng) (+ low (random-below rng (1+ (- high low))))))
+
+(defun gen-list (element-generator &key (max-length 8))
+  (lambda (rng)
+    (loop repeat (random-below rng (1+ max-length))
+          collect (funcall element-generator rng))))
+```
+
+### The macro: `for-all`
+
+A property test says: *for all* values `x₁…xₖ` drawn from these generators, this expression is true. A function cannot bind the variables the caller names inside the caller's own expression, so this is a case where a macro is justified (a **name supplied by the caller** is bound around a **body**).
+
+```lisp
+;;; [tested] foundations/ch03-induction.lisp
+(defvar *property-trials* 200 "How many random cases FOR-ALL tries.")
+(defvar *property-seed* 20240101 "The seed that makes every run identical.")
+
+(defmacro for-all (bindings &body body)
+  "BINDINGS is ((variable generator-form) ...). Runs BODY *property-trials* times with
+the variables bound to generated values. Returns T if BODY was true every time;
+otherwise prints the first counterexample and returns NIL.
+Generator forms are evaluated once, before any trial, and cannot refer to the variables."
+  (let* ((rng (gensym "RNG"))
+         (trial (gensym "TRIAL"))
+         (variables (mapcar #'first bindings))
+         (generators (mapcar (lambda (b) (declare (ignore b)) (gensym "GENERATOR"))
+                             bindings)))
+    `(let ((,rng (make-rng *property-seed*))
+           ,@(mapcar (lambda (g b) `(,g ,(second b))) generators bindings))
+       (dotimes (,trial *property-trials* t)
+         (let* ,(mapcar (lambda (v g) `(,v (funcall ,g ,rng))) variables generators)
+           (declare (ignorable ,@variables))
+           (unless (progn ,@body)
+             (format t "~&  COUNTEREXAMPLE at trial ~D:~{ ~S = ~S~^,~}~%"
+                     ,trial (list ,@(loop for v in variables append `(',v ,v))))
+             (return nil)))))))
+```
+
+### Tests
+
+```lisp
+;;; [tested] foundations/ch03-induction.lisp
+(deftest test-rng-and-for-all-machinery
+  ;; Park-Miller from seed 1: the first state is 48271, and 48271 mod 100 = 71.
+  (check (= (random-below (make-rng 1) 100) 71))
+  (check (equal (let ((r (make-rng 5))) (loop repeat 6 collect (random-below r 1000)))
+                (let ((r (make-rng 5))) (loop repeat 6 collect (random-below r 1000)))))
+  ;; A false property is caught, and the counterexample is printed:
+  (let* ((result t)
+         (output (with-output-to-string (*standard-output*)
+                   (setf result (for-all ((xs (gen-list (gen-integer 0 9) :max-length 4)))
+                                  (equal (reverse xs) xs))))))
+    (check (null result))
+    (check (search "COUNTEREXAMPLE" output)))
+  ;; Generator forms are evaluated exactly once:
+  (let ((count 0))
+    (for-all ((x (progn (incf count) (gen-integer 0 1)))) t)
+    (check (= count 1)))
+  ;; No capture: user variables named like the macro's internals are untouched.
+  (let ((rng 7) (trial 8))
+    (check (for-all ((x (gen-integer 0 3))) (and (= rng 7) (= trial 8) (<= 0 x 3)))))
+  ;; The body really runs *property-trials* times:
+  (let ((trials 0))
+    (for-all ((x (gen-integer 0 1))) (incf trials))
+    (check (= trials *property-trials*)))
+  ;; Ranges beyond 31 bits are really reached (an earlier version silently stopped at 2^31):
+  (let* ((rng (make-rng 11))
+         (generator (gen-integer 0 (expt 10 30)))
+         (samples (loop repeat 100 collect (funcall generator rng))))
+    (check (every (lambda (x) (<= 0 x (expt 10 30))) samples))
+    (check (some (lambda (x) (> x (expt 2 62))) samples))
+    (check (> (length (remove-duplicates samples)) 95)))
+  ;; Generators respect their bounds:
+  (check (for-all ((x (gen-integer -5 5))
+                   (xs (gen-list (gen-integer 0 3) :max-length 3)))
+           (and (<= -5 x 5)
+                (<= (length xs) 3)
+                (every (lambda (e) (<= 0 e 3)) xs)))))
+
+(defun buggy-maximum (list)
+  "BUG: the initial value 0 is wrong when every element is negative."
+  (reduce #'max list :initial-value 0))
+
+(deftest test-induction-theorems
+  ;; Example A
+  (check (for-all ((n (gen-integer 0 300))) (= (sum-of-first-odds n) (* n n))))
+  ;; Fast doubling agrees with the recurrence, exhaustively on 0..19, and on known values:
+  (check (equal (loop for n below 20 collect (fib-doubling n))
+                (loop for n below 20 collect (fib-naive n))))
+  (check (= (fib-doubling 100) 354224848179261915075))
+  (check (and (= (fib-doubling 0) 0) (= (fib-doubling 1) 1)))
+  (check (handler-case (progn (apply #'fib-doubling '(-1)) nil) (type-error () t)))
+  ;; Example B: Cassini's identity, for 500 values of n including huge integers
+  (check (for-all ((n (gen-integer 1 500)))
+           (= (- (* (fib-doubling (1+ n)) (fib-doubling (1- n)))
+                 (expt (fib-doubling n) 2))
+              (expt -1 n))))
+  ;; The defining recurrence holds for the doubling implementation:
+  (check (for-all ((n (gen-integer 0 2000)))
+           (= (fib-doubling (+ n 2)) (+ (fib-doubling (1+ n)) (fib-doubling n)))))
+  ;; Example C and friends: structural properties of lists
+  (check (for-all ((xs (gen-list (gen-integer -9 9))) (ys (gen-list (gen-integer -9 9))))
+           (= (length (append xs ys)) (+ (length xs) (length ys)))))
+  (check (for-all ((xs (gen-list (gen-integer -9 9))))
+           (equal (reverse (reverse xs)) xs)))
+  (check (for-all ((xs (gen-list (gen-integer 0 5)))
+                   (ys (gen-list (gen-integer 0 5)))
+                   (zs (gen-list (gen-integer 0 5))))
+           (equal (append xs (append ys zs)) (append (append xs ys) zs))))
+  (check (for-all ((xs (gen-list (gen-integer 0 5))) (ys (gen-list (gen-integer 0 5))))
+           (equal (reverse (append xs ys)) (append (reverse ys) (reverse xs)))))
+  ;; Example D, exhaustively for k = 0..16:
+  (check (loop for k from 0 to 16
+               always (= (halving-cost (expt 2 k)) (* k (expt 2 k)))))
+  ;; Property testing finds a real bug: all-negative lists expose BUGGY-MAXIMUM.
+  (let* ((result t)
+         (output (with-output-to-string (*standard-output*)
+                   (setf result
+                         (for-all ((xs (gen-list (gen-integer -9 -1) :max-length 5)))
+                           (or (null xs)
+                               (= (buggy-maximum xs) (apply #'max xs))))))))
+    (check (null result))
+    (check (search "COUNTEREXAMPLE" output)))
+  ;; ...while the same property is true for lists that contain a non-negative number:
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 5)))
+           (or (null xs) (= (buggy-maximum xs) (apply #'max xs))))))
+```
+
+## 3.8 Correctness
+
+* `sum-of-first-odds`: a loop whose invariant is "after processing *i*, `sum` equals the sum of the first *i* odd numbers"; Example A proves that equals *i*². The property test checks the loop against the closed form for 200 random `n` in 0..300.
+* `fib-pair`: by strong induction on *n*. The recursive call on ⌊n/2⌋ returns (F(k), F(k+1)) by hypothesis; the doubling identities give F(2k) and F(2k+1); for odd *n* = 2k+1 we also need F(2k+2) = F(2k) + F(2k+1), which is the `(+ c d)`. Termination: ⌊n/2⌋ < n for n ≥ 1.
+* `halving-cost`: Example D proves the closed form; the loop test checks 17 values of *k* **exhaustively**.
+
+### What property testing does and does not establish
+
+A passing `for-all` means: *no counterexample among these 200 samples from these generators*. It cannot prove the property. Its value is that (1) it finds bugs examples miss, as `buggy-maximum` shows, because the generator produces the all-negative lists the author forgot; (2) it is **reproducible**, because the seed is fixed; (3) it is cheap enough to run on every build. The right division of labor is *proofs for the idea, enumeration for small universes, random testing for the rest*. This is the approach of QuickCheck (Claessen and Hughes, 2000), minus its **shrinking** of counterexamples (Exercise 5).
+
+## 3.9 Complexity
+
+| Function | Time | Note |
+|---|---|---|
+| `fib-naive` | Θ(φⁿ), φ ≈ 1.618 | the call tree recomputes subproblems; Chapter 91 repairs it with memoization |
+| `fib-pair` / `fib-doubling` | Θ(log n) multiplications | on big integers each multiplication costs more than O(1), so wall time is superlinear in the *digits* |
+| `halving-cost` | Θ(log n) calls | single recursive call |
+| `sum-of-first-odds` | Θ(n) | the closed form n² is Θ(1), the point of the induction |
+| `for-all` | trials × cost of body | |
+
+## 3.10 Practical applications
+
+Loop invariants and termination arguments (Chapter 28), the recurrences of divide-and-conquer algorithms (Chapter 31), structural induction on syntax trees for compiler correctness (Part XI), and property-based tests for every data structure in Part IV.
+
+## 3.11 Alternatives and comparisons
+
+| Tool | Gives | Cost |
+|---|---|---|
+| Hand proof by induction | certainty, insight | human effort |
+| Exhaustive enumeration (Chapter 2's formulas) | certainty for a finite universe | grows combinatorially |
+| Random property testing (`for-all`) | strong evidence, finds unexpected bugs | no certainty; generators must be well chosen |
+| Mechanized proof (Chapter 272) | certainty, checked by machine | steep learning curve |
+| Library: FiveAM `for-all`, `check-it`, `cl-quickcheck` | shrinking, richer generators | external dependencies (not used or tested here) |
+
+## 3.12 Common mistakes
+
+* **Proving the step but not the base** (or a base that does not reach the recursion's actual bottom).
+* **Assuming what you want to prove**: the inductive hypothesis is about *k*, not *k+1*.
+* **Non-well-founded recursion**: the argument does not shrink toward the base case.
+* **Weak generators:** if `gen-integer` only ever returned positive numbers, `buggy-maximum` would pass. *Test the edges.*
+* **Property = implementation.** Checking `(= (sum-of-first-odds n) (* n n))` is meaningful because the two sides are computed differently; a property that restates the code proves nothing.
+* **Non-reproducible randomness.** Without a fixed seed, a failure on CI cannot be replayed.
+* **Wrong tool for the claim.** A single `for-all` over a *finite* small domain should be an enumeration (see `test-exhaustive-nnf`).
+
+## 3.13 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `fib-pair`, `halving-cost`, `make-rng`, `gen-integer`, `gen-list` | **Functions.** Generators are first-class closures, which is exactly what lets users compose new ones. |
+| `for-all` | **Macro earns its keep:** it binds the caller's variable names around the caller's body; single evaluation of generators, no capture (tested). |
+| A `define-property` wrapper | **Not warranted.** `(deftest ... (check (for-all ...)))` already composes. |
+
+## 3.14 Exercises
+
+1. **(Beginner)** Prove by induction that 1 + 2 + … + n = n(n+1)/2, then test it with `for-all`.
+2. **(Beginner)** Write the structural-induction proof that `(length (reverse xs))` equals `(length xs)`.
+3. **(Intermediate)** Write `gen-one-of` (choose from a list) and `gen-string`, then test that `(string-upcase (string-upcase s))` equals `(string-upcase s)`.
+4. **(Intermediate)** Solve T(n) = T(n−1) + n with T(0) = 0 by induction. What does the resulting growth rate say about a loop with an inner loop?
+5. **(Advanced)** Add *shrinking*: when a counterexample is found, repeatedly try smaller values (shorter lists, integers closer to zero) that still fail, and report the smallest. What must a generator provide?
+6. **(Advanced)** Prove the doubling identities from F(n+2) = F(n+1) + F(n) using the matrix identity [[1,1],[1,0]]ⁿ = [[F(n+1),F(n)],[F(n),F(n−1)]].
+7. **(Advanced)** Show that `fib-naive` makes F(n+1)·2 − 1 calls, by induction.
+
+## 3.15 Further reading
+
+* Cormen, Leiserson, Rivest, and Stein, *Introduction to Algorithms*, appendix on summations and chapter 4 on recurrences.
+* Graham, Knuth, and Patashnik, *Concrete Mathematics*, chapters 1 and 7.
+* Claessen and Hughes, "QuickCheck: a lightweight tool for random testing of Haskell programs," *ICFP 2000*.
+* Park and Miller, "Random number generators: good ones are hard to find," *Communications of the ACM* 31(10), 1988.
+
+## 3.16 Chapter summary
+
+* Induction proves statements about all naturals; structural induction proves statements about all values of an inductively defined type. Recursive functions are the programs that mirror those proofs.
+* Recurrences count the cost of recursion; small ones are solved and verified by induction.
+* A fixed-seed generator makes randomized tests reproducible, and `for-all` binds names around a property.
+* Tests establish evidence. Proofs establish truth. Each has a job.
+
+---
+
+# Chapter 4: Predicate Logic and Quantifiers
+
+## 4.1 Learning objectives
+
+* extend propositional logic with predicates, equality, and the quantifiers ∀ and ∃;
+* evaluate sentences in finite *models* and enumerate **every** model of a given size;
+* separate what exhaustive finite checking can *refute* from what it can never *prove*;
+* implement first-order **unification**, the engine behind logic programming, and test it against a brute-force oracle;
+* compile quantified sentences to native Lisp, with quantified variables becoming real lexical variables, and prevent variable capture.
+
+## 4.2 Motivation
+
+Propositional logic cannot say "every element has a successor", "there is a least element", or "the relation is transitive". Those statements quantify over objects. Predicate logic is the language of specifications, database queries (Part XIII), type rules, program assertions (Chapter 122), and logic programming (Chapter 144). It is also where we meet the first *limits* of mechanical reasoning: validity is no longer decidable by enumeration.
+
+## 4.3 Intuitive explanation
+
+A **model** is a small world: a set of objects (the *domain*) and, for each predicate name, the set of tuples of objects for which it holds. `∀x φ` says φ holds no matter which object `x` names; `∃x φ` says some object makes φ hold. Over a finite domain these are just "every" and "some", and our evaluator is a transcription of that sentence into `every` and `some`.
+
+## 4.4 Formal definition
+
+**Syntax.** *Terms* are variables (symbols) and constants (numbers, keywords, strings). *Atomic formulas* are `(P t₁ … tₙ)` and `(= t₁ t₂)`. *Formulas* are atoms, `t`, `nil`, the propositional connectives of Chapter 2 (`not and or implies iff`), and `(forall x φ)` and `(exists x φ)`; a list of variables, `(forall (x y) φ)`, abbreviates nested quantifiers.
+
+**Semantics.** A *model* 𝓜 = (D, I) assigns a domain D and, to each predicate P of arity n, a set I(P) ⊆ Dⁿ. An *environment* ρ maps variables to elements of D.
+
+```text
+⟦P(t1…tn)⟧ρ   = true  iff  (⟦t1⟧ρ, …, ⟦tn⟧ρ) ∈ I(P)
+⟦t1 = t2⟧ρ    = true  iff  ⟦t1⟧ρ and ⟦t2⟧ρ are the same element
+⟦∀x φ⟧ρ       = true  iff  ⟦φ⟧ρ[x↦d] is true for every d ∈ D
+⟦∃x φ⟧ρ       = true  iff  ⟦φ⟧ρ[x↦d] is true for some d ∈ D
+```
+
+A variable occurrence is *bound* if it lies within a quantifier for that variable, otherwise *free*. A **sentence** has no free variables. A sentence is **valid** if true in every model, **satisfiable** if true in some model.
+
+**Convention.** Classical logic assumes a *nonempty* domain. Our code does not enforce this, and a test below shows exactly what changes on the empty domain.
+
+## 4.5 Mathematical foundations
+
+* **Quantifier duality:** ¬∀x φ ≡ ∃x ¬φ and ¬∃x φ ≡ ∀x ¬φ.
+* **Distribution:** ∀ distributes over ∧, and ∃ over ∨. ∀ does *not* distribute over ∨, nor ∃ over ∧.
+* **Quantifier order:** like quantifiers commute; unlike ones do not. ∃x∀y R(x,y) implies ∀y∃x R(x,y), not conversely. This is the difference between "someone loves everyone" and "everyone is loved by someone".
+* **Counting models:** over a domain of size n, a unary predicate has 2ⁿ interpretations and a binary predicate 2^(n²). A signature with one unary and one binary predicate has 2ⁿ·2^(n²) models of size n: 64 for n=2, 4,096 for n=3.
+* **Limits (established results).** Gödel's completeness theorem: a sentence is valid iff it has a proof. Church and Turing (1936): validity of first-order sentences is *undecidable*, only semi-decidable. No finite enumeration can establish validity. Some satisfiable sentences have *only infinite* models (below), so searching small models can also fail to find satisfiability.
+
+## 4.6 How it works: pseudocode
+
+```text
+EVAL(φ, 𝓜, ρ):
+    φ = P(t1..tn):  return (VALUE(t1,ρ), …, VALUE(tn,ρ)) ∈ I(P)
+    φ = (t1 = t2):  return VALUE(t1,ρ) = VALUE(t2,ρ)
+    φ = ¬ψ, ψ∧χ, …: as in Chapter 2
+    φ = ∀x ψ:       return for all d in D: EVAL(ψ, 𝓜, ρ[x↦d])
+    φ = ∃x ψ:       return for some d in D: EVAL(ψ, 𝓜, ρ[x↦d])
+
+UNIFY(a, b, θ):     -- find a substitution θ making a and b equal
+    a ← WALK(a, θ);  b ← WALK(b, θ)
+    if a = b:                         return θ
+    if a is a variable:               return FAIL if a occurs in b, else θ ∪ {a ↦ b}
+    if b is a variable:               symmetric
+    if both are compound:             return UNIFY(rest a, rest b, UNIFY(first a, first b, θ))
+    otherwise:                        return FAIL
+```
+
+## 4.7 Common Lisp implementation: models and the interpreter
+
+```lisp
+;;; [tested] foundations/ch04-predicate-logic.lisp
+(in-package :cs)
+
+(defstruct (model (:constructor make-model (domain relations)))
+  "DOMAIN is a list of objects. RELATIONS is an alist (predicate . list-of-tuples)."
+  domain relations)
+
+(defun holds-p (model predicate &rest arguments)
+  "True if ARGUMENTS (a tuple) is in the interpretation of PREDICATE."
+  (let ((entry (assoc predicate (model-relations model))))
+    (unless entry (error "Unknown predicate ~S" predicate))
+    (and (member arguments (cdr entry) :test #'equal) t)))
+
+(defun term-value (term environment)
+  (cond ((or (numberp term) (keywordp term) (stringp term)) term)
+        ((symbolp term)
+         (let ((binding (assoc term environment)))
+           (unless binding (error "Free variable ~S" term))
+           (cdr binding)))
+        (t (error "Not a term: ~S" term))))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun quantifier-variables (spec)
+    "The list of variables bound by a quantifier spec: X or (X Y ...)."
+    (if (listp spec) spec (list spec))))
+
+(defun evaluate-sentence (formula model &optional environment)
+  "The truth value (exactly T or NIL) of FORMULA in MODEL under ENVIRONMENT."
+  (cond
+    ((null formula) nil)
+    ((eq formula t) t)
+    ((consp formula)
+     (destructuring-bind (head &rest args) formula
+       (labels ((value (f &optional (env environment))
+                  (evaluate-sentence f model env))
+                (quantify (kind variables body env)
+                  (if (null variables)
+                      (value body env)
+                      (let ((results
+                              (lambda (d)
+                                (quantify kind (rest variables) body
+                                          (acons (first variables) d env)))))
+                        (ecase kind
+                          (:all (every results (model-domain model)))
+                          (:some (and (some results (model-domain model)) t)))))))
+         (case head
+           (not     (not (value (first args))))
+           (and     (every #'value args))
+           (or      (and (some #'value args) t))
+           (implies (or (not (value (first args))) (value (second args))))
+           (iff     (eq (value (first args)) (value (second args))))
+           (=       (and (equal (term-value (first args) environment)
+                                (term-value (second args) environment))
+                         t))
+           (forall  (quantify :all (quantifier-variables (first args)) (second args) environment))
+           (exists  (quantify :some (quantifier-variables (first args)) (second args) environment))
+           (t (apply #'holds-p model head
+                     (mapcar (lambda (term) (term-value term environment)) args)))))))
+    (t (error "Not a formula: ~S" formula))))
+```
+
+### Free variables, and enumerating all models
+
+```lisp
+;;; [tested] foundations/ch04-predicate-logic.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun formula-free-variables (formula &optional bound)
+    "Free variables of a predicate-logic FORMULA, in order of first appearance."
+    (if (atom formula)
+        '()
+        (case (first formula)
+          ((forall exists)
+           (formula-free-variables
+            (third formula)
+            (append (quantifier-variables (second formula)) bound)))
+          ((not and or implies iff)
+           (remove-duplicates
+            (loop for f in (rest formula) append (formula-free-variables f bound))
+            :from-end t))
+          (t (remove-duplicates
+              (loop for term in (rest formula)
+                    when (and (symbolp term) term (not (keywordp term))
+                              (not (member term bound)))
+                      collect term)
+              :from-end t))))))
+
+(defun subsets (list)
+  "Every subset of LIST (a list of 2^n lists)."
+  (if (null list)
+      (list '())
+      (let ((rest (subsets (rest list))))
+        (append rest (mapcar (lambda (s) (cons (first list) s)) rest)))))
+
+(defun tuples-of (domain arity)
+  "Every list of length ARITY over DOMAIN."
+  (if (zerop arity)
+      (list '())
+      (loop for d in domain
+            append (mapcar (lambda (tuple) (cons d tuple))
+                           (tuples-of domain (1- arity))))))
+
+(defun all-relation-sets (domain signature)
+  (if (null signature)
+      (list '())
+      (let ((tuples (tuples-of domain (cdr (first signature))))
+            (rest (all-relation-sets domain (rest signature))))
+        (loop for subset in (subsets tuples)
+              append (loop for more in rest
+                           collect (cons (cons (car (first signature)) subset) more))))))
+
+(defun all-models (domain signature)
+  "EVERY model over DOMAIN for SIGNATURE, an alist (predicate . arity)."
+  (mapcar (lambda (relations) (make-model domain relations))
+          (all-relation-sets domain signature)))
+
+(defun models-of-size (n signature)
+  (all-models (loop for i below n collect i) signature))
+
+(defun valid-over-p (formula models)
+  (every (lambda (m) (evaluate-sentence formula m)) models))
+
+(defun find-countermodel (formula models)
+  "A model in MODELS where FORMULA is false, or NIL."
+  (find-if-not (lambda (m) (evaluate-sentence formula m)) models))
+
+(defun equivalent-over-p (a b models)
+  (every (lambda (m) (eq (evaluate-sentence a m) (evaluate-sentence b m))) models))
+```
+
+### Tests: the quantifier laws, over every model of sizes 0 to 3
+
+```lisp
+;;; [tested] foundations/ch04-predicate-logic.lisp
+(defun unary-models (n) (models-of-size n '((p . 1) (q . 1))))
+(defun binary-models (n) (models-of-size n '((r . 2))))
+
+(deftest test-models-and-evaluation
+  (let ((m (make-model '(1 2 3) '((less (1 2) (1 3) (2 3))))))
+    (check (holds-p m 'less 1 2))
+    (check (not (holds-p m 'less 2 1)))
+    (check (not (evaluate-sentence '(forall x (exists y (less x y))) m)))   ; 3 has no successor
+    (check (evaluate-sentence '(exists x (forall y (or (= x y) (less x y)))) m)) ; 1 is least
+    (check (evaluate-sentence '(forall (x y) (implies (less x y) (not (less y x)))) m))
+    (check (evaluate-sentence '(less 1 3) m))                               ; constants
+    (check (handler-case (progn (evaluate-sentence '(less x 1) m) nil) (error () t))) ; free var
+    (check (handler-case (progn (evaluate-sentence '(unknown 1) m) nil) (error () t)))
+    (check (equal (formula-free-variables '(and (p x) (forall y (r x y z)))) '(x z))))
+  ;; The empty domain: forall is vacuously true, exists is false.
+  (let ((empty (make-model '() '((p)))))
+    (check (evaluate-sentence '(forall x (p x)) empty))
+    (check (not (evaluate-sentence '(exists x (p x)) empty)))))
+
+(deftest test-model-counting
+  (check (= (length (models-of-size 0 '((p . 1)))) 1))
+  (check (= (length (models-of-size 2 '((p . 1) (r . 2)))) 64))        ; 2^2 * 2^4
+  (check (= (length (models-of-size 3 '((p . 1) (r . 2)))) 4096))      ; 2^3 * 2^9
+  (check (= (length (tuples-of '(a b c) 2)) 9)))
+
+(deftest test-quantifier-laws
+  (dolist (n '(1 2 3))
+    (let ((u (unary-models n)) (b (binary-models n)))
+      ;; duality
+      (check (equivalent-over-p '(not (forall x (p x))) '(exists x (not (p x))) u))
+      (check (equivalent-over-p '(not (exists x (p x))) '(forall x (not (p x))) u))
+      ;; distribution
+      (check (equivalent-over-p '(forall x (and (p x) (q x)))
+                                '(and (forall x (p x)) (forall x (q x))) u))
+      (check (equivalent-over-p '(exists x (or (p x) (q x)))
+                                '(or (exists x (p x)) (exists x (q x))) u))
+      ;; like quantifiers commute
+      (check (equivalent-over-p '(forall x (forall y (r x y))) '(forall y (forall x (r x y))) b))
+      (check (equivalent-over-p '(exists x (exists y (r x y))) '(exists y (exists x (r x y))) b))
+      ;; exists-forall implies forall-exists
+      (check (valid-over-p '(implies (exists x (forall y (r x y))) (forall y (exists x (r x y)))) b))
+      ;; for nonempty domains, forall implies exists
+      (check (valid-over-p '(implies (forall x (p x)) (exists x (p x))) u))))
+  ;; ... but not for the empty domain:
+  (check (not (valid-over-p '(implies (forall x (p x)) (exists x (p x))) (unary-models 0)))))
+
+(deftest test-non-laws-have-countermodels
+  (let ((u (unary-models 2)) (b (binary-models 2)))
+    ;; forall does not distribute over or
+    (check (find-countermodel '(iff (forall x (or (p x) (q x)))
+                                    (or (forall x (p x)) (forall x (q x))))
+                              u))
+    ;; exists does not distribute over and
+    (check (find-countermodel '(iff (exists x (and (p x) (q x)))
+                                    (and (exists x (p x)) (exists x (q x))))
+                              u))
+    ;; the converse of exists-forall => forall-exists fails; one countermodel is the loop-only relation
+    (let ((counter (find-countermodel
+                    '(implies (forall y (exists x (r x y))) (exists x (forall y (r x y))))
+                    b)))
+      ;; Several relations qualify; the first one found must satisfy the premise and
+      ;; falsify the conclusion, whichever it is:
+      (check counter)
+      (check (evaluate-sentence '(forall y (exists x (r x y))) counter))
+      (check (not (evaluate-sentence '(exists x (forall y (r x y))) counter))))
+    ;; The loop-only relation is one such countermodel:
+    (let ((identity (make-model '(0 1) '((r (0 0) (1 1))))))
+      (check (evaluate-sentence '(forall y (exists x (r x y))) identity))
+      (check (not (evaluate-sentence '(exists x (forall y (r x y))) identity))))))
+
+(deftest test-equality-expresses-size
+  ;; "there are at least two objects" is true exactly in models of size >= 2.
+  (loop for n from 0 to 3
+        do (check (eq (evaluate-sentence '(exists (x y) (not (= x y))) (first (unary-models n)))
+                      (>= n 2))))
+  ;; "exactly one object" is true exactly in models of size 1.
+  (loop for n from 0 to 3
+        do (check (eq (evaluate-sentence '(exists x (forall y (= x y))) (first (unary-models n)))
+                      (= n 1)))))
+
+(deftest test-sentence-with-only-infinite-models
+  ;; Irreflexive + transitive + every element has a successor.
+  ;; Satisfiable over the naturals with <, but by NO finite model.
+  (let ((infinite-only '(and (forall x (not (r x x)))
+                             (forall (x y z) (implies (and (r x y) (r y z)) (r x z)))
+                             (forall x (exists y (r x y))))))
+    (check (not (find-if (lambda (m) (evaluate-sentence infinite-only m))
+                         (append (binary-models 1) (binary-models 2) (binary-models 3)))))
+    ;; Sanity: the same sentence IS true of < on a long initial segment, except that
+    ;; the last element lacks a successor, which is exactly the obstruction.
+    (let ((m (make-model '(0 1 2 3) `((r ,@(loop for i below 4 append
+                                                 (loop for j from (1+ i) below 4
+                                                       collect (list i j))))))))
+      (check (not (evaluate-sentence infinite-only m)))
+      (check (evaluate-sentence '(and (forall x (not (r x x)))
+                                      (forall (x y z) (implies (and (r x y) (r y z)) (r x z))))
+                                m)))))
+```
+
+## 4.8 The macro: compiling sentences
+
+As in Chapter 2, interpretation walks the formula for every model. A macro can compile a sentence into a native function of the model, where each quantified variable is an ordinary Lisp variable bound by `lambda`. Three things happen at *expansion* time: closedness (no free variables), predicate arities against a declared signature, and that no bound variable is a Lisp constant such as `pi` or `t`.
+
+The model parameter of the generated function is a **gensym**. If it were a plain symbol such as `model`, a sentence quantifying over a variable *named* `model` would silently capture it (Chapter 17). A test below uses exactly that name.
+
+```lisp
+;;; [tested] foundations/ch04-predicate-logic.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun check-sentence (name signature formula)
+    "Signal an error unless FORMULA is a closed sentence that uses only the predicates
+in SIGNATURE (an alist predicate . arity), with the right arities, and binds no constants."
+    (let ((free (formula-free-variables formula)))
+      (when free
+        (error "~S: free variables ~S in ~S" name free formula)))
+    (labels ((walk (f)
+               (cond ((or (null f) (eq f t)))
+                     ((atom f) (error "~S: not a formula: ~S" name f))
+                     (t (destructuring-bind (head &rest args) f
+                          (case head
+                            ((not and or implies iff) (mapc #'walk args))
+                            ((forall exists)
+                             (dolist (v (quantifier-variables (first args)))
+                               (when (or (not (symbolp v)) (constantp v) (keywordp v))
+                                 (error "~S: ~S cannot be a bound variable" name v)))
+                             (walk (second args)))
+                            (=  (unless (= (length args) 2)
+                                  (error "~S: = takes two arguments: ~S" name f)))
+                            (t (let ((entry (assoc head signature)))
+                                 (unless entry
+                                   (error "~S: unknown predicate ~S" name head))
+                                 (unless (= (cdr entry) (length args))
+                                   (error "~S: ~S has arity ~D, used with ~D arguments"
+                                          name head (cdr entry) (length args)))))))))))
+      (walk formula)))
+
+  (defun sentence-form (formula model)
+    "Lisp code computing the truth of FORMULA in the model held by the variable MODEL."
+    (cond
+      ((null formula) nil)
+      ((eq formula t) t)
+      (t (destructuring-bind (head &rest args) formula
+           (flet ((sub (f) (sentence-form f model)))
+             (case head
+               (not     `(not ,(sub (first args))))
+               (and     `(and ,@(mapcar #'sub args)))
+               (or      `(or ,@(mapcar #'sub args)))
+               (implies `(or (not ,(sub (first args))) ,(sub (second args))))
+               (iff     `(eq (not ,(sub (first args))) (not ,(sub (second args)))))
+               (=       `(equal ,(first args) ,(second args)))
+               ((forall exists)
+                (let ((body (sub (second args))))
+                  (dolist (v (reverse (quantifier-variables (first args))) body)
+                    (setf body
+                          `(,(if (eq head 'forall) 'every 'some)
+                            (lambda (,v) (declare (ignorable ,v)) ,body)
+                            (model-domain ,model))))))
+               (t `(holds-p ,model ',head ,@args)))))))))
+
+(defmacro define-sentence (name signature formula)
+  "Define NAME as a compiled function of a model returning the truth of the sentence
+FORMULA. Closedness, predicate arities and bound variables are checked at macroexpansion."
+  (check-sentence name signature formula)
+  (let ((model (gensym "MODEL")))
+    `(defun ,name (,model)
+       (not (not ,(sentence-form formula model))))))
+
+(define-sentence serial-p ((r . 2)) (forall x (exists y (r x y))))
+(define-sentence transitive-sentence-p ((r . 2))
+  (forall (x y z) (implies (and (r x y) (r y z)) (r x z))))
+(define-sentence has-least-element-p ((r . 2))
+  (exists x (forall y (or (= x y) (r x y)))))
+(define-sentence variable-named-model ((p . 1)) (forall model (p model)))   ; capture test
+(define-sentence some-p-and-some-q ((p . 1) (q . 1)) (and (exists x (p x)) (exists x (q x))))
+
+(deftest test-compiled-sentences
+  (flet ((agree (function sentence models)
+           (every (lambda (m)
+                    (eq (funcall function m) (evaluate-sentence sentence m)))
+                  models)))
+    (dolist (n '(0 1 2 3))
+      (let ((b (binary-models n)) (u (unary-models n)))
+        (check (agree #'serial-p '(forall x (exists y (r x y))) b))
+        (check (agree #'transitive-sentence-p
+                      '(forall (x y z) (implies (and (r x y) (r y z)) (r x z))) b))
+        (check (agree #'has-least-element-p '(exists x (forall y (or (= x y) (r x y)))) b))
+        (check (agree #'some-p-and-some-q '(and (exists x (p x)) (exists x (q x))) u)))))
+  ;; No capture: a user variable named MODEL still ranges over the domain.
+  (check (funcall #'variable-named-model (make-model '(0 1) '((p (0) (1))))))
+  (check (not (funcall #'variable-named-model (make-model '(0 1) '((p (0)))))))
+  ;; Compile-time analysis
+  (flet ((rejected (form) (handler-case (progn (macroexpand-1 form) nil) (error () t))))
+    (check (rejected '(define-sentence bad ((p . 1)) (p x))))                  ; free variable
+    (check (rejected '(define-sentence bad ((p . 1)) (forall x (q x)))))       ; unknown predicate
+    (check (rejected '(define-sentence bad ((p . 1)) (forall x (p x x)))))     ; wrong arity
+    (check (rejected '(define-sentence bad ((p . 1)) (forall pi (p pi)))))     ; binds a constant
+    (check (not (rejected '(define-sentence fine ((p . 1)) (exists x (p x))))))))
+```
+
+## 4.9 First-order unification
+
+Unification asks: given two terms containing variables (symbols starting with `?`), is there a *substitution* that makes them identical? It is the matching step of resolution, of Prolog, of type inference (Chapter 118), and of the Datalog engine in Chapter 144.
+
+```lisp
+;;; [tested] foundations/ch04-predicate-logic.lisp
+(defun logic-variable-p (x)
+  (and (symbolp x)
+       (> (length (symbol-name x)) 1)
+       (char= (char (symbol-name x) 0) #\?)))
+
+(defun walk-binding (term bindings)
+  "Follow variable-to-variable chains in BINDINGS."
+  (loop while (and (logic-variable-p term) (assoc term bindings))
+        do (setf term (cdr (assoc term bindings))))
+  term)
+
+(defun occurs-p (variable term bindings)
+  (let ((term (walk-binding term bindings)))
+    (cond ((eq term variable) t)
+          ((consp term) (or (occurs-p variable (car term) bindings)
+                            (occurs-p variable (cdr term) bindings)))
+          (t nil))))
+
+(defun unify (a b &optional (bindings '()))
+  "A substitution (alist) extending BINDINGS that makes A and B equal, or :FAIL.
+Performs the occurs check, so ?x does not unify with (f ?x)."
+  (if (eq bindings :fail)
+      :fail
+      (let ((a (walk-binding a bindings))
+            (b (walk-binding b bindings)))
+        (cond ((and (atom a) (atom b) (equal a b)) bindings)
+              ((logic-variable-p a)
+               (if (occurs-p a b bindings) :fail (acons a b bindings)))
+              ((logic-variable-p b)
+               (if (occurs-p b a bindings) :fail (acons b a bindings)))
+              ((and (consp a) (consp b))
+               (unify (cdr a) (cdr b) (unify (car a) (car b) bindings)))
+              (t :fail)))))
+
+(defun resolve (term bindings)
+  "TERM with every bound variable replaced, recursively."
+  (let ((term (walk-binding term bindings)))
+    (if (consp term)
+        (cons (resolve (car term) bindings) (resolve (cdr term) bindings))
+        term)))
+
+(defun gen-term (&optional (depth 2))
+  "A generator of random terms over constants a, b, variables ?x ?y ?z, f/1 and g/2."
+  (lambda (rng)
+    (labels ((term (d)
+               (case (random-below rng (if (zerop d) 5 8))
+                 (0 'a) (1 'b) (2 '?x) (3 '?y) (4 '?z)
+                 (5 (list 'f (term (1- d))))
+                 (6 (list 'g (term (1- d)) (term (1- d))))
+                 (t (list 'g (term (1- d)) 'a)))))
+      (term depth))))
+
+(defun ground-substitutions ()
+  "All 27 ways to map ?x ?y ?z to the ground terms a, b, (f a)."
+  (let ((pool '(a b (f a))))
+    (loop for x in pool
+          append (loop for y in pool
+                       append (loop for z in pool
+                                    collect (list (cons '?x x) (cons '?y y) (cons '?z z)))))))
+
+(deftest test-unification-examples
+  (check (equal (resolve '(f ?x) (unify '(f ?x) '(f a))) '(f a)))
+  (check (eq (unify '?x '(f ?x)) :fail))                                  ; occurs check
+  (check (eq (unify '(f ?x ?x) '(f a b)) :fail))                          ; inconsistent
+  (check (equal (resolve '(g ?x (f ?y)) (unify '(g ?x (f ?y)) '(g (f a) ?z)))
+                '(g (f a) (f ?y))))
+  (check (not (eq (unify 'a 'a) :fail)))
+  (check (eq (unify 'a 'b) :fail))
+  (check (eq (unify '(f a) '(g a)) :fail))
+  ;; Chains: ?x = ?y, ?y = a  =>  ?x resolves to a
+  (check (eq (resolve '?x (unify '?y 'a (unify '?x '?y))) 'a)))
+
+(deftest test-unification-properties
+  ;; Soundness: whenever UNIFY succeeds, the resolved terms are equal.
+  (check (for-all ((s (gen-term 3)) (u (gen-term 3)))
+           (let ((r (unify s u)))
+             (or (eq r :fail) (equal (resolve s r) (resolve u r))))))
+  ;; Symmetry: success does not depend on argument order.
+  (check (for-all ((s (gen-term 3)) (u (gen-term 3)))
+           (eq (eq (unify s u) :fail) (eq (unify u s) :fail))))
+  ;; Completeness against a brute-force oracle: if UNIFY fails, then NO assignment of
+  ;; ground terms to the variables makes the two terms equal.
+  (check (for-all ((s (gen-term 3)) (u (gen-term 3)))
+           (or (not (eq (unify s u) :fail))
+               (notany (lambda (sigma) (equal (resolve s sigma) (resolve u sigma)))
+                       (ground-substitutions))))))
+```
+
+## 4.10 Correctness
+
+*Evaluator.* Each clause is the definition in §4.4; the quantifier clauses are induction on the list of bound variables. *Compiled sentences.* `sentence-form` is a structural-recursion translation preserving meaning, and the tests compare it with the evaluator on **every** model of sizes 0–3 for four sentences (about 4,700 model-sentence pairs). *Unification.* Soundness: each `acons` adds a binding that is consistent with all earlier ones, and the occurs check guarantees `resolve` terminates (no variable's value contains itself). The completeness test is only a *relative* statement: it cannot see substitutions that use terms outside the pool of three ground terms, though a most general unifier, when one exists, covers all of them (Robinson, 1965).
+
+## 4.11 Complexity
+
+| Operation | Cost |
+|---|---|
+| `evaluate-sentence` with k nested quantifiers, domain size n, body size s | O(nᵏ · s) |
+| Enumerating all models | 2^(Σ n^arity) models: grows doubly exponentially in the arity |
+| `unify` | worst case exponential in term size on pathological input, because `resolve` can expand shared subterms; linear-time algorithms exist (Paterson and Wegman, 1978) |
+
+Checking a *fixed* sentence on a finite model is cheap in the size of the model; the exponent is the sentence's quantifier depth. This is why query languages (Part XIII), which are essentially first-order logic on finite models, are practical.
+
+## 4.12 Practical applications
+
+SQL's `WHERE` clauses with `EXISTS` and `NOT EXISTS` are first-order sentences over finite models (Chapter 134). Integrity constraints, access-control policies, and static-analysis rules are quantified formulas. Unification powers Prolog, type inference, theorem provers, and the rule matcher of Chapter 144.
+
+## 4.13 Alternatives and comparisons
+
+| Method | Gives | Limit |
+|---|---|---|
+| Finite model enumeration (here) | refutation, finite satisfiability | cannot prove validity; blind to infinite-only sentences |
+| Resolution / tableau provers | proofs of validity (semi-decision) | may not terminate on invalid sentences |
+| SMT solvers | decision for useful decidable fragments | restricted theories |
+| Interactive provers (Chapter 272) | machine-checked proofs | human effort |
+
+## 4.14 Common mistakes
+
+* **Treating bounded checking as proof.** Passing every model up to size 3 does not make a sentence valid. The infinite-only sentence is the standing counterexample.
+* **Scope confusion.** `∀x (P(x) ∨ Q)` and `(∀x P(x)) ∨ Q` coincide only when `x` is not free in `Q`.
+* **`∀` with `∧` versus `→`.** `∀x (P(x) → Q(x))` says "every P is Q"; `∀x (P(x) ∧ Q(x))` says "everything is both". Likewise `∃x (P(x) ∧ Q(x))` is the right reading of "some P is Q", and `∃x (P(x) → Q(x))` is true whenever anything fails `P`.
+* **Forgetting the empty domain.** It breaks `∀ ⇒ ∃` (tested).
+* **Variable capture in generated code,** fixed here with a gensym and checked by a test.
+
+## 4.15 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `evaluate-sentence`, models, enumeration, `unify`, `resolve` | **Functions.** Sentences are data, often built at runtime. |
+| `check-sentence`, `sentence-form` | **Functions** called by the macro: analysis and generation stay testable without expanding anything. |
+| `define-sentence` | **Macro earns its keep:** binds caller-named variables as real lexical variables, defines a name, and analyzes at compile time. |
+| `forall`/`exists` as Lisp macros | **Not warranted:** `every` and `some` with a `lambda` say the same thing. |
+
+## 4.16 Exercises
+
+1. **(Beginner)** Write the sentence "every element has exactly one successor" and evaluate it in a model of your own.
+2. **(Beginner)** Why is `(exists x (implies (p x) (q x)))` true in every model where some object fails `p`? Test it.
+3. **(Intermediate)** Add *function symbols* to terms, such as `(plus x y)` interpreted by a Lisp function stored in the model. What must `check-sentence` now verify?
+4. **(Intermediate)** Write a sentence true exactly in models of size at least 3, and another true exactly in models of size at most 2. Verify over sizes 0–4.
+5. **(Intermediate)** Find, by exhaustive search over models of size ≤ 3, a sentence in the signature ((r . 2)) that is satisfiable but not valid and whose smallest model has size 3.
+6. **(Advanced)** Implement `match-pattern`-style *one-way* matching as a special case of `unify`, and explain why Datalog evaluation (Chapter 144) can use it.
+7. **(Advanced)** Add *shrinking* of counterexample terms to the unifier properties (Exercise 3.5 of Chapter 3).
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 4.17 Further reading
+
+* Enderton, *A Mathematical Introduction to Logic*, chapter 2.
+* Huth and Ryan, *Logic in Computer Science*, chapter 2.
+* Robinson, "A machine-oriented logic based on the resolution principle," *Journal of the ACM* 12(1), 1965.
+* Paterson and Wegman, "Linear unification," *Journal of Computer and System Sciences* 16(2), 1978.
+* Church, "A note on the Entscheidungsproblem," *Journal of Symbolic Logic* 1, 1936.
+* Abelson and Sussman, *SICP*, §4.4 (a logic programming language).
+
+## 4.18 Chapter summary
+
+* Predicate logic adds objects, predicates, equality, and quantifiers; over finite models, quantifiers are `every` and `some`.
+* Exhaustive enumeration of all small models can *refute* quantifier laws (and found real countermodels), but it cannot prove validity, which is undecidable.
+* A sentence can have only infinite models, so finite search is blind to it.
+* Quantified sentences compile to native Lisp with the model parameter as a gensym, which is what keeps user variables safe.
+* Unification, with the occurs check, is tested against a brute-force oracle.
+
+---
+
+# Chapter 5: Sets, Relations, and Functions
+
+## 5.1 Learning objectives
+
+* define sets, relations, and functions in terms of one another;
+* implement set algebra, relation properties, closures, equivalence classes, and function properties;
+* **verify classical counts by enumeration**: Bell numbers, labeled partial orders, and the pigeonhole principle;
+* cross-check a hand-written implementation against a *second, independent* one built from the logic of Chapter 4.
+
+## 5.2 Motivation
+
+Every data structure in Part IV is a representation of a set, a relation, or a function. A hash table is a finite function. A graph is a relation. A type is a set of values. Equivalence relations are how we say "same for our purposes", and closures are how we compute reachability.
+
+## 5.3 Intuitive explanation
+
+A **set** is a collection without order or repetition. A **relation** from A to B is a set of pairs, a way of saying which `a` goes with which `b`. A **function** is a relation in which each `a` goes with exactly one `b`. An **equivalence relation** sorts a set into groups of "alike" elements; a **partial order** arranges elements so that some are "below" others, and some pairs are simply incomparable.
+
+## 5.4 Formal definition
+
+* A *relation* on A is R ⊆ A × A. R is **reflexive** if ∀a (a,a)∈R; **symmetric** if (a,b)∈R ⇒ (b,a)∈R; **transitive** if (a,b),(b,c)∈R ⇒ (a,c)∈R; **antisymmetric** if (a,b),(b,a)∈R ⇒ a=b.
+* An **equivalence relation** is reflexive, symmetric, and transitive. A **partial order** is reflexive, antisymmetric, and transitive.
+* A **function** f: A → B is a relation with, for each a∈A, exactly one b with (a,b)∈f. It is **injective** if distinct inputs give distinct outputs, **surjective** if every b is hit, **bijective** if both.
+* The **transitive closure** R⁺ is the smallest transitive relation containing R.
+
+## 5.5 Mathematical foundations
+
+* |P(A)| = 2ⁿ; |A × B| = |A||B|; the number of relations on an n-set is 2^(n²).
+* The number of functions A → B is |B|^|A|. Injections from a k-set to an n-set: n!/(n−k)!. Bijections of an n-set: n!. Surjections from a 4-set onto a 3-set: 3!·S(4,3) = 36.
+* **Pigeonhole principle:** no injection exists from a larger finite set to a smaller one.
+* **Equivalence relations on A correspond one-to-one with partitions of A** (the classes). Their number is the **Bell number**: 1, 2, 5, 15, 52, … for n = 1, 2, 3, 4, 5.
+* The number of labeled partial orders on n elements is 1, 3, 19, 219, 4231, … (known sequence).
+* Set algebra obeys De Morgan, distributive, and absorption laws.
+
+## 5.6 How it works: pseudocode
+
+```text
+TRANSITIVE-CLOSURE(R):
+    C ← R
+    repeat
+        N ← { (a, c) : (a, b) ∈ C and (b, c) ∈ C }
+        if N ⊆ C: return C
+        C ← C ∪ N
+
+EQUIVALENCE-CLASSES(R, A):
+    for each a in A: class(a) ← { b ∈ A : (a, b) ∈ R }
+    return the distinct classes
+```
+
+## 5.7 Common Lisp implementation
+
+Relations are lists of two-element lists `(a b)`, exactly the tuples of Chapter 4's models, which is what makes the cross-check in §5.9 almost free. Names avoid the standard `union`, `intersection`, and `set-difference`, whose result order is unspecified and which we do not redefine.
+
+```lisp
+;;; [tested] foundations/ch05-sets-relations-functions.lisp
+(in-package :cs)
+
+;;; ---- sets, as duplicate-free lists compared with EQUAL ----
+(defun make-set (list)
+  (remove-duplicates list :test #'equal :from-end t))
+
+(defun set-equal-p (a b)
+  (and (subsetp a b :test #'equal) (subsetp b a :test #'equal)))
+
+(defun union-of (a b) (make-set (append a b)))
+
+(defun intersection-of (a b)
+  (remove-if-not (lambda (x) (member x b :test #'equal)) a))
+
+(defun difference-of (a b)
+  (remove-if (lambda (x) (member x b :test #'equal)) a))
+
+(defun complement-in (universe a) (difference-of universe a))
+
+(defun cartesian-product (a b)
+  (loop for x in a append (loop for y in b collect (list x y))))
+
+;;; ---- relations, as lists of (a b) ----
+(defun related-p (relation a b)
+  (and (member (list a b) relation :test #'equal) t))
+
+(defun relation-reflexive-p (relation domain)
+  (every (lambda (a) (related-p relation a a)) domain))
+
+(defun relation-symmetric-p (relation)
+  (every (lambda (pair) (related-p relation (second pair) (first pair))) relation))
+
+(defun relation-transitive-p (relation)
+  (every (lambda (p)
+           (every (lambda (q)
+                    (or (not (equal (second p) (first q)))
+                        (related-p relation (first p) (second q))))
+                  relation))
+         relation))
+
+(defun relation-antisymmetric-p (relation)
+  (every (lambda (p)
+           (or (equal (first p) (second p))
+               (not (related-p relation (second p) (first p)))))
+         relation))
+
+(defun equivalence-relation-p (relation domain)
+  (and (relation-reflexive-p relation domain)
+       (relation-symmetric-p relation)
+       (relation-transitive-p relation)))
+
+(defun partial-order-p (relation domain)
+  (and (relation-reflexive-p relation domain)
+       (relation-antisymmetric-p relation)
+       (relation-transitive-p relation)))
+
+(defun transitive-closure (relation)
+  "The smallest transitive relation containing RELATION (iterate to a fixed point)."
+  (let ((closure (make-set relation)))
+    (loop
+      (let* ((new (loop for p in closure
+                        append (loop for q in closure
+                                     when (equal (second p) (first q))
+                                       collect (list (first p) (second q)))))
+             (extended (union-of closure new)))
+        (when (= (length extended) (length closure))
+          (return closure))
+        (setf closure extended)))))
+
+(defun equivalence-classes (relation domain)
+  "The classes of an equivalence RELATION on DOMAIN, in order of first element."
+  (let ((classes '()))
+    (dolist (a domain (nreverse classes))
+      (pushnew (remove-if-not (lambda (b) (related-p relation a b)) domain)
+               classes :test #'set-equal-p))))
+
+;;; ---- functions, as alists (input . output) ----
+(defun all-functions (domain codomain)
+  "EVERY function from DOMAIN to CODOMAIN (|codomain|^|domain| of them)."
+  (if (null domain)
+      (list '())
+      (let ((rest (all-functions (rest domain) codomain)))
+        (loop for b in codomain
+              append (mapcar (lambda (f) (acons (first domain) b f)) rest)))))
+
+(defun function-injective-p (f)
+  (let ((outputs (mapcar #'cdr f)))
+    (= (length outputs) (length (remove-duplicates outputs :test #'equal)))))
+
+(defun function-surjective-p (f codomain)
+  (every (lambda (b) (member b f :key #'cdr :test #'equal)) codomain))
+
+(defun function-bijective-p (f codomain)
+  (and (function-injective-p f) (function-surjective-p f codomain)))
+
+(defun compose-functions (g f)
+  "g after f, for alists: (a . (g (f a)))."
+  (mapcar (lambda (pair) (cons (car pair) (cdr (assoc (cdr pair) g :test #'equal)))) f))
+
+(defun invert-function (f)
+  "The inverse of a BIJECTIVE F."
+  (mapcar (lambda (pair) (cons (cdr pair) (car pair))) f))
+
+(defun function-as-relation (f)
+  (mapcar (lambda (pair) (list (car pair) (cdr pair))) f))
+
+(defun relation-functional-p (relation domain)
+  "Each element of DOMAIN is related to exactly one element."
+  (every (lambda (a) (= 1 (count a relation :key #'first :test #'equal))) domain))
+```
+
+### Tests: laws over *all* subsets, counts by enumeration
+
+```lisp
+;;; [tested] foundations/ch05-sets-relations-functions.lisp
+(defun count-if-all (predicate sequence)
+  (count-if predicate sequence))
+
+(deftest test-set-algebra-exhaustive
+  (let* ((universe '(0 1 2))
+         (all (subsets universe)))
+    (check (= (length all) 8))
+    ;; every triple of subsets of a 3-element universe: 8^3 = 512 cases
+    (dolist (a all)
+      (dolist (b all)
+        (check (set-equal-p (complement-in universe (union-of a b))
+                            (intersection-of (complement-in universe a)
+                                             (complement-in universe b))))      ; De Morgan
+        (check (set-equal-p (complement-in universe (intersection-of a b))
+                            (union-of (complement-in universe a)
+                                      (complement-in universe b))))
+        (check (set-equal-p a (intersection-of a (union-of a b))))               ; absorption
+        (dolist (c all)
+          (check (set-equal-p (intersection-of a (union-of b c))
+                              (union-of (intersection-of a b) (intersection-of a c)))))))
+    (check (= (length (cartesian-product '(1 2 3) '(a b))) 6))
+    (check (= (length (subsets '(1 2 3 4 5))) 32))
+    (check (equal (make-set '(1 2 1 3 2)) '(1 2 3)))))
+
+(deftest test-relation-properties
+  (let ((d '(1 2 3)))
+    (check (partial-order-p '((1 1) (2 2) (3 3) (1 2) (1 3) (2 3)) d))
+    (check (equivalence-relation-p '((1 1) (2 2) (3 3) (1 2) (2 1)) d))
+    (check (not (relation-transitive-p '((1 2) (2 3)))))
+    (check (relation-transitive-p (transitive-closure '((1 2) (2 3)))))
+    (check (set-equal-p (transitive-closure '((1 2) (2 3) (3 4)))
+                        '((1 2) (2 3) (3 4) (1 3) (2 4) (1 4))))
+    (check (equal (equivalence-classes '((1 1) (2 2) (3 3) (1 2) (2 1)) d) '((1 2) (3))))
+    (check (null (transitive-closure '())))))
+
+(deftest test-transitive-closure-is-the-smallest
+  ;; For EVERY relation on a 3-element set (512 of them): the closure contains R, is
+  ;; transitive, and is contained in every transitive relation that contains R.
+  (let* ((domain '(0 1 2))
+         (pairs (cartesian-product domain domain))
+         (relations (subsets pairs))
+         (transitive (remove-if-not #'relation-transitive-p relations)))
+    (check (= (length relations) 512))
+    (dolist (r relations)
+      (let ((closure (transitive-closure r)))
+        (check (subsetp r closure :test #'equal))
+        (check (relation-transitive-p closure))
+        (check (every (lambda (s) (or (not (subsetp r s :test #'equal))
+                                      (subsetp closure s :test #'equal)))
+                      transitive))))))
+
+(deftest test-function-counts
+  (check (= (length (all-functions '(1 2 3) '(a b))) 8))                  ; 2^3
+  (check (= (length (all-functions '(1 2) '(a b c))) 9))                  ; 3^2
+  (check (= (length (all-functions '() '(a b))) 1))                       ; the empty function
+  (check (= (count-if #'function-injective-p (all-functions '(1 2 3) '(a b c d e))) 60))
+  (check (= (count-if (lambda (f) (function-bijective-p f '(a b c d)))
+                      (all-functions '(1 2 3 4) '(a b c d)))
+            24))
+  (check (= (count-if (lambda (f) (function-surjective-p f '(a b c)))
+                      (all-functions '(1 2 3 4) '(a b c)))
+            36)))
+
+(deftest test-pigeonhole-and-composition
+  ;; Pigeonhole: no injection from 4 elements into 3.
+  (check (zerop (count-if #'function-injective-p (all-functions '(1 2 3 4) '(a b c)))))
+  ;; ... but there are injections from 3 into 4:
+  (check (plusp (count-if #'function-injective-p (all-functions '(1 2 3) '(a b c d)))))
+  ;; The composition of injections is an injection, over all 27 x 27 pairs on a 3-set:
+  (let ((fs (all-functions '(0 1 2) '(0 1 2))))
+    (dolist (f fs)
+      (dolist (g fs)
+        (when (and (function-injective-p f) (function-injective-p g))
+          (check (function-injective-p (compose-functions g f)))))))
+  ;; Inverse of a bijection undoes it:
+  (dolist (f (all-functions '(0 1 2) '(0 1 2)))
+    (when (function-bijective-p f '(0 1 2))
+      (check (every (lambda (pair) (= (car pair) (cdr pair)))
+                    (compose-functions (invert-function f) f)))))
+  ;; Functions are exactly the total functional relations: 2^3 of the 64 relations 3 -> 2.
+  (let* ((domain '(0 1 2))
+         (relations (subsets (cartesian-product domain '(a b)))))
+    (check (= (count-if (lambda (r) (relation-functional-p r domain)) relations) 8))))
+```
+
+## 5.8 Counting by enumeration: Bell numbers and partial orders
+
+Equivalence relations correspond to partitions, so their count on an n-set is the Bell number. We never *use* that theorem in the code: we enumerate **every** relation on n elements and count those satisfying the definition. If our definitions or the theory were wrong, the numbers would not come out.
+
+```lisp
+;;; [tested] foundations/ch05-sets-relations-functions.lisp
+(defun count-relations-satisfying (n predicate)
+  "How many of the 2^(n^2) relations on {0..n-1} satisfy PREDICATE (relation domain)?"
+  (let* ((domain (loop for i below n collect i))
+         (pairs (cartesian-product domain domain)))
+    (count-if (lambda (r) (funcall predicate r domain)) (subsets pairs))))
+
+(deftest test-bell-numbers-and-posets
+  ;; equivalence relations: Bell numbers 1, 2, 5, 15
+  (check (equal (loop for n from 1 to 4
+                      collect (count-relations-satisfying n #'equivalence-relation-p))
+                '(1 2 5 15)))
+  ;; labeled partial orders: 1, 3, 19, 219
+  (check (equal (loop for n from 1 to 4
+                      collect (count-relations-satisfying n #'partial-order-p))
+                '(1 3 19 219)))
+  ;; and the correspondence with partitions: classes cover the domain, pairwise disjoint
+  (let* ((domain '(0 1 2))
+         (relations (remove-if-not (lambda (r) (equivalence-relation-p r domain))
+                                   (subsets (cartesian-product domain domain)))))
+    (check (= (length relations) 5))
+    (dolist (r relations)
+      (let ((classes (equivalence-classes r domain)))
+        (check (set-equal-p (reduce #'union-of classes) domain))
+        (check (= (reduce #'+ (mapcar #'length classes)) (length domain)))))))
+```
+
+## 5.9 A second implementation from logic, and the cross-check
+
+The same properties are first-order sentences over the signature `((r . 2))`. Chapter 4's `define-sentence` compiles them. If the set-based functions above and the logic-based sentences agree on all 512 relations over three elements, two independent implementations match the *definitions*.
+
+```lisp
+;;; [tested] foundations/ch05-sets-relations-functions.lisp
+(define-sentence logic-reflexive ((r . 2)) (forall x (r x x)))
+(define-sentence logic-symmetric ((r . 2)) (forall (x y) (implies (r x y) (r y x))))
+(define-sentence logic-transitive ((r . 2))
+  (forall (x y z) (implies (and (r x y) (r y z)) (r x z))))
+(define-sentence logic-antisymmetric ((r . 2))
+  (forall (x y) (implies (and (r x y) (r y x)) (= x y))))
+
+(defun relation->model (relation domain)
+  (make-model domain (list (cons 'r relation))))
+
+(deftest test-two-implementations-agree
+  (dolist (n '(1 2 3))
+    (let* ((domain (loop for i below n collect i))
+           (relations (subsets (cartesian-product domain domain))))
+      (dolist (r relations)
+        (let ((m (relation->model r domain)))
+          (check (eq (relation-reflexive-p r domain) (logic-reflexive m)))
+          (check (eq (not (not (relation-symmetric-p r))) (logic-symmetric m)))
+          (check (eq (not (not (relation-transitive-p r))) (logic-transitive m)))
+          (check (eq (not (not (relation-antisymmetric-p r))) (logic-antisymmetric m))))))))
+```
+
+## 5.10 Correctness
+
+* **Set laws:** each is a statement about membership; the exhaustive test checks every instance over a 3-element universe, a proof for that universe. The general proof reduces each law to the corresponding propositional law of Chapter 2 applied to "x ∈ A".
+* **`transitive-closure`:** each pass adds only pairs forced by transitivity (so the result is contained in every transitive superset), and termination at a fixed point makes the result transitive. The test verifies *all three* defining properties on all 512 relations.
+* **Counting results:** they confirm the definitions are the intended ones. The Bell and poset counts are *known results*, not discovered by this book.
+
+## 5.11 Complexity
+
+| Operation | Time |
+|---|---|
+| set operations on lists | O(|A|·|B|), because `member` is linear (a hash table or sorted structure gives O(n) or O(n log n); Chapter 41) |
+| `relation-transitive-p` | O(|R|²) pairs times a membership test of O(|R|) = O(|R|³) |
+| `transitive-closure` | up to O(|R|⁴ ) naively. **Warshall's algorithm** does O(n³) on an adjacency matrix; Chapter 82 |
+| `all-functions` | |B|^|A|, necessarily, since it lists them all |
+| `count-relations-satisfying` | 2^(n²) relations: feasible only for n ≤ 4 |
+
+## 5.12 Practical applications
+
+Union–find (Chapter 49) maintains equivalence classes. Reachability is transitive closure (Part VII). Type subtyping and class hierarchies are partial orders. Relational databases are sets of tuples, and joins are compositions of relations (Chapter 134). Hash tables are finite functions.
+
+## 5.13 Alternatives and comparisons
+
+| Representation | Membership | Notes |
+|---|---|---|
+| list of tuples (here) | O(n) | simplest; fine for specification and testing |
+| adjacency matrix (bit array) | O(1) | O(n²) space; closure by Warshall |
+| hash set of tuples | O(1) expected | needs a good `equal` hash |
+| sorted vector | O(log n) | static data |
+
+## 5.14 Common mistakes
+
+* **Using `union` and `intersection` and expecting an order.** The standard does not specify result order, so compare with `set-equal-p`.
+* **`equal` versus `eql`.** Tuples are lists: `member` needs `:test #'equal`. This is the commonest relation-code bug.
+* **Confusing `a→b` as an *edge* with `(a b)` as *ordered pair*:** the pair is ordered, the relation need not be symmetric.
+* **Counting functions but forgetting the empty function** (one function from ∅ to any set).
+* **Reflexivity needs the domain.** `'((1 2))` is not reflexive on `{1,2}`, but a relation alone cannot be asked "reflexive?" without saying on what set.
+
+## 5.15 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| set, relation, and function operations | **Functions.** They take data, return data, and compose with `mapcar`, `remove-if`, and the rest. |
+| `logic-*` predicates | **Reuse of an earlier macro:** `define-sentence` (Chapter 4) turned a specification into an independent implementation with no new macro machinery. |
+| a `defrelation` macro | **Not warranted.** A new name for `defparameter` would add nothing. |
+
+## 5.16 Exercises
+
+1. **(Beginner)** Show that `'((1 1) (2 2) (1 2))` is a partial order on `(1 2)`. Is it an equivalence relation?
+2. **(Beginner)** Compute the transitive closure of the cycle `((1 2) (2 3) (3 1))` by hand and then with `transitive-closure`.
+3. **(Intermediate)** Add *reflexive closure* and *symmetric closure*, then show that the equivalence closure of R is `(transitive-closure (symmetric-closure (reflexive-closure R)))`. Test minimality as in `test-transitive-closure-is-the-smallest`.
+4. **(Intermediate)** Count the labeled **preorders** (reflexive and transitive) on 3 and 4 elements. Do you recognize the sequence?
+5. **(Intermediate)** Enumerate all functions from a 3-set to a 3-set and count those that are idempotent (`f(f(x)) = f(x)`).
+6. **(Advanced)** Prove that the relation "same image under f" is an equivalence relation, and that its classes are the preimages of the elements of the image. Test on all 27 functions of a 3-set.
+7. **(Advanced)** Implement Warshall's algorithm on a bit matrix and test it against `transitive-closure` on all 512 relations.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 5.17 Further reading
+
+* Halmos, *Naive Set Theory*.
+* Rosen, *Discrete Mathematics and Its Applications*, chapters on sets, functions, and relations.
+* Graham, Knuth, and Patashnik, *Concrete Mathematics*, on Bell and Stirling numbers.
+* Cormen, Leiserson, Rivest, and Stein, *Introduction to Algorithms*, on transitive closure (Floyd–Warshall).
+
+## 5.18 Chapter summary
+
+* Sets, relations, and functions are one idea at three levels: sets of pairs, with extra conditions for functions.
+* Relation properties and closures are short functions; their correctness is checked here over **all** relations on three elements.
+* Known counting results (Bell numbers, labeled posets, surjection counts, pigeonhole) are reproduced by brute-force enumeration from the definitions.
+* An independent implementation from first-order logic agrees with the direct one on every case, which is far stronger evidence than agreement on examples.
+
+---
+
+# Chapter 6: Proof Techniques
+
+## 6.1 Learning objectives
+
+* recognize and apply the standard proof techniques: direct proof, contrapositive, contradiction, cases, counting (pigeonhole), and invariants;
+* explain what a *proof system* is, and state soundness and completeness;
+* write proofs **as data** in a small natural-deduction system and have a program check them;
+* test the checker for *soundness* against truth tables, including by deliberately corrupting valid proofs;
+* distinguish a proof from a finite check, and use finite checks only where they really are proofs.
+
+## 6.2 Motivation
+
+Chapters 2 to 5 proved things by hand and then tested them. This chapter asks what a proof *is*, precisely enough that a machine can check one. That is the foundation of proof assistants, program verification (Chapter 122), and type checking (Chapter 118), where a type derivation is a proof. It also trains the habit that runs through the rest of the book: say which technique justifies a claim, and say what, if anything, the tests add.
+
+## 6.3 Intuitive explanation: a catalog of techniques
+
+| Technique | Idea | Shape |
+|---|---|---|
+| **Direct** | Chain implications from hypotheses to conclusion | P ⇒ … ⇒ Q |
+| **Contrapositive** | Prove ¬Q ⇒ ¬P instead of P ⇒ Q (they are equivalent, Chapter 2) | useful when ¬Q gives more to work with |
+| **Contradiction** | Assume the negation, derive falsehood | ¬P ⇒ ⊥, hence P |
+| **Cases** | Split into exhaustive cases and prove each | P ∨ Q, P ⇒ R, Q ⇒ R, so R |
+| **Induction** | Base case and step (Chapter 3) | for all n |
+| **Counting / pigeonhole** | More objects than boxes forces a collision | existence |
+| **Invariant** | A quantity preserved by every step shows some state is unreachable | impossibility |
+| **Construction** | Exhibit an object | ∃ |
+| **Exhaustion** | Check every case of a *finite* universe | a proof only when the universe is finite and fully covered |
+
+## 6.4 Formal definition: a natural-deduction system
+
+A **proof system** is a set of *rules* for deriving *sequents* Γ ⊢ φ ("φ follows from the assumptions Γ"). We use a line-numbered natural deduction in the style popularized by Lemmon: every line records the formula, the rule that justifies it, and the lines it cites; the *set of assumptions each line depends on* is computed by the checker and shrinks when a rule *discharges* an assumption.
+
+| Rule | Cites | Conclusion | Assumptions |
+|---|---|---|---|
+| `premise` | none | a listed premise | itself |
+| `assume` | none | any formula | itself |
+| `and-intro` | A, B | (and A B) | union |
+| `and-elim-left` / `-right` | (and A B) | A / B | same |
+| `or-intro-left` / `-right` | A (or B) | (or A X) / (or X B) | same |
+| `or-elim` | (or A B); assume A; C; assume B; C | C | union, minus both assumptions |
+| `implies-intro` | assume A; B | (implies A B) | those of B, minus A |
+| `implies-elim` | (implies A B); A | B | union |
+| `not-intro` | assume A; falsity | (not A) | those of the falsity line, minus A |
+| `not-elim` | A; (not A) | falsity (`nil`) | union |
+| `ex-falso` | falsity | any formula | same |
+| `double-negation` | (not (not A)) | A | same |
+| `iff-intro` | (implies A B); (implies B A) | (iff A B) | union |
+| `iff-elim-left` / `-right` | (iff A B) | (implies A B) / (implies B A) | same |
+
+A **proof of Γ ⊢ φ** is a sequence of lines, each justified by a rule citing *earlier* lines, whose last line is φ and depends only on premises from Γ. Falsity is the formula `nil` of Chapter 2.
+
+**Soundness:** if Γ ⊢ φ is provable then Γ ⊨ φ (every assignment making all of Γ true makes φ true). **Completeness:** the converse. Both hold for this system; propositional completeness is a classical theorem (first proved by Post in 1921). Soundness is the property we can *test* here, because Chapter 2 gives us ⊨ by truth tables.
+
+## 6.5 Mathematical foundations: four proofs by hand
+
+**A. Contrapositive.** *If n² is even then n is even.* Contrapositive: if n is odd then n² is odd. Write n = 2k+1; then n² = 4k²+4k+1 = 2(2k²+2k)+1, which is odd. ∎
+
+**B. Contradiction.** *√2 is irrational.* Suppose √2 = p/q in lowest terms. Then p² = 2q², so p² is even, so p is even by A; write p = 2k. Then 4k² = 2q², so q² = 2k² is even, so q is even by A. Both even contradicts "lowest terms". ∎
+
+**C. Cases.** *The square of any integer leaves remainder 0 or 1 mod 4.* Every integer x ≡ 0, 1, 2, or 3 (mod 4), and x² mod 4 depends only on x mod 4. Squares of 0, 1, 2, 3 are 0, 1, 4, 9, with remainders 0, 1, 0, 1. ∎ Notice that this is a proof by exhaustion over **four residue classes that cover every integer**, so the finite check *is* the proof. A corollary by the same method: x² + y² is never ≡ 3 (mod 4).
+
+**D. Invariant (coloring).** *A chessboard with two opposite corners removed cannot be tiled by dominoes.* Color the squares like a chessboard. Each domino covers one black and one white square, so any tiling covers equally many of each. Opposite corners have the same color, so the mutilated board has two more squares of one color than the other. ∎ Section 6.12 confirms this by counting tilings.
+
+## 6.6 How it works: pseudocode
+
+```text
+VERIFY(premises, conclusion, lines):
+    table ← empty;  assumptions ← empty
+    for each line (id, formula, rule, refs) in order:
+        reject if id is already in table
+        deps ← case rule of
+            premise:        formula must be in premises;           { id }
+            assume:                                                { id }
+            and-intro:      formula = (and A B) for the cited A, B; deps(A) ∪ deps(B)
+            implies-intro:  cited i must be an assume line;
+                            formula = (implies A(i) B(j));         deps(j) − { i }
+            …               (one clause per rule, as in the table)
+            otherwise:      reject
+        table[id] ← (formula, deps)
+    last ← the final line
+    reject unless formula(last) = conclusion
+    reject unless deps(last) ⊆ { ids of premise lines }
+    accept
+```
+
+## 6.7 Common Lisp implementation: the checker
+
+Everything the macro needs at expansion time sits in `eval-when`. Failures signal a condition that carries the *line number*, so the error says where the proof went wrong, which is what a human prover needs.
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(in-package :cs)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+
+  (define-condition invalid-proof (error)
+    ((line :initarg :line :reader invalid-proof-line)
+     (reason :initarg :reason :reader invalid-proof-reason))
+    (:report (lambda (condition stream)
+               (format stream "Invalid proof at line ~S: ~A"
+                       (invalid-proof-line condition)
+                       (invalid-proof-reason condition)))))
+
+  (defun proof-fail (line control &rest arguments)
+    (error 'invalid-proof :line line :reason (apply #'format nil control arguments)))
+
+  (defparameter *proof-rules*
+    '(premise assume and-intro and-elim-left and-elim-right or-intro-left or-intro-right
+      or-elim implies-intro implies-elim not-intro not-elim ex-falso double-negation
+      iff-intro iff-elim-left iff-elim-right)
+    "Every rule name the checker understands.")
+
+  (defun verify-proof (premises conclusion lines)
+    "Return T if LINES prove PREMISES |- CONCLUSION; otherwise signal INVALID-PROOF.
+Each line is (ID FORMULA RULE . REFERENCES)."
+    (when (null lines) (proof-fail nil "empty proof"))
+    (let ((table '())            ; entries (id formula . dependency-ids)
+          (assumptions '())      ; ids of ASSUME lines
+          (premise-ids '()))
+      (labels ((entry (line ref)
+                 (or (assoc ref table :test #'equal)
+                     (proof-fail line "~S is not an earlier line" ref)))
+               (formula-of (line ref) (second (entry line ref)))
+               (deps-of (line ref) (cddr (entry line ref)))
+               (need (line ok control &rest arguments)
+                 (unless ok (apply #'proof-fail line control arguments)))
+               (shape (line formula head arity)
+                 (need line (and (consp formula) (eq (first formula) head)
+                                 (= (length formula) (1+ arity)))
+                       "expected (~(~A~) ...) with ~D arguments, found ~S"
+                       head arity formula))
+               (discharge (line deps ref)
+                 (need line (member ref assumptions :test #'equal)
+                       "line ~S is not an assumption, so it cannot be discharged" ref)
+                 (remove ref deps :test #'equal))
+               (merge-deps (&rest sets)
+                 (reduce (lambda (a b) (union a b :test #'equal)) sets :initial-value '())))
+        (dolist (item lines)
+          (destructuring-bind (id formula rule &rest refs) item
+            (need id (not (assoc id table :test #'equal)) "duplicate line number")
+            (flet ((arity (n)
+                     (need id (= (length refs) n)
+                           "rule ~A takes ~D references, got ~D" rule n (length refs)))
+                   (ref (n) (nth n refs)))
+              (let ((deps
+                      (case rule
+                        (premise
+                         (arity 0)
+                         (need id (member formula premises :test #'equal)
+                               "~S is not a listed premise" formula)
+                         (push id premise-ids)
+                         (list id))
+                        (assume
+                         (arity 0)
+                         (push id assumptions)
+                         (list id))
+                        (and-intro
+                         (arity 2)
+                         (need id (equal formula `(and ,(formula-of id (ref 0))
+                                                       ,(formula-of id (ref 1))))
+                               "conclusion is not the conjunction of the cited lines")
+                         (merge-deps (deps-of id (ref 0)) (deps-of id (ref 1))))
+                        ((and-elim-left and-elim-right)
+                         (arity 1)
+                         (let ((source (formula-of id (ref 0))))
+                           (shape id source 'and 2)
+                           (need id (equal formula (if (eq rule 'and-elim-left)
+                                                       (second source)
+                                                       (third source)))
+                                 "~S is not a conjunct of ~S" formula source))
+                         (deps-of id (ref 0)))
+                        ((or-intro-left or-intro-right)
+                         (arity 1)
+                         (shape id formula 'or 2)
+                         (need id (equal (formula-of id (ref 0))
+                                         (if (eq rule 'or-intro-left)
+                                             (second formula)
+                                             (third formula)))
+                               "the cited line is not the ~(~A~) disjunct of ~S"
+                               (if (eq rule 'or-intro-left) "left" "right") formula)
+                         (deps-of id (ref 0)))
+                        (or-elim
+                         (arity 5)
+                         (destructuring-bind (i j k l m) refs
+                           (let ((disjunction (formula-of id i)))
+                             (shape id disjunction 'or 2)
+                             (need id (equal (formula-of id j) (second disjunction))
+                                   "line ~S must assume ~S" j (second disjunction))
+                             (need id (equal (formula-of id l) (third disjunction))
+                                   "line ~S must assume ~S" l (third disjunction))
+                             (need id (and (equal (formula-of id k) formula)
+                                           (equal (formula-of id m) formula))
+                                   "both branches must conclude ~S" formula)
+                             (merge-deps (deps-of id i)
+                                         (discharge id (deps-of id k) j)
+                                         (discharge id (deps-of id m) l)))))
+                        (implies-intro
+                         (arity 2)
+                         (need id (equal formula `(implies ,(formula-of id (ref 0))
+                                                           ,(formula-of id (ref 1))))
+                               "conclusion is not (implies <assumption> <consequence>)")
+                         (discharge id (deps-of id (ref 1)) (ref 0)))
+                        (implies-elim
+                         (arity 2)
+                         (let ((implication (formula-of id (ref 0))))
+                           (shape id implication 'implies 2)
+                           (need id (equal (second implication) (formula-of id (ref 1)))
+                                 "the second cited line is not the antecedent ~S"
+                                 (second implication))
+                           (need id (equal formula (third implication))
+                                 "~S is not the consequent ~S" formula (third implication)))
+                         (merge-deps (deps-of id (ref 0)) (deps-of id (ref 1))))
+                        (not-intro
+                         (arity 2)
+                         (need id (null (formula-of id (ref 1)))
+                               "the second cited line must be falsity (NIL)")
+                         (need id (equal formula `(not ,(formula-of id (ref 0))))
+                               "conclusion is not the negation of the assumption")
+                         (discharge id (deps-of id (ref 1)) (ref 0)))
+                        (not-elim
+                         (arity 2)
+                         (need id (null formula) "not-elim concludes falsity (NIL)")
+                         (need id (equal (formula-of id (ref 1))
+                                         `(not ,(formula-of id (ref 0))))
+                               "the second cited line is not the negation of the first")
+                         (merge-deps (deps-of id (ref 0)) (deps-of id (ref 1))))
+                        (ex-falso
+                         (arity 1)
+                         (need id (null (formula-of id (ref 0))) "the cited line is not falsity")
+                         (deps-of id (ref 0)))
+                        (double-negation
+                         (arity 1)
+                         (let ((source (formula-of id (ref 0))))
+                           (shape id source 'not 1)
+                           (shape id (second source) 'not 1)
+                           (need id (equal formula (second (second source)))
+                                 "~S is not the double negation of the cited line" formula))
+                         (deps-of id (ref 0)))
+                        (iff-intro
+                         (arity 2)
+                         (let ((forward (formula-of id (ref 0)))
+                               (backward (formula-of id (ref 1))))
+                           (shape id forward 'implies 2)
+                           (shape id backward 'implies 2)
+                           (need id (and (equal (second forward) (third backward))
+                                         (equal (third forward) (second backward))
+                                         (equal formula `(iff ,(second forward) ,(third forward))))
+                                 "the cited implications do not give ~S" formula))
+                         (merge-deps (deps-of id (ref 0)) (deps-of id (ref 1))))
+                        ((iff-elim-left iff-elim-right)
+                         (arity 1)
+                         (let ((source (formula-of id (ref 0))))
+                           (shape id source 'iff 2)
+                           (need id (equal formula
+                                           (if (eq rule 'iff-elim-left)
+                                               `(implies ,(second source) ,(third source))
+                                               `(implies ,(third source) ,(second source))))
+                                 "wrong direction of the biconditional"))
+                         (deps-of id (ref 0)))
+                        (t (proof-fail id "unknown rule ~S" rule)))))
+                (push (cons id (cons formula deps)) table)))))
+        (let* ((last-entry (first table))
+               (id (first last-entry)))
+          (need id (equal (second last-entry) conclusion)
+                "the last line is ~S, not the conclusion ~S" (second last-entry) conclusion)
+          (let ((stray (set-difference (cddr last-entry) premise-ids :test #'equal)))
+            (need id (null stray)
+                  "the conclusion depends on undischarged assumption(s) ~S" stray))
+          t)))))
+
+(defun entails-p (premises conclusion)
+  "Semantic entailment, by Chapter 2's truth tables."
+  (tautology-p `(implies (and ,@premises) ,conclusion)))
+```
+
+## 6.8 The macro: proofs that must check before the program compiles
+
+`defproof` stores a proof as data, but only after verifying it **at macroexpansion time**. A proof with a mistake is a *compile-time error naming the faulty line*. The macro also offers an `ignore-proof` restart, in the style of Chapter 18, so that a caller can say "skip the broken proofs and carry on" (for instance while loading a draft file). The restart defines nothing, so a skipped proof cannot be mistaken for a checked one.
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(defmacro defproof (name (&rest premises) conclusion &body lines)
+  "Define NAME as the proof data (:premises :conclusion :lines), after VERIFY-PROOF
+succeeds. An invalid proof is an error at macroexpansion; the IGNORE-PROOF restart
+skips it and defines nothing."
+  (restart-case
+      (progn
+        (verify-proof premises conclusion lines)
+        `(defparameter ,name '(:premises ,premises :conclusion ,conclusion :lines ,lines)))
+    (ignore-proof () nil)))
+
+;; ---- direct proofs and chains of modus ponens ----
+(defproof proof-modus-ponens-chain ((implies p q) (implies q r) p) r
+  (1 (implies p q) premise)
+  (2 (implies q r) premise)
+  (3 p premise)
+  (4 q implies-elim 1 3)
+  (5 r implies-elim 2 4))
+
+(defproof proof-hypothetical-syllogism ((implies p q) (implies q r)) (implies p r)
+  (1 (implies p q) premise)
+  (2 (implies q r) premise)
+  (3 p assume)
+  (4 q implies-elim 1 3)
+  (5 r implies-elim 2 4)
+  (6 (implies p r) implies-intro 3 5))
+
+(defproof proof-identity () (implies p p)
+  (1 p assume)
+  (2 (implies p p) implies-intro 1 1))
+
+(defproof proof-and-commutes ((and p q)) (and q p)
+  (1 (and p q) premise)
+  (2 p and-elim-left 1)
+  (3 q and-elim-right 1)
+  (4 (and q p) and-intro 3 2))
+
+;; ---- contrapositive ----
+(defproof proof-contrapositive ((implies p q)) (implies (not q) (not p))
+  (1 (implies p q) premise)
+  (2 (not q) assume)
+  (3 p assume)
+  (4 q implies-elim 1 3)
+  (5 nil not-elim 4 2)
+  (6 (not p) not-intro 3 5)
+  (7 (implies (not q) (not p)) implies-intro 2 6))
+
+;; ---- cases ----
+(defproof proof-by-cases ((or p q) (implies p r) (implies q r)) r
+  (1 (or p q) premise)
+  (2 (implies p r) premise)
+  (3 (implies q r) premise)
+  (4 p assume)
+  (5 r implies-elim 2 4)
+  (6 q assume)
+  (7 r implies-elim 3 6)
+  (8 r or-elim 1 4 5 6 7))
+
+;; ---- contradiction: the law of the excluded middle ----
+(defproof proof-excluded-middle () (or p (not p))
+  (1 (not (or p (not p))) assume)
+  (2 p assume)
+  (3 (or p (not p)) or-intro-left 2)
+  (4 nil not-elim 3 1)
+  (5 (not p) not-intro 2 4)
+  (6 (or p (not p)) or-intro-right 5)
+  (7 nil not-elim 6 1)
+  (8 (not (not (or p (not p)))) not-intro 1 7)
+  (9 (or p (not p)) double-negation 8))
+
+(defproof proof-de-morgan ((not (or p q))) (and (not p) (not q))
+  (1 (not (or p q)) premise)
+  (2 p assume)
+  (3 (or p q) or-intro-left 2)
+  (4 nil not-elim 3 1)
+  (5 (not p) not-intro 2 4)
+  (6 q assume)
+  (7 (or p q) or-intro-right 6)
+  (8 nil not-elim 7 1)
+  (9 (not q) not-intro 6 8)
+  (10 (and (not p) (not q)) and-intro 5 9))
+
+(defproof proof-explosion (p (not p)) q
+  (1 p premise)
+  (2 (not p) premise)
+  (3 nil not-elim 1 2)
+  (4 q ex-falso 3))
+
+(defproof proof-double-negation-intro (p) (not (not p))
+  (1 p premise)
+  (2 (not p) assume)
+  (3 nil not-elim 1 2)
+  (4 (not (not p)) not-intro 2 3))
+
+(defproof proof-iff ((implies p q) (implies q p)) (iff p q)
+  (1 (implies p q) premise)
+  (2 (implies q p) premise)
+  (3 (iff p q) iff-intro 1 2))
+
+(defproof proof-weakening (p) (implies q p)
+  (1 p premise)
+  (2 q assume)
+  (3 (implies q p) implies-intro 2 1))
+
+(defparameter *sample-proofs*
+  (list proof-modus-ponens-chain proof-hypothetical-syllogism proof-identity
+        proof-and-commutes proof-contrapositive proof-by-cases proof-excluded-middle
+        proof-de-morgan proof-explosion proof-double-negation-intro proof-iff
+        proof-weakening))
+```
+
+### Tests: what the checker accepts, and, more importantly, what it rejects
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(defun proof-outcome (premises conclusion lines)
+  "(:valid) or (:invalid line-number) for a proof attempt."
+  (handler-case (progn (verify-proof premises conclusion lines) '(:valid))
+    (invalid-proof (condition) (list :invalid (invalid-proof-line condition)))))
+
+(deftest test-accepted-proofs
+  (check (= (length *sample-proofs*) 12))
+  (dolist (proof *sample-proofs*)
+    (check (equal (proof-outcome (getf proof :premises) (getf proof :conclusion)
+                                 (getf proof :lines))
+                  '(:valid))))
+  ;; Soundness, end to end: every proved sequent is semantically valid (Chapter 2).
+  (dolist (proof *sample-proofs*)
+    (check (entails-p (getf proof :premises) (getf proof :conclusion))))
+  (check (equal (getf proof-excluded-middle :conclusion) '(or p (not p)))))
+
+(deftest test-rejected-proofs
+  ;; the number is the line the checker blames
+  (check (equal (proof-outcome '() 'q '((1 q assume))) '(:invalid 1)))             ; undischarged
+  (check (equal (proof-outcome '((implies p q) q) 'p
+                               '((1 (implies p q) premise) (2 q premise)
+                                 (3 p implies-elim 1 2)))
+                '(:invalid 3)))                                                    ; affirming the consequent
+  (check (equal (proof-outcome '() 'p '((1 p implies-elim 2 3))) '(:invalid 1)))   ; not earlier lines
+  (check (equal (proof-outcome '(p) '(implies p p)
+                               '((1 p premise) (2 (implies p p) implies-intro 1 1)))
+                '(:invalid 2)))                                                    ; discharging a premise
+  (check (equal (proof-outcome '() 'p '((1 p magic))) '(:invalid 1)))              ; unknown rule
+  (check (equal (proof-outcome '(p) 'p '((1 p premise) (1 p premise))) '(:invalid 1))) ; duplicate id
+  (check (equal (proof-outcome '() 'p '((1 p premise))) '(:invalid 1)))            ; not a listed premise
+  (check (equal (proof-outcome '(p) 'q '((1 p premise))) '(:invalid 1)))           ; wrong conclusion
+  (check (equal (proof-outcome '(p) 'p '((1 p premise 7))) '(:invalid 1)))         ; wrong arity
+  (check (equal (proof-outcome '(p) 'p '()) '(:invalid nil)))                      ; empty
+  ;; or-elim whose branches conclude different things:
+  (check (equal (proof-outcome '((or p q)) 'r
+                               '((1 (or p q) premise) (2 p assume) (3 r assume)
+                                 (4 q assume) (5 r assume)
+                                 (6 r or-elim 1 2 3 4 5)))
+                '(:invalid 6)))                                                    ; r was ASSUMED, not derived from p
+  ;; a wrong direction of a biconditional:
+  (check (equal (proof-outcome '((iff p q)) '(implies q q)
+                               '((1 (iff p q) premise) (2 (implies q q) iff-elim-left 1)))
+                '(:invalid 2))))
+
+(deftest test-every-side-condition-is-tested
+  ;; One rejection per side condition. Fuzzing alone cannot find these: a wrong citation
+  ;; that leaves the *claim* semantically true is invisible to a soundness check on claims.
+  (flet ((rejects-at (premises conclusion lines line)
+           (equal (proof-outcome premises conclusion lines) (list :invalid line))))
+    ;; and-intro: not the conjunction of the cited lines
+    (check (rejects-at '(p q) '(and q p)
+                       '((1 p premise) (2 q premise) (3 (and q p) and-intro 1 2)) 3))
+    ;; and-elim: not a conjunct; and: source is not a conjunction
+    (check (rejects-at '((and p q)) 'r '((1 (and p q) premise) (2 r and-elim-left 1)) 2))
+    (check (rejects-at '(p) 'p '((1 p premise) (2 p and-elim-left 1)) 2))
+    (check (rejects-at '((and p q)) 'q '((1 (and p q) premise) (2 q and-elim-left 1)) 2))
+    ;; or-intro: the cited line is not the claimed disjunct
+    (check (rejects-at '(p) '(or q r) '((1 p premise) (2 (or q r) or-intro-left 1)) 2))
+    (check (rejects-at '(p) '(or p q) '((1 p premise) (2 (or p q) or-intro-right 1)) 2))
+    ;; or-elim: the first branch assumes the wrong disjunct
+    (check (rejects-at '((or p q) (implies q r)) 'r
+                       '((1 (or p q) premise) (2 (implies q r) premise)
+                         (3 q assume) (4 r implies-elim 2 3)
+                         (5 q assume) (6 r implies-elim 2 5)
+                         (7 r or-elim 1 3 4 5 6))
+                       7))
+    ;; or-elim: the second branch assumes the wrong disjunct
+    (check (rejects-at '((or p q) (implies p r)) 'r
+                       '((1 (or p q) premise) (2 (implies p r) premise)
+                         (3 p assume) (4 r implies-elim 2 3)
+                         (5 p assume) (6 r implies-elim 2 5)
+                         (7 r or-elim 1 3 4 5 6))
+                       7))
+    ;; implies-intro: the conclusion is not (implies assumption consequence)
+    (check (rejects-at '() '(implies q p)
+                       '((1 p assume) (2 (implies q p) implies-intro 1 1)) 2))
+    ;; implies-elim: wrong antecedent; and: not an implication
+    (check (rejects-at '((implies p q) r) 'q
+                       '((1 (implies p q) premise) (2 r premise) (3 q implies-elim 1 2)) 3))
+    (check (rejects-at '(p) 'p '((1 p premise) (2 p implies-elim 1 1)) 2))
+    ;; not-intro: second line is not falsity; conclusion is not the negated assumption
+    (check (rejects-at '(q) '(not p)
+                       '((1 q premise) (2 p assume) (3 (not p) not-intro 2 1)) 3))
+    (check (rejects-at '(p (not p)) '(not p)
+                       '((1 p premise) (2 (not p) premise) (3 nil not-elim 1 2)
+                         (4 q assume) (5 (not p) not-intro 4 3))
+                       5))
+    ;; not-elim: second line is not the negation of the first; conclusion is not falsity
+    (check (rejects-at '(p q) nil '((1 p premise) (2 q premise) (3 nil not-elim 1 2)) 3))
+    (check (rejects-at '(p (not p)) 'q
+                       '((1 p premise) (2 (not p) premise) (3 q not-elim 1 2)) 3))
+    ;; ex-falso: the cited line is not falsity
+    (check (rejects-at '(p) 'q '((1 p premise) (2 q ex-falso 1)) 2))
+    ;; double-negation: wrong shape; wrong result
+    (check (rejects-at '((not p)) 'p '((1 (not p) premise) (2 p double-negation 1)) 2))
+    (check (rejects-at '((not (not p))) 'q
+                       '((1 (not (not p)) premise) (2 q double-negation 1)) 2))
+    ;; iff-intro: the implications do not match up
+    (check (rejects-at '((implies p q) (implies q r)) '(iff p q)
+                       '((1 (implies p q) premise) (2 (implies q r) premise)
+                         (3 (iff p q) iff-intro 1 2))
+                       3))
+    ;; iff-elim-right: wrong direction
+    (check (rejects-at '((iff p q)) '(implies p q)
+                       '((1 (iff p q) premise) (2 (implies p q) iff-elim-right 1)) 2))))
+
+(deftest test-defproof-macro
+  (check (equal (getf proof-iff :conclusion) '(iff p q)))
+  (check (= (length (getf proof-excluded-middle :lines)) 9))
+  ;; An invalid proof cannot even be defined:
+  (check (handler-case
+             (progn (macroexpand-1 '(defproof bad (p) q (1 p premise) (2 q implies-elim 1 1)))
+                    nil)
+           (invalid-proof (condition) (eql (invalid-proof-line condition) 2))))
+  ;; The restart lets a caller skip the broken proof; nothing is defined:
+  (check (null (handler-bind ((invalid-proof (lambda (condition)
+                                               (declare (ignore condition))
+                                               (invoke-restart 'ignore-proof))))
+                 (macroexpand-1 '(defproof bad2 (p) q (1 p premise) (2 q implies-elim 1 1)))))))
+```
+
+### Testing soundness: rule by rule
+
+Each rule must be *semantically sound*: its conclusion follows from its premises. For the rules that discharge assumptions, soundness is a statement about a derived sequent, so we test the standard sequent forms:
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(deftest test-rule-schemas-are-sound
+  (flet ((sound (premises conclusion) (entails-p premises conclusion)))
+    (check (sound '(p q) '(and p q)))                               ; and-intro
+    (check (sound '((and p q)) 'p))                                 ; and-elim-left
+    (check (sound '((and p q)) 'q))                                 ; and-elim-right
+    (check (sound '(p) '(or p q)))                                  ; or-intro-left
+    (check (sound '(q) '(or p q)))                                  ; or-intro-right
+    (check (sound '((or p q) (implies p r) (implies q r)) 'r))      ; or-elim
+    (check (sound '(q) '(implies p q)))                             ; implies-intro, vacuous
+    (check (sound '((implies p q) p) 'q))                           ; implies-elim
+    (check (sound '((implies p nil)) '(not p)))                     ; not-intro
+    (check (sound '(p (not p)) nil))                                ; not-elim
+    (check (sound '(nil) 'q))                                       ; ex-falso
+    (check (sound '((not (not p))) 'p))                             ; double-negation
+    (check (sound '((implies p q) (implies q p)) '(iff p q)))       ; iff-intro
+    (check (sound '((iff p q)) '(implies p q)))                     ; iff-elim-left
+    (check (sound '((iff p q)) '(implies q p)))                     ; iff-elim-right
+    ;; and the classic fallacies are NOT sound:
+    (check (not (sound '((implies p q) q) 'p)))                     ; affirming the consequent
+    (check (not (sound '((implies p q) (not p)) '(not q))))         ; denying the antecedent
+    (check (not (sound '((or p q)) 'p)))))
+```
+
+### Testing soundness: corrupting valid proofs
+
+A checker that accepts only the proofs on our list proves nothing about what it *rejects*. So we **mutate** the sample proofs (change a rule, redirect a citation, replace a formula, swap two lines) and ask the checker about the *mutated proof's own final line*. If it accepts, the claimed sequent must be semantically valid. Any acceptance of an invalid claim would be a soundness bug. The mutations are driven by Chapter 3's reproducible generator, so a failure can be replayed.
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(defun mutate-once (lines rng pool)
+  (let* ((copy (copy-tree lines))
+         (n (length copy))
+         (index (random-below rng n))
+         (line (nth index copy)))
+    (case (random-below rng 4)
+      (0 (setf (third line) (nth (random-below rng (length *proof-rules*)) *proof-rules*)))
+      (1 (when (cdddr line)
+           (setf (nth (+ 3 (random-below rng (length (cdddr line)))) line)
+                 (1+ (random-below rng n)))))
+      (2 (setf (second line) (nth (random-below rng (length pool)) pool)))
+      (t (rotatef (nth index copy) (nth (random-below rng n) copy))))
+    copy))
+
+(defun mutate-proof (lines rng pool)
+  "A copy of LINES with one random corruption that really changes it (a mutation of a
+line with no citations, or a swap of a line with itself, would be a no-op, so retry)."
+  (loop repeat 50
+        for copy = (mutate-once lines rng pool)
+        unless (equal copy lines) do (return copy)
+        finally (return (mutate-once lines rng pool))))
+
+(defun fuzz-proof-soundness (proofs trials-per-proof seed)
+  "Returns (values accepted rejected unsound-claims). Every mutant differs from its
+original proof."
+  (let ((rng (make-rng seed))
+        (pool (cons nil (formulas-of-depth 1 '(p q r))))
+        (accepted 0) (rejected 0) (unsound '()))
+    (dolist (proof proofs)
+      (let ((premises (getf proof :premises)))
+        (dotimes (trial trials-per-proof)
+          (declare (ignorable trial))
+          (let* ((lines (mutate-proof (getf proof :lines) rng pool))
+                 (conclusion (second (car (last lines)))))
+            (if (handler-case (progn (verify-proof premises conclusion lines) t)
+                  (invalid-proof () nil))
+                (progn (incf accepted)
+                       (unless (entails-p premises conclusion)
+                         (push (list premises conclusion lines) unsound)))
+                (incf rejected))))))
+    (values accepted rejected unsound)))
+
+(deftest test-checker-soundness-under-mutation
+  (multiple-value-bind (accepted rejected unsound)
+      (fuzz-proof-soundness *sample-proofs* 400 424242)
+    (check (= (+ accepted rejected) (* 12 400)))
+    (check (null unsound))                  ; never accept an invalid claim
+    (check (plusp accepted))                ; some mutants survive: see the note below
+    (check (> rejected (* 9 accepted)))))   ; and the great majority are caught
+```
+
+**What survives.** Every mutant differs from its original, so the mutants the checker *accepts* are not no-ops. They are proofs that are still proofs: for instance, swapping two independent `premise` lines gives another valid ordering, and a mutation that happens to produce another derivable line is also accepted, with its own (valid) final line as the claim. The soundness test does not require that mutants be rejected; it requires that **no accepted mutant claims something false**.
+
+## 6.9 Proof techniques executed: cases, contrapositive, pigeonhole, invariants
+
+```lisp
+;;; [tested] foundations/ch06-proofs.lisp
+(defun holds-for-all-residues-p (modulus predicate)
+  "Proof by cases over residues: PREDICATE must depend only on the residue.
+Because every integer is congruent to exactly one residue, checking 0..MODULUS-1
+covers ALL integers, so this finite check is a proof."
+  (every predicate (loop for r below modulus collect r)))
+
+(defun count-domino-tilings (rows columns &optional removed)
+  "The number of ways to tile a ROWS x COLUMNS board, minus the cells in REMOVED
+(a list of (row column)), with 1x2 dominoes. Backtracking on the first free cell."
+  (let ((free (make-array (list rows columns) :initial-element t)))
+    (dolist (cell removed) (setf (aref free (first cell) (second cell)) nil))
+    (labels ((first-free ()
+               (dotimes (r rows nil)
+                 (dotimes (c columns)
+                   (when (aref free r c) (return-from first-free (list r c))))))
+             (place (r c)
+               (setf (aref free r c) nil)
+               (prog1 (tilings) (setf (aref free r c) t)))
+             (tilings ()
+               (let ((cell (first-free)))
+                 (if (null cell)
+                     1
+                     (destructuring-bind (r c) cell
+                       (setf (aref free r c) nil)
+                       (prog1
+                           (+ (if (and (< (1+ c) columns) (aref free r (1+ c)))
+                                  (place r (1+ c))
+                                  0)
+                              (if (and (< (1+ r) rows) (aref free (1+ r) c))
+                                  (place (1+ r) c)
+                                  0))
+                         (setf (aref free r c) t)))))))
+      (tilings))))
+
+(defun color-imbalance (rows columns &optional removed)
+  "Black cells minus white cells of the (mutilated) board, chessboard coloring."
+  (let ((balance 0))
+    (dotimes (r rows balance)
+      (dotimes (c columns)
+        (unless (member (list r c) removed :test #'equal)
+          (incf balance (if (evenp (+ r c)) 1 -1)))))))
+
+(deftest test-proof-techniques
+  ;; C. cases: squares mod 4 are 0 or 1; x^2 + y^2 is never 3 mod 4. Both are proofs.
+  (check (holds-for-all-residues-p 4 (lambda (r) (member (mod (* r r) 4) '(0 1)))))
+  (check (holds-for-all-residues-p
+          4 (lambda (a) (holds-for-all-residues-p
+                         4 (lambda (b) (/= 3 (mod (+ (* a a) (* b b)) 4)))))))
+  ;; ... and a sanity check of the premise "depends only on the residue", on big integers
+  ;; including negative ones:
+  (check (for-all ((x (gen-integer -100000 100000)))
+           (and (= (mod (* x x) 4) (mod (* (mod x 4) (mod x 4)) 4))
+                (member (mod (* x x) 4) '(0 1)))))
+  ;; A. contrapositive: the algebra (2k+1)^2 = 2(2k^2 + 2k) + 1, and the statement itself.
+  (check (for-all ((k (gen-integer -1000 1000)))
+           (= (expt (1+ (* 2 k)) 2) (1+ (* 2 (+ (* 2 k k) (* 2 k)))))))
+  (check (for-all ((n (gen-integer -1000 1000)))
+           (or (oddp n) (evenp (* n n)))))
+  ;; B. A finite search is NOT the proof of irrationality, only an illustration: no solution
+  ;; of p^2 = 2 q^2 with 0 < q <= 3000. The proof by contradiction covers every q.
+  (check (loop for q from 1 to 3000
+               never (let ((p2 (* 2 q q))) (= (* (isqrt p2) (isqrt p2)) p2))))
+  ;; Pigeonhole: among any 5 integers, two are congruent mod 4.
+  (check (for-all ((xs (lambda (rng) (loop repeat 5 collect (funcall (gen-integer -1000 1000) rng)))))
+           (let ((residues (mapcar (lambda (x) (mod x 4)) xs)))
+             (< (length (remove-duplicates residues)) 5)))))
+
+(deftest test-the-coloring-invariant
+  ;; Known counts of domino tilings of full boards: 2x1 -> 1, 2x5 -> 8 (Fibonacci), 4x4 -> 36, 6x6 -> 6728
+  (check (= (count-domino-tilings 2 1) 1))
+  (check (= (count-domino-tilings 2 5) 8))
+  (check (= (count-domino-tilings 4 4) 36))
+  (check (= (count-domino-tilings 6 6) 6728))
+  (check (= (count-domino-tilings 3 3) 0))                      ; odd number of cells
+  ;; D. Mutilated boards: opposite corners are the same color ...
+  (let ((corners4 '((0 0) (3 3))) (corners6 '((0 0) (5 5))))
+    (check (= (color-imbalance 4 4 corners4) -2))
+    (check (= (color-imbalance 6 6 corners6) -2))
+    ;; ... so the invariant says 0 tilings, and counting agrees:
+    (check (= (count-domino-tilings 4 4 corners4) 0))
+    (check (= (count-domino-tilings 6 6 corners6) 0)))
+  ;; The invariant is a SUFFICIENT condition for impossibility, never a promise of tilings:
+  ;; for every pair of removed cells on a 4x4 board, imbalance /= 0 implies zero tilings.
+  (let ((cells (loop for r below 4 append (loop for c below 4 collect (list r c)))))
+    (check (every (lambda (a)
+                    (every (lambda (b)
+                             (let ((removed (list a b)))
+                               (or (equal a b)
+                                   (zerop (color-imbalance 4 4 removed))
+                                   (zerop (count-domino-tilings 4 4 removed)))))
+                           cells))
+                  cells))))
+```
+
+## 6.10 Correctness
+
+* **The checker's soundness** (valid proof implies semantic validity) is proved by induction on proof lines: each line's formula is entailed by the assumptions it depends on. Each rule preserves this; the table in §6.4 is exactly the list of cases, and `test-rule-schemas-are-sound` checks every case semantically. The discharging rules are the delicate ones: `implies-intro` removes the assumption A from the dependencies of B, which is sound because Γ, A ⊨ B implies Γ ⊨ A → B.
+* **Why the discharge check matters.** Without the "is an assumption line" test in `discharge`, a *premise* could be discharged, which would let `p ⊢ (implies p p)` pass for the wrong reason, and a proof could discard dependencies it still needs. The test suite includes that attempt, and the mutation experiment of §6.12 shows it is detected.
+* **Mutation testing is evidence, not proof.** 4,800 mutated proofs without an unsound acceptance is strong evidence that nothing is grossly wrong; it is not a proof that no unsound proof exists. The proof by induction is the guarantee; the fuzz test is the safety net for implementation slips.
+* **The fuzz test alone was not enough, and the way I found out is instructive.** I weakened the checker in five hand-picked ways. Three weakenings were detected; two survived every test: `not-elim` no longer checking that its second citation is the negation of the first, and `implies-elim` no longer checking the antecedent. The fuzz tests *claims*, and a wrong citation can leave the claim semantically true, so such slips are invisible to it. The fix is one targeted rejection test per side condition (`test-every-side-condition-is-tested`). A systematic analysis then neutralized each of the checker's 24 calls to `need` in turn; with the targeted tests, **all 24** are detected. Soundness fuzzing complements side-condition tests; it does not replace them.
+* **The finite checks inside proofs** (§6.5 C) are legitimate only because the case split is exhaustive and the property depends on the residue alone; the random test on large integers checks *that dependency*.
+
+## 6.11 Complexity
+
+`verify-proof` is O(n · m) for n lines and a table of size m ≤ n (association-list lookup), plus the cost of `equal` on formulas. Entailment by truth table is O(2^v · |φ|) for v variables (Chapter 2). **Finding** a proof is much harder than checking one: that asymmetry is the heart of NP (Chapter 107), and in first-order logic proof search is only semi-decidable (Chapter 4).
+
+`count-domino-tilings` is exponential in the board size in the worst case (the number of tilings of an n × n board grows exponentially); 6 × 6 is instant, 8 × 8 (12,988,816 tilings) would take noticeably longer with this naive backtracking, and efficient algorithms use transfer matrices or the Kasteleyn determinant.
+
+## 6.12 Practical applications
+
+Proof assistants (Coq, Lean, Isabelle, ACL2) are checkers like `verify-proof` with far richer rules; **the checker is small and trusted, the prover can be large and untrusted**, the same architecture as type checkers and certified compilers. Invariants prove loop correctness (Chapter 28) and protocol safety (Chapter 133). Case analysis over residues underlies hashing and cryptography (Chapters 64 and 157).
+
+## 6.13 Alternatives and comparisons
+
+| System | Proofs look like | Trade-off |
+|---|---|---|
+| Line-numbered natural deduction (here) | numbered lines, citations | easy to check and to read |
+| Hilbert-style axioms + modus ponens | long chains | few rules, hard to write proofs |
+| Sequent calculus | trees of sequents | good for proof search and cut-elimination |
+| Truth tables | none, just enumeration | only for propositional logic, exponential |
+| Resolution | refutations | basis of SAT/Prolog (Chapters 98, 144) |
+| Tactic-based assistants | scripts that build proof objects | scalable; proof object is still checked by a small kernel |
+
+## 6.14 Common mistakes
+
+* **Proving the converse.** "If n is even then n² is even" is not the contrapositive of "if n² is even then n is even": that is its *converse*.
+* **Assuming the conclusion.** Circular reasoning in disguise is most common in induction steps (Chapter 3).
+* **Proof by example.** Checking 3,000 values of q does not prove √2 irrational. Exhaustion is a proof only over a *finite* universe that is *entirely* covered.
+* **Arguing from a counterexample that is not one.** Disproving a universal claim needs one genuine counterexample; finding it by search (Chapter 4's countermodels) *is* a proof of the negation.
+* **Discharging an assumption you never made**, or leaving one undischarged: the checker's two most common complaints.
+* **Treating the invariant as an iff.** A balanced coloring does not guarantee a tiling.
+
+## 6.15 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `verify-proof`, `entails-p`, `mutate-proof`, `fuzz-proof-soundness` | **Functions.** Proofs are data; the checker must also run on proofs built at runtime, such as the mutants. |
+| `defproof` | **Macro earns its keep:** defines a name, and rejects a faulty proof at compile time with the line number. Analysis stays in a function, so it is testable without expansion. The `ignore-proof` restart keeps policy with the caller. |
+| a `with-proof-lines` auto-numbering macro | **Not built here:** numbering is mechanical but a function can renumber data (Exercise 4). |
+
+## 6.16 Exercises
+
+1. **(Beginner)** Prove by contrapositive: if n² is odd then n is odd. Then state its converse and say whether it is true.
+2. **(Beginner)** Write a `defproof` of `p ∧ q ⊢ p ∨ q`.
+3. **(Intermediate)** Prove `¬(p ∧ q) ⊢ ¬p ∨ ¬q` (the other De Morgan law). This needs classical reasoning: where does `double-negation` come in? (Hint: assume the negation of the conclusion, as in the excluded-middle proof.)
+4. **(Intermediate)** Write `renumber-proof`, a function that takes lines with symbolic labels (`:start`, `:next`) and produces numbered lines, rewriting citations. Then write a macro `defproof-labeled` on top, and decide honestly whether the macro adds anything over calling the function.
+5. **(Intermediate)** Prove by cases on x mod 3 that x³ ≡ x (mod 3) for all integers x, using `holds-for-all-residues-p`.
+6. **(Advanced)** Add a rule `de-morgan` as a *derived* rule: write a function that expands one use into the lines of `proof-de-morgan`, and test that the expansion verifies. Why is a derived rule safer than a new primitive rule?
+7. **(Advanced)** Weaken the checker on purpose: neutralize one call to `need`, rerun the suite, and see which test fails. Do it for every call (a short script can). Which weakenings does the *fuzz test alone* detect? Which need a targeted test?
+8. **(Advanced)** Write a naive proof *search* for propositional logic (backward application of intro rules) and use it to test *completeness* on all formulas of depth ≤ 1 over p, q that are tautologies.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 6.17 Further reading
+
+* Velleman, *How to Prove It: A Structured Approach*.
+* Lemmon, *Beginning Logic* (the line-numbered, dependency-tracking style used here).
+* Huth and Ryan, *Logic in Computer Science*, chapter 1 (natural deduction, soundness, completeness).
+* Gentzen, "Untersuchungen über das logische Schließen," *Mathematische Zeitschrift* 39, 1935 (the origin of natural deduction).
+* Post, "Introduction to a general theory of elementary propositions," *American Journal of Mathematics* 43, 1921.
+* Hardy and Wright, *An Introduction to the Theory of Numbers*, for √2 and residue arguments.
+
+## 6.18 Chapter summary
+
+* Proof techniques are patterns of argument; each has a shape, and a good proof states which one it uses.
+* A proof system turns "is this a proof?" into a mechanical check. The checker here is a few dozen lines, and its job is **to reject**.
+* Soundness is tested rule by rule against truth tables and by corrupting valid proofs thousands of times; completeness is left to the theorem.
+* A finite check is a proof only when the finite cases provably cover everything (residue classes), and an illustration otherwise (√2).
+* An invariant proves impossibility; counting tilings by brute force confirms the coloring argument without being needed for it.
+
+---
+
+# Chapter 7: Number Theory
+
+## 7.1 Learning objectives
+
+* state and use the division algorithm, gcd, Bézout's identity, modular arithmetic, Euler's and Fermat's theorems, and the Chinese remainder theorem;
+* implement Euclid's algorithm, the extended algorithm, fast modular exponentiation, and the Miller–Rabin primality test, and **state their loop invariants**;
+* use a macro that *checks loop invariants at runtime*, and say honestly when that is worth its cost;
+* distinguish a probabilistic test from a deterministic one, and know exactly what bound a deterministic claim rests on.
+
+## 7.2 Motivation
+
+Number theory was the purest of pure mathematics until computers made it the foundation of cryptography. RSA (Chapter 157), Diffie–Hellman (Chapter 159), hashing (Chapter 64), pseudo-random generators (Chapter 160), and error-correcting codes all run on the arithmetic of this chapter. It is also the best place to learn **loop invariants**: every algorithm here is a loop whose correctness is a one-line invariant.
+
+## 7.3 Intuitive explanation
+
+Clock arithmetic is the whole idea. On a 12-hour clock, 9 + 5 = 2: we only keep the *remainder*. Remainders can be added and multiplied consistently, so we can do arithmetic on a clock of any size m. Division is the interesting part: some numbers can be undone (have a *multiplicative inverse*) and some cannot, and **exactly the numbers sharing no factor with m can**. Euclid's algorithm finds common factors; its extended form finds inverses.
+
+## 7.4 Formal definition
+
+* **Division algorithm.** For integers a and b > 0 there are *unique* q and r with a = qb + r and 0 ≤ r < b. Common Lisp computes q and r as `(floor a b)`.
+* **Divisibility** d | a means a = dk for some integer k. **gcd(a, b)** is the largest positive d dividing both (gcd(0, 0) = 0 by convention).
+* **Congruence** a ≡ b (mod m) means m | (a − b). The residues 0 … m−1 form the ring ℤ/m.
+* **Bézout's identity.** There are integers x, y with ax + by = gcd(a, b).
+* **Inverse.** a has an inverse mod m iff gcd(a, m) = 1.
+* **Euler's totient** φ(m) is the number of a in 1 … m with gcd(a, m) = 1.
+* **Prime** p > 1 has only the divisors 1 and p.
+
+## 7.5 Mathematical foundations
+
+* **gcd(a, b) = gcd(b, a mod b).** The common divisors of a and b are exactly the common divisors of b and a − qb. This is the entire correctness argument for Euclid.
+* **Lamé's theorem (1844).** If Euclid's algorithm takes k division steps on a > b > 0, then a ≥ F(k+2) and b ≥ F(k+1), the Fibonacci numbers of Chapter 3. So the algorithm takes O(log b) steps, and consecutive Fibonacci numbers are the worst case.
+* **Euler's theorem.** If gcd(a, m) = 1 then a^φ(m) ≡ 1 (mod m). **Fermat's little theorem** is the case m = p prime: a^(p−1) ≡ 1.
+* **Chinese remainder theorem.** If m₁, …, mₖ are pairwise coprime, the map x ↦ (x mod m₁, …, x mod mₖ) is a bijection from ℤ/(m₁⋯mₖ) onto ℤ/m₁ × ⋯ × ℤ/mₖ.
+* **Wilson's theorem.** For n > 1, (n−1)! ≡ −1 (mod n) iff n is prime. (A perfect characterization of primes, and hopelessly slow.)
+* **Square roots of 1.** Modulo a *prime* p, the only solutions of x² ≡ 1 are x ≡ ±1. This is the fact Miller–Rabin exploits.
+* **Carmichael numbers** are composites n with a^(n−1) ≡ 1 (mod n) for *every* a coprime to n. The smallest is 561 = 3·11·17. There are infinitely many (Alford, Granville, and Pomerance, 1994).
+* **Miller–Rabin.** Write n − 1 = 2ˢd with d odd. If n is prime then for every base a not divisible by n, either a^d ≡ 1 or a^(2ʳd) ≡ −1 for some 0 ≤ r < s. A base failing both conditions is a *witness* that n is composite. For an odd composite n, at least three quarters of the bases are witnesses (Rabin, 1980). **Deterministic bounds** (computed by search, Sorenson and Webster): testing the first twelve primes 2 … 37 as bases is correct for every n below 318,665,857,834,031,151,167,461, which exceeds 2⁶⁴. We use this as a cited result, and test it only against what we can enumerate.
+
+## 7.6 How it works: algorithms and invariants
+
+```text
+EUCLID(a, b):                           invariant: gcd(a, b) = gcd(a0, b0)
+    a ← |a|;  b ← |b|
+    while b ≠ 0:    (a, b) ← (b, a mod b)
+    return a                            variant: b is a non-negative integer that strictly decreases
+
+EXTENDED-EUCLID(a, b):                  invariants: r0 = a·s0 + b·t0   and   r1 = a·s1 + b·t1
+    (r0, r1, s0, s1, t0, t1) ← (a, b, 1, 0, 0, 1)
+    while r1 ≠ 0:
+        q ← floor(r0 / r1)
+        (r0, r1) ← (r1, r0 − q·r1);  (s0, s1) ← (s1, s0 − q·s1);  (t0, t1) ← (t1, t0 − q·t1)
+    return (r0, s0, t0)                 -- r0 = gcd = a·s0 + b·t0
+
+MOD-EXPT(x, e, m):                      invariant: result · b^e ≡ x^E  (mod m),  E the original exponent
+    result ← 1;  b ← x mod m
+    while e > 0:
+        if e is odd: result ← result·b mod m
+        b ← b·b mod m;  e ← floor(e / 2)
+    return result mod m
+
+MILLER-RABIN-ROUND(a, n, d, s):         -- true if a is NOT a witness
+    x ← a^d mod n
+    if x = 1 or x = n − 1: return true
+    repeat s − 1 times:  x ← x² mod n;  if x = n − 1: return true
+    return false
+```
+
+## 7.7 The macro: checking loop invariants at runtime
+
+An invariant is a claim about the variables, true before the loop and after every iteration. A comment states it; a program can *check* it. `while-invariant` wraps a `while` loop and checks the invariant on entry and after every iteration, but only when `*check-invariants*` is true. That makes it a legitimate macro for a reason we listed in Chapter 1: it **controls evaluation**. The invariant form is *not evaluated at all* when checking is off (it may be far more expensive than the loop it guards: our `mod-expt` invariant computes `(expt b e)`, which would be astronomically costly on a 64-bit exponent). A function taking the invariant as an argument would evaluate it eagerly.
+
+It also reports the invariant's **source text** when it fails, which only a macro can do.
+
+```lisp
+;;; [tested] foundations/ch07-number-theory.lisp
+(in-package :cs)
+
+(defvar *check-invariants* nil
+  "When true, WHILE-INVARIANT evaluates and enforces its invariant. Off by default:
+invariants may cost far more than the loops they guard.")
+
+(define-condition invariant-violation (error)
+  ((form :initarg :form :reader invariant-violation-form)
+   (label :initarg :label :reader invariant-violation-label)
+   (phase :initarg :phase :reader invariant-violation-phase))
+  (:report (lambda (condition stream)
+             (format stream "Invariant of ~A violated (~(~A~)): ~S"
+                     (invariant-violation-label condition)
+                     (invariant-violation-phase condition)
+                     (invariant-violation-form condition)))))
+
+(defmacro while-invariant ((invariant &key (label "loop")) test &body body)
+  "Run BODY while TEST is true. When *CHECK-INVARIANTS* is true, signal
+INVARIANT-VIOLATION unless INVARIANT holds on entry and after every iteration.
+INVARIANT is evaluated only when checking is on. (RETURN) exits the loop; returns NIL."
+  (with-gensyms (check phase)
+    `(flet ((,check (,phase)
+              (when (and *check-invariants* (not ,invariant))
+                (error 'invariant-violation :form ',invariant :label ,label :phase ,phase))))
+       (,check :entry)
+       (loop while ,test
+             do (progn ,@body (,check :iteration))))))
+```
+
+### The algorithms
+
+```lisp
+;;; [tested] foundations/ch07-number-theory.lisp
+(defun euclid-gcd (a0 b0)
+  "The greatest common divisor of integers A0 and B0 (0 when both are 0)."
+  (let ((a (abs a0)) (b (abs b0)))
+    (while-invariant ((= (gcd a b) (gcd a0 b0)) :label "Euclid")
+        (/= b 0)
+      (psetf a b
+             b (mod a b)))
+    a))
+
+(defun euclid-steps (a b)
+  "How many division steps Euclid's algorithm takes on A and B."
+  (let ((steps 0))
+    (loop while (/= b 0)
+          do (psetf a b b (mod a b))
+             (incf steps))
+    steps))
+
+(defun extended-gcd (a b)
+  "(values g x y) with g = gcd(a, b) >= 0 and a*x + b*y = g."
+  (let ((r0 a) (r1 b) (s0 1) (s1 0) (t0 0) (t1 1))
+    (while-invariant ((and (= r0 (+ (* a s0) (* b t0)))
+                           (= r1 (+ (* a s1) (* b t1))))
+                      :label "extended Euclid")
+        (/= r1 0)
+      (let ((q (floor r0 r1)))
+        (psetf r0 r1  r1 (- r0 (* q r1))
+               s0 s1  s1 (- s0 (* q s1))
+               t0 t1  t1 (- t0 (* q t1)))))
+    (if (minusp r0)
+        (values (- r0) (- s0) (- t0))
+        (values r0 s0 t0))))
+
+(defun solve-linear-diophantine (a b c)
+  "One solution (values x y) of a*x + b*y = c, or NIL when there is none."
+  (multiple-value-bind (g x y) (extended-gcd a b)
+    (cond ((zerop g) (when (zerop c) (values 0 0)))
+          ((zerop (mod c g)) (values (* x (/ c g)) (* y (/ c g)))))))
+
+(defun mod-inverse (a m)
+  "The inverse of A modulo M (M >= 1) in 0..M-1, or NIL if gcd(a, m) /= 1."
+  (check-type m (integer 1))
+  (multiple-value-bind (g x) (extended-gcd (mod a m) m)
+    (when (= g 1) (mod x m))))
+
+(defun mod-expt (base exponent modulus)
+  "BASE^EXPONENT mod MODULUS by repeated squaring: O(log exponent) multiplications."
+  (check-type exponent (integer 0))
+  (check-type modulus (integer 1))
+  (let ((result 1) (b (mod base modulus)) (e exponent))
+    (while-invariant ((= (mod (* result (expt b e)) modulus)
+                         (mod (expt base exponent) modulus))
+                      :label "square-and-multiply")
+        (> e 0)
+      (when (oddp e) (setf result (mod (* result b) modulus)))
+      (setf b (mod (* b b) modulus)
+            e (ash e -1)))
+    (mod result modulus)))
+
+(defun chinese-remainder (residues moduli)
+  "The unique x in 0..M-1 (M the product of MODULI) with x = r_i mod m_i, or NIL when the
+moduli are not pairwise coprime."
+  (when (loop for (m . rest) on moduli
+              always (every (lambda (n) (= 1 (gcd m n))) rest))
+    (let ((product (reduce #'* moduli)) (x 0))
+      (loop for r in residues
+            for m in moduli
+            do (let ((partial (/ product m)))
+                 (incf x (* r partial (mod-inverse partial m)))))
+      (mod x product))))
+```
+
+### Primes: sieve, factoring, Fermat, Miller–Rabin
+
+```lisp
+;;; [tested] foundations/ch07-number-theory.lisp
+(defun sieve-primes (limit)
+  "All primes <= LIMIT, by the sieve of Eratosthenes: O(n log log n)."
+  (let ((composite (make-array (1+ limit) :element-type 'bit :initial-element 0))
+        (primes '()))
+    (loop for p from 2 to limit
+          do (when (zerop (aref composite p))
+               (push p primes)
+               (loop for multiple from (* p p) to limit by p
+                     do (setf (aref composite multiple) 1))))
+    (nreverse primes)))
+
+(defun prime-factors (n)
+  "The prime factorization of N >= 1 as a list of (prime . exponent), by trial division."
+  (check-type n (integer 1))
+  (let ((factors '()) (p 2))
+    (loop while (<= (* p p) n)
+          do (let ((e 0))
+               (loop while (zerop (mod n p)) do (setf n (/ n p)) (incf e))
+               (when (plusp e) (push (cons p e) factors))
+               (incf p (if (= p 2) 1 2))))
+    (when (> n 1) (push (cons n 1) factors))
+    (nreverse factors)))
+
+(defun totient (n)
+  "Euler's phi, from the DEFINITION: how many a in 1..n are coprime to n."
+  (count-if (lambda (a) (= 1 (gcd a n))) (loop for a from 1 to n collect a)))
+
+(defun totient-from-factors (n)
+  "Euler's phi from the product formula: product of p^(e-1) (p-1)."
+  (reduce #'* (mapcar (lambda (f) (* (expt (car f) (1- (cdr f))) (1- (car f))))
+                      (prime-factors n))))
+
+(defun fermat-test (n base)
+  "True if N passes the Fermat test to BASE (it may still be composite)."
+  (= 1 (mod-expt base (1- n) n)))
+
+(defun carmichael-number-p (n)
+  "A composite N passing the Fermat test for every base coprime to N."
+  (and (> n 3)
+       (loop for d from 2 to (isqrt n) thereis (zerop (mod n d)))      ; composite
+       (loop for a from 2 below n
+             always (or (/= 1 (gcd a n)) (fermat-test n a)))))
+
+(defparameter *miller-rabin-bases* '(2 3 5 7 11 13 17 19 23 29 31 37)
+  "Deterministic for every n below 318665857834031151167461 (Sorenson and Webster),
+a bound that exceeds 2^64. A cited result; see section 7.5.")
+
+(defun miller-rabin-round-p (a n d s)
+  "True if N survives the round for base A, where N - 1 = 2^S * D with D odd."
+  (let ((x (mod-expt a d n)))
+    (or (= x 1)
+        (= x (1- n))
+        (loop repeat (1- s)
+              do (setf x (mod (* x x) n))
+              thereis (= x (1- n))))))
+
+(defun miller-rabin-prime-p (n &optional (bases *miller-rabin-bases*))
+  "Is N prime? Exact when BASES is the default set and N < 3.18e23. With a smaller set of
+bases, a strong pseudoprime can be reported prime."
+  (cond ((< n 2) nil)
+        ((member n bases) t)
+        ((some (lambda (p) (zerop (mod n p))) bases) nil)
+        (t (let ((d (1- n)) (s 0))
+             (loop while (evenp d) do (setf d (ash d -1)) (incf s))
+             (every (lambda (a) (miller-rabin-round-p a n d s)) bases)))))
+
+(defun next-prime (n)
+  "The smallest prime greater than N."
+  (loop for k from (1+ n) when (miller-rabin-prime-p k) return k))
+```
+
+### Tests: exhaustive where the universe is small, random where it is huge
+
+```lisp
+;;; [tested] foundations/ch07-number-theory.lisp
+(deftest test-division-conventions
+  (check (= (mod -7 3) 2))
+  (check (= (rem -7 3) -1))
+  (check (equal (multiple-value-list (floor -7 3)) '(-3 2)))
+  (check (equal (multiple-value-list (truncate -7 3)) '(-2 -1)))
+  ;; The division algorithm: a = qb + r with 0 <= r < b, for FLOOR and b > 0.
+  (check (for-all ((a (gen-integer -100000 100000)) (b (gen-integer 1 500)))
+           (multiple-value-bind (q r) (floor a b)
+             (and (= a (+ (* q b) r)) (<= 0 r (1- b)))))))
+
+(deftest test-euclid-gcd
+  (check (= (euclid-gcd 48 18) 6))
+  (check (= (euclid-gcd 0 5) 5))
+  (check (= (euclid-gcd 0 0) 0))
+  (check (= (euclid-gcd -12 18) 6))
+  (check (= (euclid-gcd 17 5) 1))
+  (check (for-all ((a (gen-integer -100000 100000)) (b (gen-integer -100000 100000)))
+           (= (euclid-gcd a b) (gcd a b))))
+  (check (for-all ((a (gen-integer 1 100000)) (b (gen-integer 1 100000)))
+           (= (* (euclid-gcd a b) (lcm a b)) (* a b))))
+  ;; With invariant checking ON, every one of the 3,721 pairs on -30..30 passes its invariant:
+  (let ((*check-invariants* t))
+    (check (loop for a from -30 to 30
+                 always (loop for b from -30 to 30
+                              always (= (euclid-gcd a b) (gcd a b)))))))
+
+(deftest test-lame-and-the-worst-case
+  ;; Consecutive Fibonacci numbers are the worst case: F(n+1), F(n) take exactly n-1 steps.
+  (check (loop for n from 2 to 80
+               always (= (euclid-steps (fib-doubling (1+ n)) (fib-doubling n)) (1- n))))
+  ;; Lame: k steps on a > b > 0 forces a >= F(k+2) and b >= F(k+1).
+  (check (for-all ((b (gen-integer 1 1000000)) (d (gen-integer 1 1000000)))
+           (let* ((a (+ b d)) (k (euclid-steps a b)))
+             (and (>= a (fib-doubling (+ k 2)))
+                  (>= b (fib-doubling (1+ k))))))))
+
+(deftest test-extended-gcd
+  ;; Bezout's identity for all 41 x 41 pairs on -20..20 (with invariant checking on)
+  (let ((*check-invariants* t))
+    (check (loop for a from -20 to 20
+                 always (loop for b from -20 to 20
+                              always (multiple-value-bind (g x y) (extended-gcd a b)
+                                       (and (= g (gcd a b))
+                                            (= g (+ (* a x) (* b y)))))))))
+  (check (for-all ((a (gen-integer -10000000 10000000)) (b (gen-integer -10000000 10000000)))
+           (multiple-value-bind (g x y) (extended-gcd a b)
+             (and (= g (gcd a b)) (= g (+ (* a x) (* b y)))))))
+  ;; Linear Diophantine equations: solvable iff gcd divides c. The oracle: for a, b >= 1, a
+  ;; solution exists iff some x in 0..b-1 makes c - a x divisible by b (solutions form a
+  ;; residue class mod b/g, so a representative lies in 0..b-1).
+  (check (loop for a from 1 to 9
+               always (loop for b from 1 to 9
+                            always (loop for c from -12 to 12
+                                         always (let* ((x (solve-linear-diophantine a b c))
+                                                       (y (nth-value 1 (solve-linear-diophantine a b c)))
+                                                       (brute (loop for k from 0 below b
+                                                                    thereis (zerop (mod (- c (* a k)) b)))))
+                                                  (and (eq (not (null x)) (and brute t))
+                                                       (or (null x) (= c (+ (* a x) (* b y))))))))))
+  (check (equal (multiple-value-list (solve-linear-diophantine 0 0 0)) '(0 0)))
+  (check (null (solve-linear-diophantine 0 0 5))))
+
+(deftest test-modular-inverses-exhaustively
+  ;; For every modulus 1..40 and every residue: an inverse exists iff gcd = 1, and it is one.
+  (check (loop for m from 1 to 40
+               always (loop for a from 0 below m
+                            always (let ((inverse (mod-inverse a m)))
+                                     (and (eq (and inverse t) (= 1 (gcd a m)))
+                                          (or (null inverse)
+                                              (= (mod (* a inverse) m) (mod 1 m))))))))
+  (check (not (mod-inverse 4 8)))
+  (check (= (mod-inverse 3 7) 5))
+  (check (handler-case (progn (apply #'mod-inverse '(3 0)) nil) (type-error () t))))
+```
+
+```lisp
+;;; [tested] foundations/ch07-number-theory.lisp
+(defun count-invertible (m)
+  "How many residues mod M have an inverse."
+  (loop for a below m count (mod-inverse a m)))
+
+(deftest test-totient-and-euler
+  ;; The two definitions of phi agree, n = 1..300, and the first values are the known ones.
+  (check (loop for n from 1 to 300 always (= (totient n) (totient-from-factors n))))
+  (check (equal (loop for n from 1 to 12 collect (totient n)) '(1 1 2 2 4 2 6 4 6 4 10 4)))
+  ;; The invertible residues mod m are counted by phi(m), m = 1..60.
+  (check (loop for m from 1 to 60 always (= (count-invertible m) (totient m))))
+  ;; Euler's theorem, exhaustively: a^phi(m) = 1 (mod m) for every coprime a, m = 1..60
+  (check (loop for m from 1 to 60
+               always (loop for a from 1 to m
+                            always (or (/= 1 (gcd a m))
+                                       (= (mod-expt a (totient m) m) (mod 1 m))))))
+  ;; Fermat's little theorem for the primes below 100
+  (check (every (lambda (p) (loop for a from 1 below p always (= 1 (mod-expt a (1- p) p))))
+                (sieve-primes 100)))
+  ;; Wilson's theorem characterizes the primes up to 300 exactly
+  (flet ((factorial-mod (k n) (let ((r 1)) (loop for i from 2 to k do (setf r (mod (* r i) n))) r)))
+    (let ((primes (sieve-primes 300)))
+      (check (loop for n from 2 to 300
+                   always (eq (and (member n primes) t)
+                              (= (factorial-mod (1- n) n) (1- n))))))))
+
+(deftest test-fast-exponentiation
+  ;; With invariant checking on, against the naive definition (small, so the check is cheap)
+  (let ((*check-invariants* t))
+    (check (for-all ((b (gen-integer -50 50)) (e (gen-integer 0 25)) (m (gen-integer 1 100)))
+             (= (mod-expt b e m) (mod (expt b e) m)))))
+  ;; Large cases, no invariant, against the naive definition:
+  (check (for-all ((b (gen-integer 0 1000000)) (e (gen-integer 0 1500)) (m (gen-integer 1 1000000007)))
+           (= (mod-expt b e m) (mod (expt b e) m))))
+  (check (= (mod-expt 2 10 1000) 24))
+  (check (= (mod-expt 5 0 7) 1))
+  (check (= (mod-expt 5 0 1) 0))
+  ;; A 64-bit exponent is instant (the naive way could not even be started):
+  (check (= (mod-expt 3 (1- (expt 2 64)) 1000000007)
+            (mod-expt 3 (mod (1- (expt 2 64)) 1000000006) 1000000007)))   ; Fermat reduces the exponent
+  (check (handler-case (progn (apply #'mod-expt '(2 -1 5)) nil) (type-error () t))))
+
+(deftest test-the-invariant-macro
+  ;; A correct loop never violates its invariant.
+  (let ((*check-invariants* t))
+    (check (null (let ((n 5)) (while-invariant ((>= n 0)) (> n 0) (decf n))))))
+  ;; A buggy Euclid (sequential SETF instead of parallel PSETF) is caught at once, and the
+  ;; error names the invariant's SOURCE TEXT:
+  (flet ((buggy-gcd (a0 b0)
+           (let ((a a0) (b b0))
+             (while-invariant ((= (gcd a b) (gcd a0 b0)) :label "buggy Euclid")
+                 (/= b 0)
+               (setf a b)
+               (setf b (mod a b)))
+             a)))
+    (check (let ((*check-invariants* t))
+             (handler-case (progn (buggy-gcd 12 18) nil)
+               (invariant-violation (condition)
+                 (and (equal (invariant-violation-form condition) '(= (gcd a b) (gcd a0 b0)))
+                      (equal (invariant-violation-label condition) "buggy Euclid")
+                      (eq (invariant-violation-phase condition) :iteration))))))
+    ;; ... and with checking off, the same bug silently returns a WRONG answer:
+    (check (let ((*check-invariants* nil)) (= (buggy-gcd 12 18) 18))))
+  ;; Evaluation control: with checking off the invariant form is never evaluated;
+  ;; with it on, it runs once on entry and once per iteration (1 + 3 = 4 times).
+  (let ((evaluations 0) (n 3))
+    (let ((*check-invariants* nil))
+      (while-invariant ((progn (incf evaluations) t)) (> n 0) (decf n)))
+    (check (= evaluations 0)))
+  (let ((evaluations 0) (n 3) (*check-invariants* t))
+    (while-invariant ((progn (incf evaluations) t)) (> n 0) (decf n))
+    (check (= evaluations 4)))
+  ;; The TEST is evaluated exactly once per iteration, plus once to exit:
+  (let ((tests 0) (n 3))
+    (while-invariant (t) (progn (incf tests) (> n 0)) (decf n))
+    (check (= tests 4)))
+  ;; No capture: a user variable named like the macro's internals is not disturbed.
+  (let ((phase :mine) (check :also-mine) (*check-invariants* t) (n 2))
+    (while-invariant ((and (eq phase :mine) (eq check :also-mine))) (> n 0) (decf n))
+    (check (= n 0)))
+  ;; (RETURN) leaves the loop early:
+  (let ((n 0))
+    (while-invariant (t) t (incf n) (when (= n 5) (return)))
+    (check (= n 5))))
+
+(deftest test-primes-and-factoring
+  (let ((primes (sieve-primes 1000000)))
+    (check (= (length (sieve-primes 100)) 25))
+    (check (= (length (sieve-primes 1000)) 168))
+    (check (= (length primes) 78498))
+    (check (equal (sieve-primes 30) '(2 3 5 7 11 13 17 19 23 29)))
+    (check (null (sieve-primes 1))))
+  ;; Factorization: the product is n, every factor is prime, for n = 1..3000
+  (check (loop for n from 1 to 3000
+               always (let ((factors (prime-factors n)))
+                        (and (= n (reduce #'* (mapcar (lambda (f) (expt (car f) (cdr f))) factors)))
+                             (every (lambda (f) (= (length (prime-factors (car f))) 1)) factors)))))
+  (check (equal (prime-factors 360) '((2 . 3) (3 . 2) (5 . 1))))
+  (check (equal (prime-factors 1) '()))
+  (check (equal (prime-factors 97) '((97 . 1)))))
+
+(deftest test-fermat-test-and-carmichael-numbers
+  (check (fermat-test 101 2))
+  (check (not (fermat-test 100 3)))
+  ;; 561 fools the Fermat test for EVERY coprime base, though it is composite:
+  (check (= 561 (* 3 11 17)))
+  (check (loop for a from 1 below 561 always (or (/= 1 (gcd a 561)) (fermat-test 561 a))))
+  ;; The Carmichael numbers below 3000, by the definition:
+  (check (equal (loop for n from 2 below 3000 when (carmichael-number-p n) collect n)
+                '(561 1105 1729 2465 2821))))
+
+(deftest test-miller-rabin
+  ;; Against the sieve, EVERY n below 200,000
+  (let ((primes (sieve-primes 200000)))
+    (check (equal (loop for n from 0 to 200000 when (miller-rabin-prime-p n) collect n) primes)))
+  ;; Carmichael numbers do not fool it
+  (check (notany #'miller-rabin-prime-p '(561 1105 1729 2465 2821 6601)))
+  ;; The base set matters. 2047 = 23 * 89 is a strong pseudoprime to base 2:
+  (check (= 2047 (* 23 89)))
+  (check (miller-rabin-prime-p 2047 '(2)))           ; WRONG answer, with one base
+  (check (not (miller-rabin-prime-p 2047 '(2 3))))
+  ;; 3215031751 = 151 * 751 * 28351 is a strong pseudoprime to bases 2, 3, 5 and 7:
+  (check (= 3215031751 (* 151 751 28351)))
+  (check (miller-rabin-prime-p 3215031751 '(2 3 5 7)))   ; WRONG answer
+  (check (not (miller-rabin-prime-p 3215031751)))        ; the default twelve bases get it right
+  ;; Known large primes and composites
+  (check (miller-rabin-prime-p (1- (expt 2 61))))        ; a Mersenne prime
+  (check (miller-rabin-prime-p 1000000007))
+  (check (miller-rabin-prime-p (- (expt 2 64) 59)))      ; the largest prime below 2^64
+  (check (not (miller-rabin-prime-p (1- (expt 2 64)))))
+  (check (not (miller-rabin-prime-p (1+ (expt 2 61)))))  ; divisible by 3
+  (check (not (miller-rabin-prime-p (* 1000000007 1000000009))))
+  (check (= (next-prime 100) 101))
+  (check (= (next-prime 1000000) 1000003)))
+
+(deftest test-chinese-remainder-theorem
+  ;; The CRT bijection, exhaustively: mod 3, 5, 7 -> mod 105, all 105 values
+  (let ((moduli '(3 5 7)))
+    (check (loop for x below 105
+                 always (= x (chinese-remainder (mapcar (lambda (m) (mod x m)) moduli) moduli))))
+    (check (= 105 (length (remove-duplicates
+                           (loop for a below 3
+                                 append (loop for b below 5
+                                              append (loop for c below 7
+                                                           collect (chinese-remainder (list a b c)
+                                                                                      moduli)))))))))
+  (check (= (chinese-remainder '(2 3 2) '(3 5 7)) 23))      ; Sun Zi's classical problem
+  (check (null (chinese-remainder '(1 2) '(4 6))))          ; not coprime
+  ;; With three ~20-bit primes the modulus is over 2^60:
+  (let* ((p (next-prime 1000000)) (q (next-prime p)) (r (next-prime q)) (moduli (list p q r)))
+    (check (for-all ((x (gen-integer 0 (1- (* p q r)))))
+             (= x (chinese-remainder (mapcar (lambda (m) (mod x m)) moduli) moduli))))))
+```
+
+## 7.8 Correctness
+
+* **Euclid.** *Invariant:* gcd(a, b) = gcd(a₀, b₀). It holds on entry; each step replaces (a, b) by (b, a mod b), which preserves the gcd (§7.5); at exit b = 0 and gcd(a, 0) = a. *Termination (variant):* b is a non-negative integer and a mod b < b, so b strictly decreases. The code states the invariant in `while-invariant` using Common Lisp's own `gcd` as the oracle, and the test with checking on runs it for 3,721 pairs.
+* **Extended Euclid.** *Invariants:* r₀ = a·s₀ + b·t₀ and r₁ = a·s₁ + b·t₁. They hold initially ((r₀, s₀, t₀) = (a, 1, 0), (r₁, s₁, t₁) = (b, 0, 1)) and are preserved because the update is *linear*: if two rows each satisfy the identity, so does any integer combination of them. At exit r₀ = gcd = a·s₀ + b·t₀: Bézout.
+* **Modular inverse.** If gcd(a, m) = 1 then a·x + m·y = 1 for some x, y, so a·x ≡ 1 (mod m). Conversely, if a·x ≡ 1 then any common divisor of a and m divides 1. The test checks both directions for every residue of every modulus up to 40.
+* **`mod-expt`.** *Invariant:* result·bᵉ ≡ xᴱ (mod m). Initially result = 1, b = x, e = E. If e is odd, multiplying result by b and decrementing the exponent preserves it; squaring b and halving e preserves it (b²)^(e/2) = bᵉ. At e = 0 the invariant says result ≡ xᴱ.
+* **CRT.** The construction x = Σ rᵢ·Mᵢ·(Mᵢ⁻¹ mod mᵢ), with Mᵢ = M/mᵢ, satisfies x ≡ rᵢ (mod mᵢ) because every other term is divisible by mᵢ and Mᵢ·Mᵢ⁻¹ ≡ 1. Uniqueness below M follows from a counting argument; the exhaustive test shows the 105 triples map to 105 distinct values.
+* **Miller–Rabin.** *Soundness of "composite":* a witness is a proof (§7.5). *Completeness* is the part that depends on the base set: a composite can be a **strong pseudoprime** to a chosen base, and the tests exhibit two, 2047 and 3215031751. The default twelve bases are correct below the cited bound; we verified every n below 200,000 against the sieve and the listed large cases, which is *evidence consistent with* the theorem, not a re-proof of it.
+
+## 7.9 Complexity
+
+| Algorithm | Cost |
+|---|---|
+| `euclid-gcd` | O(log min(a, b)) division steps (Lamé); O(n²) bit operations for n-bit inputs |
+| `extended-gcd` | same order |
+| `mod-expt` | O(log e) modular multiplications |
+| `miller-rabin-prime-p` | k bases × O(log n) multiplications, so O(k log³ n) bit operations with schoolbook multiplication |
+| `prime-factors` (trial division) | O(√n) |
+| `sieve-primes` | O(n log log n) time, O(n) space (one bit per number) |
+| `totient` (definition) | O(n log n); the factor formula is O(√n) |
+
+The gulf between **primality testing** (polynomial, here a few thousand operations for 64-bit numbers) and **factoring** (no known polynomial algorithm) is exactly what RSA stands on (Chapter 157). Deterministic polynomial primality testing exists (Agrawal, Kayal, and Saxena, 2002) but is much slower in practice than Miller–Rabin.
+
+## 7.10 Practical applications
+
+RSA keys need large primes (`next-prime` is a toy version of key generation) and modular inverses (the private exponent is `mod-inverse` of the public one modulo φ(n)). Diffie–Hellman is `mod-expt`. Hash tables and pseudo-random generators use modular arithmetic. CRT speeds up RSA decryption and underlies residue-number-system arithmetic. Scheduling problems with periodic tasks reduce to linear Diophantine equations.
+
+## 7.11 Alternatives and comparisons
+
+| Task | This chapter | Alternative |
+|---|---|---|
+| gcd | Euclid | binary gcd (shifts and subtractions, avoids division); Lehmer's algorithm for huge integers |
+| primality | Miller–Rabin | trial division (tiny n); Baillie–PSW (no known counterexample); AKS (deterministic, slow) |
+| factoring | trial division, Pollard's rho (Exercise 6) | quadratic sieve, number field sieve |
+| listing primes | sieve | segmented sieve for ranges beyond memory |
+| modular exponentiation | square-and-multiply | Montgomery multiplication; sliding windows |
+
+Common Lisp has a built-in `gcd` and `lcm`; we reimplement `gcd` only to teach it and to use the built-in as an *oracle*. There is no built-in modular exponentiation: `(mod (expt a e) m)` is correct but computes a number with about e·log a digits.
+
+## 7.12 Common mistakes
+
+* **`rem` instead of `mod` on negative numbers.** `(rem -7 3)` is -1, `(mod -7 3)` is 2. Modular arithmetic wants `mod`.
+* **`(mod (expt a e) m)` for large e.** Correct and catastrophic: the intermediate number can have billions of digits.
+* **Trusting the Fermat test.** Carmichael numbers pass it for every coprime base.
+* **Quoting a deterministic primality claim without its bound.** "These bases suffice" is true *below a stated limit*; with a smaller set, strong pseudoprimes exist (and the tests show two).
+* **Inverse that does not exist.** `mod-inverse` returns `nil` when gcd ≠ 1; code that multiplies by it without checking will signal a type error far from the cause.
+* **Using Wilson's theorem as a primality test.** True, and impossibly slow.
+* **Believing a test generator reaches the whole range.** A generator built on a 31-bit source silently never produces bigger numbers. (This chapter's first draft hit exactly that; see the Verification Record.)
+* **Leaving invariant checks on in production**, or turning them off and forgetting the bug they would have caught: the test with checking off returns 18 for gcd(12, 18).
+
+## 7.13 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `euclid-gcd`, `extended-gcd`, `mod-expt`, `mod-inverse`, `chinese-remainder`, primality functions | **Functions.** Plain arithmetic on integers. |
+| `while-invariant` | **Macro earns its keep.** It *controls evaluation*: the invariant is not evaluated when checking is off (it can be exponentially costlier than the loop). It also reports the invariant's *source text*, which a function cannot. |
+| a `with-modulus` macro that rewrites `+` and `*` into modular operations | **Considered and rejected.** Rebinding `+` and `*` is forbidden (package locks, and undefined by the standard). With new names such as `m+` and `m*` the macro would save a few characters over `(mod+ a b m)` and hide the modulus. A function, or a closure over `m`, does the same job. |
+
+## 7.14 Exercises
+
+1. **(Beginner)** Compute gcd(1071, 462) by hand, listing each remainder, then check with `euclid-steps`.
+2. **(Beginner)** Find the inverse of 17 modulo 3120 with `mod-inverse`, and verify it with `mod-expt`-free arithmetic.
+3. **(Intermediate)** Write `solve-linear-congruence (a c m)` returning *all* x in 0 … m−1 with a·x ≡ c (mod m), and test it against brute force for all a, c, m ≤ 20.
+4. **(Intermediate)** Implement Garner's version of the Chinese remainder theorem, which builds x in mixed-radix form, and compare it with `chinese-remainder`.
+5. **(Intermediate)** Find the smallest Carmichael number above 3000 using `carmichael-number-p`, then explain why Miller–Rabin still classifies it correctly.
+6. **(Advanced)** Implement Pollard's rho factoring method, and use it with `miller-rabin-prime-p` to write a `factor` that handles products of two 30-bit primes quickly.
+7. **(Advanced)** Extend `while-invariant` with a `:variant` option: a non-negative integer form that must strictly decrease each iteration. This turns a termination argument into a runtime check. What does it show for the buggy Euclid of the tests?
+8. **(Advanced)** Why can `gen-integer` of Chapter 3 not have produced the large CRT moduli before the fix described in the Verification Record? Construct a test that would have detected it.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 7.15 Further reading
+
+* Cormen, Leiserson, Rivest, and Stein, *Introduction to Algorithms*, chapter on number-theoretic algorithms.
+* Knuth, *The Art of Computer Programming*, Volume 2, chapter 4 (arithmetic).
+* Hardy and Wright, *An Introduction to the Theory of Numbers*.
+* Miller, "Riemann's hypothesis and tests for primality," *Journal of Computer and System Sciences* 13, 1976.
+* Rabin, "Probabilistic algorithm for testing primality," *Journal of Number Theory* 12, 1980.
+* Sorenson and Webster, "Strong pseudoprimes to twelve prime bases," *Mathematics of Computation* 86, 2017.
+* Alford, Granville, and Pomerance, "There are infinitely many Carmichael numbers," *Annals of Mathematics* 139, 1994.
+* Agrawal, Kayal, and Saxena, "PRIMES is in P," *Annals of Mathematics* 160, 2004.
+* Pollard, "A Monte Carlo method for factorization," *BIT* 15, 1975.
+
+## 7.16 Chapter summary
+
+* Euclid's algorithm computes gcd in O(log) steps (Lamé), the Fibonacci numbers are its worst case, and its extended form yields Bézout coefficients and modular inverses.
+* Residues mod m form a ring; the invertible ones are exactly those coprime to m, and there are φ(m) of them. Euler's and Fermat's theorems, Wilson's theorem, and the CRT bijection are all verified exhaustively on small moduli.
+* Square-and-multiply makes huge modular exponents cheap, and Miller–Rabin makes primality testing fast; the deterministic claim holds only below its stated bound, and fewer bases fail on concrete numbers (2047, 3215031751).
+* A loop invariant is a checkable claim. `while-invariant` is a macro because it must *not evaluate* the invariant when checking is off, and because it can report the invariant's text.
+
+---
+
+# Chapter 8: Combinatorics
+
+## 8.1 Learning objectives
+
+* apply the rules of sum and product, permutations, combinations, binomial coefficients, inclusion–exclusion, derangements, Stirling, Bell, and Catalan numbers;
+* write **enumerators** as mapping functions with early exit, and wrap them in a thin `do-` macro;
+* prove a counting identity two ways (algebra and double counting) and *check* it by generating the objects;
+* verify that two different families of objects are in bijection by building the correspondence and testing it in both directions.
+
+## 8.2 Motivation
+
+Counting is how we measure the cost of brute force (Chapter 65), the size of a search space (Chapter 70), the number of possible inputs to a hash function (Chapter 64), and the probability of an event (Chapter 9). The number of steps of an algorithm is usually *a count of something*. The skill here is twofold: count without enumerating when you can (closed forms), and enumerate cleanly when you must (generators).
+
+## 8.3 Intuitive explanation
+
+Two principles carry most of the weight. **Sum:** if a task can be done in one of two *disjoint* ways, add the counts. **Product:** if a task is a sequence of independent choices, multiply the counts. Everything else is bookkeeping about *order matters or not* and *repeats allowed or not*:
+
+| | order matters | order does not matter |
+|---|---|---|
+| **no repeats** | permutations: n!/(n−k)! | combinations: C(n, k) |
+| **repeats allowed** | sequences: nᵏ | multisets: C(n+k−1, k) ("stars and bars") |
+
+## 8.4 Formal definition
+
+* n! = n·(n−1)⋯1, with 0! = 1.
+* C(n, k) = n! / (k!(n−k)!) is the number of k-element subsets of an n-element set (0 when k < 0 or k > n).
+* A **derangement** is a permutation with no fixed point; Dₙ counts them.
+* S(n, k), a **Stirling number of the second kind**, is the number of partitions of an n-set into k nonempty blocks. The **Bell number** Bₙ = Σₖ S(n, k) counts all partitions.
+* The **Catalan number** Cₙ = C(2n, n) / (n+1).
+* A *bijection* between finite sets A and B is a function f: A → B with an inverse; its existence proves |A| = |B|.
+
+## 8.5 Mathematical foundations
+
+* **Pascal's rule:** C(n, k) = C(n−1, k−1) + C(n−1, k). *Proof by double counting:* the k-subsets of an n-set either contain a chosen element (C(n−1, k−1) of them) or do not (C(n−1, k)).
+* **Binomial theorem:** (x + y)ⁿ = Σₖ C(n, k) xᵏ yⁿ⁻ᵏ. Setting x = y = 1 gives Σₖ C(n, k) = 2ⁿ; setting x = 1, y = −1 gives the alternating sum 0 for n ≥ 1.
+* **Vandermonde's identity:** Σₖ C(m, k) C(n, r−k) = C(m+n, r) (choose r people from two groups, split by how many come from the first). The case m = n = r gives Σₖ C(n, k)² = C(2n, n).
+* **Hockey stick:** Σ_{i=r}^{n} C(i, r) = C(n+1, r+1).
+* **Σₖ k·C(n, k) = n·2ⁿ⁻¹.** *Double counting:* count pairs (committee, chair) two ways: pick the committee then its chair, or the chair then the rest of the committee.
+* **Inclusion–exclusion:** |A₁ ∪ ⋯ ∪ Aₙ| = Σ_{S ≠ ∅} (−1)^{|S|+1} |⋂_{i∈S} Aᵢ|. Equivalently, the number of items in *none* of the sets is Σ_S (−1)^{|S|} |⋂_{i∈S} Aᵢ|, including S = ∅ for the whole universe.
+* **Derangements:** Dₙ = Σₖ (−1)ᵏ n!/k!, equivalently Dₙ = (n−1)(Dₙ₋₁ + Dₙ₋₂) with D₀ = 1, D₁ = 0; and Dₙ/n! → 1/e.
+* **Stirling:** S(n, k) = k·S(n−1, k) + S(n−1, k−1) (element n joins an existing block, or starts a new one). The number of *surjections* from an n-set onto a k-set is k!·S(n, k) (Chapter 5 counted 36 for n = 4, k = 3).
+* **Catalan numbers count many things**, all in bijection: balanced parenthesizations of n pairs (Dyck words), binary trees with n nodes, triangulations of a convex (n+2)-gon by non-crossing diagonals. They satisfy Cₙ₊₁ = Σᵢ Cᵢ Cₙ₋ᵢ.
+* **Stars and bars:** the number of solutions of x₁ + ⋯ + x_k = n in non-negative integers is C(n+k−1, k−1).
+
+```mermaid
+flowchart LR
+    D["Dyck words<br/>(()())"] <-->|"dyck->tree / tree->dyck"| T["Binary trees<br/>with n nodes"]
+    T -. "same count" .- G["Triangulations of an<br/>(n+2)-gon"]
+    D -. "same count" .- F["Catalan formula<br/>C(2n,n)/(n+1)"]
+    G -. "same count" .- F
+```
+
+## 8.6 How it works: pseudocode
+
+```text
+MAP-PERMUTATIONS(f, items):                      -- f is called on each permutation
+    WALK(remaining, prefix):
+        if remaining is empty:  f(prefix);  return
+        for each position i in remaining:
+            WALK(remaining without item i,  prefix followed by item i)
+    WALK(items, empty)
+
+MAP-SUBSETS(f, items):
+    WALK(remaining, chosen):
+        if remaining is empty:  f(chosen);  return
+        WALK(rest of remaining, chosen)                         -- leave the first item out
+        WALK(rest of remaining, chosen with first item added)   -- put it in
+
+MAP-COMBINATIONS(f, items, k):
+    WALK(remaining, need, chosen):
+        if need = 0:                    f(chosen);  return
+        if |remaining| < need:          return                  -- prune
+        WALK(rest, need - 1, chosen + first)
+        WALK(rest, need,     chosen)
+
+PERMUTATION-RANK(p):    -- p a permutation of 0..n-1; the position in lexicographic order
+    sum over i of  (number of later entries smaller than p[i]) * (n - 1 - i)!
+```
+
+## 8.7 Common Lisp implementation
+
+### Counting functions
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(in-package :cs)
+
+(defun factorial (n)
+  (check-type n (integer 0))
+  (let ((result 1))
+    (loop for i from 2 to n do (setf result (* result i)))
+    result))
+
+(defun binomial (n k)
+  "C(n, k), exactly, using the multiplicative formula. After step i the running value is
+C(n-k'+i, i), always an integer, so no intermediate fraction survives."
+  (check-type n (integer 0))
+  (cond ((or (< k 0) (> k n)) 0)
+        (t (let ((k (min k (- n k))) (result 1))
+             (loop for i from 1 to k
+                   do (setf result (/ (* result (+ (- n k) i)) i)))
+             result))))
+
+(defun pascal-row (n)
+  "Row N of Pascal's triangle, built ONLY by Pascal's rule (no factorials)."
+  (let ((row (list 1)))
+    (loop repeat n
+          do (setf row (mapcar #'+ (cons 0 row) (append row (list 0)))))
+    row))
+
+(defun catalan (n)
+  (/ (binomial (* 2 n) n) (1+ n)))
+
+(defun catalan-by-recurrence (n)
+  "C_n from C_{m+1} = sum_i C_i C_{m-i}, with no closed form involved."
+  (let ((values (list 1)))                       ; values = (C_0 ... C_m), newest last
+    (loop for m from 0 below n
+          do (setf values (append values
+                                  (list (loop for i from 0 to m
+                                              sum (* (nth i values) (nth (- m i) values)))))))
+    (nth n values)))
+
+(defun derangements-by-recurrence (n)
+  (cond ((= n 0) 1)
+        ((= n 1) 0)
+        (t (let ((a 1) (b 0))                    ; D_{m-2}, D_{m-1}
+             (loop for m from 2 to n
+                   do (psetf a b b (* (1- m) (+ a b))))
+             b))))
+
+(defun derangements-by-formula (n)
+  "Sum over k of (-1)^k n!/k!, an exact integer."
+  (loop for k from 0 to n
+        sum (* (if (evenp k) 1 -1) (/ (factorial n) (factorial k)))))
+
+(defun stirling2 (n k)
+  "S(n, k) by the recurrence S(n,k) = k S(n-1,k) + S(n-1,k-1)."
+  (cond ((and (zerop n) (zerop k)) 1)
+        ((or (zerop n) (zerop k) (> k n)) 0)
+        (t (+ (* k (stirling2 (1- n) k)) (stirling2 (1- n) (1- k))))))
+
+(defun bell (n)
+  (loop for k from 0 to n sum (stirling2 n k)))
+```
+
+### Enumerators: mapping functions
+
+Each enumerator takes a function and calls it on a **fresh list** for every object, so callers may keep what they receive. They return `nil`. Positions, not values, are distinct: a list with repeated values produces repeated objects (a test shows this).
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(defun map-permutations (function list)
+  "Call FUNCTION on every permutation of LIST (n! of them, in lexicographic order of
+positions in LIST). Returns NIL."
+  (labels ((walk (remaining prefix-reversed)
+             (if (null remaining)
+                 (funcall function (reverse prefix-reversed))
+                 (loop for item in remaining
+                       for i from 0
+                       do (walk (append (subseq remaining 0 i) (nthcdr (1+ i) remaining))
+                                (cons item prefix-reversed))))))
+    (walk list '())
+    nil))
+
+(defun map-subsets (function list)
+  "Call FUNCTION on every subset of LIST (2^n of them), elements in LIST order. Returns NIL."
+  (labels ((walk (remaining chosen-reversed)
+             (if (null remaining)
+                 (funcall function (reverse chosen-reversed))
+                 (progn (walk (rest remaining) chosen-reversed)
+                        (walk (rest remaining) (cons (first remaining) chosen-reversed))))))
+    (walk list '())
+    nil))
+
+(defun map-combinations (function list k)
+  "Call FUNCTION on every K-element subset of LIST (C(n, k) of them), in LIST order."
+  (labels ((walk (remaining need chosen-reversed)
+             (cond ((zerop need) (funcall function (reverse chosen-reversed)))
+                   ((< (length remaining) need) nil)
+                   (t (walk (rest remaining) (1- need) (cons (first remaining) chosen-reversed))
+                      (walk (rest remaining) need chosen-reversed)))))
+    (walk list k '())
+    nil))
+
+(defun map-weak-compositions (function n k)
+  "Call FUNCTION on every list of K non-negative integers summing to N (stars and bars)."
+  (labels ((walk (remaining slots prefix-reversed)
+             (if (= slots 1)
+                 (funcall function (reverse (cons remaining prefix-reversed)))
+                 (loop for x from 0 to remaining
+                       do (walk (- remaining x) (1- slots) (cons x prefix-reversed))))))
+    (cond ((zerop k) (when (zerop n) (funcall function '())))
+          (t (walk n k '())))
+    nil))
+
+(defun map-set-partitions (function n)
+  "Call FUNCTION on every partition of {0..n-1}, encoded as a restricted growth string:
+a list of block indices where each new index is at most 1 + the largest so far."
+  (labels ((walk (position prefix-reversed blocks)
+             (if (= position n)
+                 (funcall function (reverse prefix-reversed))
+                 (dotimes (b (1+ blocks))
+                   (walk (1+ position) (cons b prefix-reversed) (max blocks (1+ b)))))))
+    (walk 0 '() 0)
+    nil))
+
+(defun map-dyck-words (function n)
+  "Call FUNCTION on every balanced string of N pairs of parentheses."
+  (labels ((walk (open close prefix-reversed)
+             (cond ((and (= open n) (= close n))
+                    (funcall function (coerce (reverse prefix-reversed) 'string)))
+                   (t (when (< open n) (walk (1+ open) close (cons #\( prefix-reversed)))
+                      (when (< close open) (walk open (1+ close) (cons #\) prefix-reversed)))))))
+    (walk 0 0 '())
+    nil))
+
+(defun collect-generated (mapper &rest arguments)
+  "Everything MAPPER produces, in order. MAPPER is called as (MAPPER FUNCTION . ARGUMENTS)."
+  (let ((results '()))
+    (apply mapper (lambda (object) (push object results)) arguments)
+    (nreverse results)))
+
+(defun count-generated (mapper &rest arguments)
+  (let ((count 0))
+    (apply mapper (lambda (object) (declare (ignore object)) (incf count)) arguments)
+    count))
+```
+
+### The `do-` macros
+
+Every standard iteration macro (`dolist`, `dotimes`, `maphash`'s wrapper `with-hash-table-iterator`) has this structure: *a function does the traversal; a macro hides the `lambda` and establishes a `nil` block so that `(return)` works*. All of our enumerators share the signature `(mapper function . arguments)`, so one macro-defining macro generates the `do-` forms. It builds the inner form with `list` and `list*` instead of a nested backquote, which is where macro-writing macros usually become unreadable.
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(defmacro define-do-macro (name mapper)
+  "Define a macro NAME such that (NAME (VARIABLE . ARGUMENTS) . BODY) runs BODY once for
+each object produced by (MAPPER function . ARGUMENTS). (RETURN) exits early; the
+macro returns NIL. ARGUMENTS are evaluated once, before the iteration begins."
+  `(defmacro ,name ((variable &rest arguments) &body body)
+     (list 'block 'nil
+           (list* ',mapper
+                  (list* 'lambda (list variable)
+                         (list 'declare (list 'ignorable variable))
+                         body)
+                  arguments)
+           nil)))
+
+(define-do-macro do-permutations map-permutations)
+(define-do-macro do-subsets map-subsets)
+(define-do-macro do-combinations map-combinations)
+(define-do-macro do-weak-compositions map-weak-compositions)
+(define-do-macro do-set-partitions map-set-partitions)
+(define-do-macro do-dyck-words map-dyck-words)
+```
+
+### Inclusion–exclusion, ranking, and the Catalan family
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(defun count-divisible-by-none (n divisors)
+  "How many integers in 1..N are divisible by none of DIVISORS, by inclusion-exclusion over
+every subset of DIVISORS (the term for a subset is +/- floor(N / lcm))."
+  (let ((total 0))
+    (do-subsets (subset divisors)
+      (incf total (* (if (evenp (length subset)) 1 -1)
+                     (floor n (reduce #'lcm subset :initial-value 1)))))
+    total))
+
+(defun totient-by-inclusion-exclusion (n)
+  "Euler's phi (Chapter 7) as the count of 1..N divisible by none of N's prime factors."
+  (count-divisible-by-none n (mapcar #'car (prime-factors n))))
+
+(defun permutation-rank (permutation)
+  "The position of PERMUTATION (of 0..n-1) in lexicographic order, from 0."
+  (let ((n (length permutation)) (rank 0))
+    (loop for tail on permutation
+          for i from 0
+          do (incf rank (* (count-if (lambda (x) (< x (first tail))) (rest tail))
+                           (factorial (- n i 1)))))
+    rank))
+
+(defun permutation-unrank (rank n)
+  "The permutation of 0..n-1 at position RANK in lexicographic order."
+  (check-type rank (integer 0))
+  (when (>= rank (factorial n))
+    (error "Rank ~D is out of range for permutations of ~D elements" rank n))
+  (let ((available (loop for i below n collect i)) (result '()))
+    (loop for i from 0 below n
+          do (multiple-value-bind (q r) (floor rank (factorial (- n i 1)))
+               (let ((chosen (nth q available)))
+                 (push chosen result)
+                 (setf available (remove chosen available)
+                       rank r))))
+    (nreverse result)))
+
+(defun dyck->tree (word)
+  "A Dyck word is empty, or ( A ) B. The binary tree is NIL, or (tree-of-A tree-of-B)."
+  (if (zerop (length word))
+      nil
+      (let ((depth 0) (split nil))
+        (dotimes (i (length word))
+          (incf depth (if (char= (char word i) #\() 1 -1))
+          (when (zerop depth) (setf split i) (return)))
+        (list (dyck->tree (subseq word 1 split))
+              (dyck->tree (subseq word (1+ split)))))))
+
+(defun tree->dyck (tree)
+  (if (null tree)
+      ""
+      (concatenate 'string "(" (tree->dyck (first tree)) ")" (tree->dyck (second tree)))))
+
+(defun binary-trees (n)
+  "Every binary tree shape with N nodes (a tree is NIL or (left right))."
+  (if (zerop n)
+      (list nil)
+      (loop for left-size from 0 below n
+            append (loop for left in (binary-trees left-size)
+                         append (loop for right in (binary-trees (- n 1 left-size))
+                                      collect (list left right))))))
+
+(defun polygon-diagonals (m)
+  "The diagonals (i j), i < j, of a convex polygon with vertices 0..M-1."
+  (loop for i below m
+        append (loop for j from (+ i 2) below m
+                     unless (and (= i 0) (= j (1- m)))
+                       collect (list i j))))
+
+(defun chords-cross-p (a b)
+  "Do the chords A = (i j) and B = (k l), i<j and k<l, cross in their interiors?"
+  (destructuring-bind (i j) a
+    (destructuring-bind (k l) b
+      (or (< i k j l) (< k i l j)))))
+
+(defun non-crossing-sets (m size)
+  "Every set of SIZE pairwise non-crossing diagonals of the M-gon, found by brute force."
+  (let ((results '()))
+    (do-combinations (set (polygon-diagonals m) size)
+      (when (loop for (a . rest) on set always (notany (lambda (b) (chords-cross-p a b)) rest))
+        (push set results)))
+    (nreverse results)))
+
+(defun diagonal< (a b)
+  (or (< (first a) (first b))
+      (and (= (first a) (first b)) (< (second a) (second b)))))
+
+(defun triangulations (m)
+  "Every triangulation of the convex M-gon, each as a sorted list of its diagonals,
+built by choosing the apex of the triangle on the edge (0, M-1) and recursing."
+  (labels ((tri (lo hi)
+             (if (= (- hi lo) 1)
+                 (list '())
+                 (loop for mid from (1+ lo) below hi
+                       append (loop for left in (tri lo mid)
+                                    append (loop for right in (tri mid hi)
+                                                 collect (append left right
+                                                                 (when (> (- mid lo) 1)
+                                                                   (list (list lo mid)))
+                                                                 (when (> (- hi mid) 1)
+                                                                   (list (list mid hi))))))))))
+    (mapcar (lambda (diagonals) (sort (copy-list diagonals) #'diagonal<))
+            (tri 0 (1- m)))))
+```
+
+## 8.8 Tests: closed forms against enumeration
+
+### Counts, and the shape of the objects
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(deftest test-counting-functions
+  (check (equal (loop for n from 0 to 10 collect (factorial n))
+                '(1 1 2 6 24 120 720 5040 40320 362880 3628800)))
+  (check (= (binomial 5 2) 10))
+  (check (= (binomial 5 0) 1))
+  (check (= (binomial 5 7) 0))
+  (check (= (binomial 5 -1) 0))
+  (check (= (binomial 52 5) 2598960))                       ; poker hands
+  (check (= (binomial 100 50) 100891344545564193334812497256))
+  (check (handler-case (progn (apply #'factorial '(-1)) nil) (type-error () t)))
+  ;; Three independent computations of C(n, k) agree for all n <= 40: the multiplicative
+  ;; formula, the factorial formula, and Pascal's rule alone.
+  (check (loop for n from 0 to 40
+               always (let ((row (pascal-row n)))
+                        (loop for k from 0 to n
+                              always (and (= (nth k row) (binomial n k))
+                                          (= (binomial n k)
+                                             (/ (factorial n) (* (factorial k) (factorial (- n k))))))))))
+  (check (equal (pascal-row 5) '(1 5 10 10 5 1))))
+
+(deftest test-enumerators-have-the-right-counts
+  (check (loop for n from 0 to 7
+               always (= (count-generated #'map-permutations (loop for i below n collect i))
+                         (factorial n))))
+  (check (loop for n from 0 to 12
+               always (= (count-generated #'map-subsets (loop for i below n collect i)) (expt 2 n))))
+  (check (loop for n from 0 to 10
+               always (loop for k from 0 to n
+                            always (= (count-generated #'map-combinations
+                                                       (loop for i below n collect i) k)
+                                      (binomial n k)))))
+  ;; Every object is what it claims to be, and all objects are distinct:
+  (let ((perms (collect-generated #'map-permutations '(0 1 2 3 4))))
+    (check (= (length perms) 120))
+    (check (= (length (remove-duplicates perms :test #'equal)) 120))
+    (check (every (lambda (p) (equal (sort (copy-list p) #'<) '(0 1 2 3 4))) perms))
+    (check (equal (first perms) '(0 1 2 3 4)))
+    (check (equal (car (last perms)) '(4 3 2 1 0))))
+  (let ((subsets (collect-generated #'map-subsets '(a b c))))
+    (check (equal subsets '(() (c) (b) (b c) (a) (a c) (a b) (a b c)))))
+  (check (equal (collect-generated #'map-combinations '(a b c d) 2)
+                '((a b) (a c) (a d) (b c) (b d) (c d))))
+  (check (equal (collect-generated #'map-combinations '(a b) 3) '()))
+  (check (equal (collect-generated #'map-combinations '(a b) 0) '(())))
+  ;; Agreement with the list-building SUBSETS of Chapter 4:
+  (check (loop for n from 0 to 8
+               always (let ((items (loop for i below n collect i)))
+                        (set-equal-p (collect-generated #'map-subsets items) (subsets items)))))
+  ;; Fresh lists: keeping what the enumerator hands out is safe
+  (let ((kept (collect-generated #'map-permutations '(1 2 3))))
+    (check (equal (first kept) '(1 2 3)))
+    (check (equal (second kept) '(1 3 2))))
+  ;; Positions, not values, are distinct: a repeated value repeats objects
+  (let ((perms (collect-generated #'map-permutations '(a a b))))
+    (check (= (length perms) 6))
+    (check (= (length (remove-duplicates perms :test #'equal)) 3))))
+
+(deftest test-the-do-macros
+  (let ((seen '()))
+    (do-combinations (c '(1 2 3 4) 2) (push c seen))
+    (check (= (length seen) 6)))
+  ;; (RETURN) exits early, and the macro returns what RETURN gives:
+  (check (equal (do-permutations (p '(1 2 3)) (when (equal p '(2 1 3)) (return p))) '(2 1 3)))
+  (check (null (do-subsets (s '(1 2)) s)))
+  ;; The argument forms are evaluated exactly once:
+  (let ((evaluations 0) (count 0))
+    (do-permutations (p (progn (incf evaluations) '(1 2 3))) (incf count))
+    (check (= evaluations 1))
+    (check (= count 6)))
+  ;; The variable is optional to use (no unused-variable noise), and may shadow anything:
+  (let ((count 0))
+    (do-subsets (ignored '(a b c)) (incf count))
+    (check (= count 8)))
+  (let ((list '(9)) (seen '()))
+    (do-subsets (list '(1 2)) (push list seen))
+    (check (= (length seen) 4)))
+  ;; The expansion has the documented shape:
+  (check (equal (macroexpand-1 '(do-subsets (s xs) (foo s)))
+                '(block nil
+                  (map-subsets (lambda (s) (declare (ignorable s)) (foo s)) xs)
+                  nil))))
+```
+
+### Identities: algebra and double counting, checked
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(deftest test-binomial-identities
+  ;; Row sums and alternating sums
+  (check (loop for n from 0 to 30
+               always (= (loop for k from 0 to n sum (binomial n k)) (expt 2 n))))
+  (check (loop for n from 1 to 30
+               always (zerop (loop for k from 0 to n sum (* (expt -1 k) (binomial n k))))))
+  ;; Pascal's rule, symmetry
+  (check (loop for n from 1 to 40
+               always (loop for k from 1 below n
+                            always (= (binomial n k)
+                                      (+ (binomial (1- n) (1- k)) (binomial (1- n) k))))))
+  (check (loop for n from 0 to 40 always (loop for k from 0 to n always (= (binomial n k) (binomial n (- n k))))))
+  ;; Vandermonde, for all m, n <= 10 and all r
+  (check (loop for m from 0 to 10
+               always (loop for n from 0 to 10
+                            always (loop for r from 0 to (+ m n)
+                                         always (= (loop for k from 0 to r
+                                                         sum (* (binomial m k) (binomial n (- r k))))
+                                                   (binomial (+ m n) r))))))
+  ;; The special case: sum of squares of a row is the central binomial coefficient
+  (check (loop for n from 0 to 30
+               always (= (loop for k from 0 to n sum (expt (binomial n k) 2)) (binomial (* 2 n) n))))
+  ;; Hockey stick
+  (check (loop for r from 0 to 12
+               always (loop for n from r to 30
+                            always (= (loop for i from r to n sum (binomial i r))
+                                      (binomial (1+ n) (1+ r))))))
+  ;; Committee-and-chair: sum k C(n, k) = n 2^(n-1), by double counting
+  (check (loop for n from 1 to 30
+               always (= (loop for k from 0 to n sum (* k (binomial n k))) (* n (expt 2 (1- n))))))
+  ;; The binomial theorem on random integers, large exponents included
+  (check (for-all ((x (gen-integer -20 20)) (y (gen-integer -20 20)) (n (gen-integer 0 40)))
+           (= (expt (+ x y) n)
+              (loop for k from 0 to n sum (* (binomial n k) (expt x k) (expt y (- n k))))))))
+
+(deftest test-stars-and-bars-and-multisets
+  (check (loop for n from 0 to 8
+               always (loop for k from 1 to 8
+                            always (= (count-generated #'map-weak-compositions n k)
+                                      (binomial (+ n k -1) (1- k))))))
+  (check (every (lambda (c) (and (= (length c) 3) (= (reduce #'+ c) 4) (every #'>= c '(0 0 0))))
+                (collect-generated #'map-weak-compositions 4 3)))
+  (check (equal (collect-generated #'map-weak-compositions 2 2) '((0 2) (1 1) (2 0)))))
+
+(deftest test-inclusion-exclusion
+  ;; Against brute force, for every n <= 60 and every subset of {2,3,4,5,6,7} as divisors
+  (check (loop for n from 1 to 60
+               always (every (lambda (divisors)
+                               (= (count-divisible-by-none n divisors)
+                                  (count-if (lambda (m) (notany (lambda (d) (zerop (mod m d))) divisors))
+                                            (loop for m from 1 to n collect m))))
+                             (subsets '(2 3 4 5 6 7)))))
+  ;; Chapter 7's totient, a third way
+  (check (loop for n from 1 to 300 always (= (totient-by-inclusion-exclusion n) (totient n)))))
+
+(deftest test-derangements
+  (check (equal (loop for n from 0 to 9 collect (derangements-by-recurrence n))
+                '(1 0 1 2 9 44 265 1854 14833 133496)))
+  ;; Three independent computations agree: recurrence, formula, and brute-force enumeration
+  (check (loop for n from 0 to 10 always (= (derangements-by-recurrence n) (derangements-by-formula n))))
+  (check (loop for n from 0 to 8
+               always (let ((indexes (loop for i below n collect i)))
+                        (= (derangements-by-recurrence n)
+                           (let ((count 0))
+                             (do-permutations (p indexes)
+                               (when (loop for x in p for i from 0 never (= x i)) (incf count)))
+                             count)))))
+  ;; D_n / n! approaches 1/e quickly
+  (check (< (abs (- (float (/ (derangements-by-recurrence 10) (factorial 10)) 1d0) (exp -1d0)))
+            1d-6)))
+```
+
+### Stirling and Bell numbers: partitions are equivalence relations
+
+Chapter 5 *counted* equivalence relations by brute force (1, 2, 5, 15). Here partitions are *generated* directly as restricted growth strings, converted to relations, and compared with Chapter 5's relations **as sets**, which proves the bijection (for n ≤ 4) and not just equal counts.
+
+```lisp
+;;; [tested] foundations/ch08-combinatorics.lisp
+(defun rgs->relation (rgs)
+  "The equivalence relation on 0..n-1 whose classes are the blocks of the partition RGS."
+  (loop for i from 0 for a in rgs
+        append (loop for j from 0 for b in rgs
+                     when (= a b) collect (list i j))))
+
+(deftest test-stirling-bell-and-partitions
+  (check (equal (loop for n from 0 to 8 collect (bell n)) '(1 1 2 5 15 52 203 877 4140)))
+  (check (equal (loop for k from 0 to 5 collect (stirling2 5 k)) '(0 1 15 25 10 1)))
+  ;; Partitions generated directly, sorted by number of blocks, give the Stirling numbers
+  (check (loop for n from 0 to 8
+               always (let ((by-blocks (make-array (1+ n) :initial-element 0)))
+                        (do-set-partitions (rgs n)
+                          (incf (aref by-blocks (if rgs (1+ (reduce #'max rgs)) 0))))
+                        (loop for k from 0 to n always (= (aref by-blocks k) (stirling2 n k))))))
+  ;; The number of surjections n -> k is k! S(n, k): Chapter 5 found 36 by brute force
+  (check (= (* (factorial 3) (stirling2 4 3)) 36))
+  (check (loop for n from 0 to 5
+               always (loop for k from 1 to 4
+                            always (= (* (factorial k) (stirling2 n k))
+                                      (count-if (lambda (f) (function-surjective-p f (loop for i below k collect i)))
+                                                (all-functions (loop for i below n collect i)
+                                                               (loop for i below k collect i)))))))
+  ;; Bijection with Chapter 5: the relations from partitions ARE the equivalence relations
+  (check (loop for n from 1 to 4
+               always (let* ((domain (loop for i below n collect i))
+                             (from-partitions (mapcar #'rgs->relation
+                                                      (collect-generated #'map-set-partitions n)))
+                             (all-equivalences (remove-if-not
+                                                (lambda (r) (equivalence-relation-p r domain))
+                                                (subsets (cartesian-product domain domain)))))
+                        (and (= (length from-partitions) (length all-equivalences))
+                             (set-equal-p from-partitions all-equivalences))))))
+
+(deftest test-catalan-numbers
+  (check (equal (loop for n from 0 to 10 collect (catalan n)) '(1 1 2 5 14 42 132 429 1430 4862 16796)))
+  (check (loop for n from 0 to 30 always (= (catalan n) (catalan-by-recurrence n))))
+  ;; Dyck words, binary trees, and triangulations are counted by Catalan numbers
+  (check (loop for n from 0 to 8 always (= (count-generated #'map-dyck-words n) (catalan n))))
+  (check (loop for n from 0 to 8 always (= (length (binary-trees n)) (catalan n))))
+  (check (loop for n from 1 to 7 always (= (length (triangulations (+ n 2))) (catalan n))))
+  ;; The Dyck-word / binary-tree correspondence is a bijection (n <= 7): inverse functions,
+  ;; and the image is exactly the set of all binary trees
+  (check (loop for n from 0 to 7
+               always (let ((words (collect-generated #'map-dyck-words n)))
+                        (and (every (lambda (w) (string= w (tree->dyck (dyck->tree w)))) words)
+                             (set-equal-p (mapcar #'dyck->tree words) (binary-trees n))))))
+  ;; Every generated Dyck word is balanced: no prefix has more ) than (
+  (check (every (lambda (w) (and (loop with depth = 0
+                                       for c across w
+                                       do (incf depth (if (char= c #\() 1 -1))
+                                       always (>= depth 0))
+                                 (= (count #\( w) (count #\) w))))
+                (collect-generated #'map-dyck-words 6)))
+  ;; Triangulations, validated against BRUTE FORCE: the maximal sets of pairwise
+  ;; non-crossing diagonals of an m-gon have m-3 diagonals, and these are exactly them.
+  (check (loop for m from 3 to 8
+               always (let ((brute (mapcar (lambda (s) (sort (copy-list s) #'diagonal<))
+                                           (non-crossing-sets m (- m 3))))
+                            (built (triangulations m)))
+                        (and (= (length brute) (length built))
+                             (set-equal-p brute built)
+                             (every (lambda (diagonals) (= (length diagonals) (- m 3))) built)))))
+  (check (= (length (polygon-diagonals 8)) 20)))
+
+(deftest test-permutation-ranking
+  ;; Rank and unrank are inverse bijections between permutations and 0..n!-1; and the
+  ;; k-th generated permutation (lexicographic) has rank k.
+  (check (loop for n from 0 to 6
+               always (let ((perms (collect-generated #'map-permutations (loop for i below n collect i))))
+                        (loop for p in perms
+                              for k from 0
+                              always (and (= (permutation-rank p) k)
+                                          (equal (permutation-unrank k n) p))))))
+  (check (equal (permutation-unrank 0 4) '(0 1 2 3)))
+  (check (equal (permutation-unrank 23 4) '(3 2 1 0)))
+  ;; Unranking reaches huge permutations without enumerating: rank 10^20 of 25 elements
+  (check (let ((p (permutation-unrank (expt 10 20) 25)))
+           (and (= (length p) 25)
+                (equal (sort (copy-list p) #'<) (loop for i below 25 collect i))
+                (= (permutation-rank p) (expt 10 20)))))
+  (check (handler-case (progn (permutation-unrank 24 4) nil) (error () t))))
+```
+
+## 8.9 Correctness
+
+* **Enumerators.** Each is a structural recursion whose cases partition the objects: `map-permutations` branches on *which item comes first*, `map-subsets` on *whether the first item is in*, `map-combinations` on the same with a size budget and a pruning rule, `map-dyck-words` on *the next character*. The counts in `test-enumerators-have-the-right-counts` check every case against the closed forms; distinctness and well-formedness are checked on the objects themselves.
+* **Pruning is safe.** In `map-combinations`, `(< (length remaining) need)` cuts only branches that cannot finish, so no object is lost; the count test for all n ≤ 10, k ≤ n confirms it.
+* **Identities.** The algebraic proofs are in §8.5. The tests verify each identity over a range of parameters; **a check for n ≤ 40 is not a proof for all n**, but each identity also has a proof (algebra or double counting), and the checks guard the *implementations* of `binomial` and `pascal-row`.
+* **Bijections are checked, not assumed.** For Catalan objects we do not rely on "they have the same count": `dyck->tree` and `tree->dyck` are exhibited, tested as mutual inverses, and their image is shown to be *all* binary trees. The triangulation enumerator is validated against a **brute-force search that does not use its recursion at all** (all combinations of m−3 diagonals, kept if non-crossing).
+* **Inclusion–exclusion.** The proof counts each item once: an item lying in exactly j > 0 of the sets contributes Σ_{i=0}^{j} (−1)ⁱ C(j, i) = 0 to the sum, and an item in none contributes 1.
+
+## 8.10 Complexity
+
+| Task | Cost |
+|---|---|
+| `factorial n`, `binomial n k` | O(n) and O(k) arithmetic operations on growing integers |
+| `pascal-row n` | O(n²) additions |
+| `map-permutations` | Θ(n · n!) here (each object is built with `append`/`subseq`); Heap's algorithm (Exercise 5) does O(1) amortized work per object |
+| `map-subsets`, `map-combinations` | Θ(2ⁿ · n) and Θ(C(n,k) · n) |
+| `stirling2` (naive recursion) | exponential in n; a table is O(n²) |
+| `permutation-rank` / `-unrank` | O(n²) |
+
+Enumeration cost is **output-sensitive**: the generator cannot beat the number of objects. When only the *count* is needed, use a closed form or a recurrence, never an enumeration. Growth rates worth knowing: n! outgrows every exponential; Cₙ ≈ 4ⁿ / (n^{3/2} √π); Bₙ grows faster than any exponential but slower than n!.
+
+## 8.11 Practical applications
+
+Search-space sizes for brute force and backtracking (Chapters 65 and 70); test-case generation (a combinatorial test suite is `map-combinations` over options); the analysis of hash collisions and birthday paradoxes (Chapter 9); parsing ambiguity (Catalan numbers count parse trees of an ambiguous binary grammar); balanced-structure generation in compilers; random permutations by unranking (Chapter 72) and cryptography (permutation ciphers).
+
+## 8.12 Alternatives and comparisons
+
+| Need | This chapter | Alternative |
+|---|---|---|
+| all permutations | `map-permutations` (lexicographic, allocates) | Heap's algorithm (swaps in place); Steinhaus–Johnson–Trotter (adjacent swaps) |
+| all subsets | `map-subsets` | Gray code order, one element changes per step (Exercise 8) |
+| k-th object directly | `permutation-unrank` | combinadics for combinations |
+| count only | closed form / recurrence | generating functions |
+| laziness | not provided; a mapper is *push-style* | a *pull-style* iterator closure; or a lazy stream (Chapter 15) |
+
+A *push-style* enumerator (it calls you) is easy to write recursively and supports early exit via `return-from`. A *pull-style* one (you ask for the next) needs explicit state but can be interleaved; closures from Chapter 3 provide it.
+
+## 8.13 Common mistakes
+
+* **Ordered versus unordered.** Choosing a committee is C(n, k); choosing a president, treasurer, and secretary is n!/(n−3)!.
+* **Overcounting identical items.** Anagrams of AABBC are 5!/(2!2!) = 30, not 120; `map-permutations` on a list with repeated values produces repeats (tested).
+* **Off-by-one in stars and bars.** The number of non-negative solutions of x₁+⋯+x_k = n is C(n+k−1, k−1), not C(n+k, k).
+* **Inclusion–exclusion with the wrong sign** or forgetting the empty intersection (the whole universe).
+* **Floating-point binomials.** C(100, 50) has 30 digits; doubles lose it. Common Lisp's exact integers and rationals are the right tool; the test checks the 30-digit value.
+* **Computing `(factorial n)` then dividing** when `binomial` stays small longer.
+* **Recursing with no memo** (`stirling2` here is exponential; fine for n ≤ 9, not beyond).
+* **Mutating what the enumerator hands you** if the enumerator reuses the object. Ours allocates fresh lists, and the contract says so; many libraries do *not*.
+* **Believing a count matches because the numbers agree.** Equal counts do not give a bijection; build it (§8.8).
+
+## 8.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `map-permutations`, `map-subsets`, `map-combinations`, `map-dyck-words`, … | **Functions.** They compose with `collect-generated`, `count-generated`, `apply`; a macro could not be passed as `mapper`. |
+| `do-permutations` and the other `do-` forms | **Thin wrappers, justified narrowly:** they save a `lambda` at every call site and establish the `nil` block so that `(return)` works as in `dolist`. Evaluation of the arguments is *not* controlled, so nothing here needed a macro for semantics. |
+| `define-do-macro` | **Marginal.** It removes six near-identical macro definitions (rule of three), but it is a macro-writing macro and reads harder than the macros it writes. If you only needed two `do-` forms, write them by hand. The implementation avoids nested backquote on purpose. |
+| `catalan`, `binomial`, `bell` | **Functions**, obviously. |
+
+## 8.15 Exercises
+
+1. **(Beginner)** How many ways can 6 people sit at a round table, if rotations count as the same arrangement? Verify by grouping the 720 permutations into rotation classes.
+2. **(Beginner)** Prove Pascal's rule algebraically from the factorial formula, then by double counting. Which proof makes the *recurrence* `pascal-row` obvious?
+3. **(Intermediate)** How many distinct anagrams does MISSISSIPPI have? Derive the multinomial formula, then verify it by generating the distinct permutations of a shorter word.
+4. **(Intermediate)** Prove by inclusion–exclusion that the number of surjections from an n-set onto a k-set is Σⱼ (−1)ʲ C(k, j)(k−j)ⁿ, and test it against `all-functions` of Chapter 5.
+5. **(Advanced)** Implement **Heap's algorithm** (generating each permutation from the previous one by one swap) and test that it produces every permutation of 0..n−1 exactly once for n ≤ 7.
+6. **(Advanced)** Show that Dyck words of length 2n are in bijection with lattice paths from (0,0) to (n,n) that never go above the diagonal, and with *ballot sequences*. Implement one of the bijections and test it in both directions.
+7. **(Advanced)** Prove Cₙ₊₁ = Σᵢ Cᵢ Cₙ₋ᵢ using the Dyck-word decomposition `( A ) B`, and say how `dyck->tree` is *that proof, as code*.
+8. **(Advanced)** Implement `map-subsets` in **Gray code order**, so consecutive subsets differ in exactly one element, and test that all 2ⁿ subsets appear once and every step changes one element.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 8.16 Further reading
+
+* Graham, Knuth, and Patashnik, *Concrete Mathematics*, chapters 5 (binomial coefficients) and 6 (special numbers).
+* Stanley, *Enumerative Combinatorics*, Volume 1, and, for Catalan numbers, his *Catalan Numbers*.
+* Knuth, *The Art of Computer Programming*, Volume 4A (combinatorial algorithms: permutations, combinations, partitions, Gray codes).
+* Heap, "Permutations by interchanges," *The Computer Journal* 6(3), 1963.
+* Cormen, Leiserson, Rivest, and Stein, *Introduction to Algorithms*, appendix on counting and probability.
+
+## 8.17 Chapter summary
+
+* Sum and product, with the ordered/unordered and repeats/no-repeats table, solve most counting problems; closed forms beat enumeration whenever only the count is needed.
+* Enumerators are *mapping functions*; a thin `do-` macro hides the `lambda` and enables `(return)`. All of them are validated by counts and by the objects themselves.
+* Identities are proved (algebra, double counting, inclusion–exclusion) and the implementations are checked against them over wide ranges.
+* **Equal counts are not bijections.** Partitions ↔ equivalence relations (Chapter 5) and Dyck words ↔ binary trees are checked by building the correspondence; triangulations are validated against a brute-force search that shares no code with the recursion.
+
+---
+
+# Chapter 9: Probability and Statistics
+
+## 9.1 Learning objectives
+
+* model finite random experiments as *exact* probability spaces and compute event probabilities, conditional probabilities, expectations, and variances with rational arithmetic;
+* state and use Bayes' rule, independence, linearity of expectation, and the Markov and Chebyshev inequalities;
+* resolve classic puzzles (birthday, Monty Hall, base-rate fallacy, coupon collector) *by enumeration* and compare with closed forms;
+* design a macro that binds caller-chosen variable names over a product space, and say why a macro is warranted here;
+* simulate with Chapter 3's generator and choose test tolerances from Chebyshev's inequality, so tests are deterministic and principled;
+* explain why the textbook variance formula fails in floating point, and implement Welford's stable one-pass algorithm.
+
+## 9.2 Motivation
+
+Probability is how we reason about randomized algorithms (Chapter 72), hashing (Chapter 64), expected running time (Chapter 30), machine learning (Part XIV), and cryptographic security (Part XV). Statistics is how we reason about *data*: measuring, summarizing, and deciding whether a number is believable. Human intuition about both is notoriously poor, so this chapter works with **exact answers** you can check, not estimates you must trust.
+
+## 9.3 Intuitive explanation
+
+A random experiment has a list of possible *outcomes*, each with a *weight* (its probability); the weights add to 1. An *event* is a set of outcomes; its probability is the sum of their weights. A *random variable* is a number attached to each outcome (the sum of two dice), and its *expectation* is the weighted average. Everything in this chapter is a transcription of those sentences into code, because **in a finite space, probability is counting with weights**, and Chapter 8 taught us to count.
+
+## 9.4 Formal definition
+
+* A **finite probability space** is a finite set Ω of outcomes with weights P(ω) ≥ 0 and Σ P(ω) = 1. An **event** is A ⊆ Ω, with P(A) = Σ_{ω∈A} P(ω).
+* **Conditional probability:** P(A | B) = P(A ∩ B) / P(B), defined when P(B) > 0.
+* **Bayes' rule:** P(H | E) = P(E | H) P(H) / P(E), where P(E) = Σ_H P(E | H) P(H).
+* Events A and B are **independent** if P(A ∩ B) = P(A) P(B). Events A₁, …, Aₙ are *mutually* independent if this holds for every sub-collection, not just pairs.
+* A **random variable** is a function X: Ω → ℝ. Its **expectation** is E[X] = Σ P(ω) X(ω), its **variance** is Var X = E[(X − E[X])²] = E[X²] − E[X]², and the **covariance** is Cov(X, Y) = E[XY] − E[X]E[Y].
+* The **product space** of Ω₁ and Ω₂ has outcomes (ω₁, ω₂) with weight P₁(ω₁) P₂(ω₂): two experiments run independently.
+
+## 9.5 Mathematical foundations
+
+* **Linearity of expectation:** E[aX + bY] = aE[X] + bE[Y] *always*, with no independence assumption. *Proof:* the sum Σ P(ω)(aX(ω) + bY(ω)) splits term by term. This is the most useful fact in applied probability.
+* **Variance of a sum:** Var(X + Y) = Var X + Var Y + 2 Cov(X, Y); for independent X and Y the covariance is 0.
+* **Markov's inequality:** for X ≥ 0 and a > 0, P(X ≥ a) ≤ E[X] / a. *Proof:* E[X] ≥ a · P(X ≥ a), since dropping the part of the sum where X < a only decreases it.
+* **Chebyshev's inequality:** P(|X − μ| ≥ k) ≤ Var X / k². *Proof:* apply Markov to (X − μ)² with a = k².
+* **Birthday problem:** among n people with d equally likely birthdays, P(some pair shares one) = 1 − ∏_{i=0}^{n−1} (d − i)/d. For d = 365 it first exceeds ½ at n = 23.
+* **Indicator trick:** write a count as a sum of 0/1 variables and use linearity. Example: the expected number of colliding *pairs* when n items are hashed uniformly into m bins is C(n, 2)/m, because each pair collides with probability 1/m. Likewise a random permutation has **exactly one fixed point on average**, for every n (each position is fixed with probability 1/n).
+* **Binomial distribution:** the number of successes in n independent trials of probability p has P(X = k) = C(n, k) pᵏ (1−p)ⁿ⁻ᵏ, mean np, variance np(1−p).
+* **Coupon collector:** with n equally likely coupon types, the probability that all have been seen within t draws is Σⱼ (−1)ʲ C(n, j) ((n−j)/n)ᵗ (inclusion–exclusion, Chapter 8), and the expected number of draws is n·Hₙ, where Hₙ = 1 + ½ + ⋯ + 1/n.
+* **Floating-point variance.** For data with a large mean and small spread, E[X²] − (E[X])² subtracts two nearly equal huge numbers: *catastrophic cancellation*. The two-pass formula (subtract the mean first) and **Welford's update** (a running mean and a running sum of squared deviations) are stable.
+
+## 9.6 How it works: pseudocode
+
+```text
+P(A)        = sum of weight(w) over outcomes w in A
+P(A | B)    = P(A and B) / P(B)                          -- error if P(B) = 0
+E[X]        = sum of weight(w) * X(w)
+Var X       = E[ (X - E[X])^2 ]
+PRODUCT(S1, ..., Sn) = outcomes (w1, ..., wn), weight = product of the weights
+
+WELFORD:    count ← 0;  mean ← 0;  M2 ← 0
+    ADD(x):  count ← count + 1
+             delta ← x - mean
+             mean  ← mean + delta / count
+             M2    ← M2 + delta * (x - mean)             -- note: the NEW mean
+    population variance = M2 / count;   sample variance = M2 / (count - 1)
+```
+
+## 9.7 Common Lisp implementation: exact probability spaces
+
+A space is a list of `(outcome . weight)` with rational weights. Using **rationals** makes every identity an exact equality: no tolerance, no rounding.
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(in-package :cs)
+
+(define-condition conditioning-on-null-event (error)
+  ()
+  (:report "Cannot condition on an event of probability zero."))
+
+(defun valid-space-p (space)
+  "Non-negative rational weights summing to exactly 1."
+  (and (every (lambda (entry) (and (rationalp (cdr entry)) (>= (cdr entry) 0))) space)
+       (= 1 (reduce #'+ space :key #'cdr))))
+
+(defun weighted-space (pairs)
+  "A probability space from (outcome . weight) pairs, normalized to total weight 1."
+  (let ((total (reduce #'+ pairs :key #'cdr)))
+    (unless (and (every (lambda (pair) (and (rationalp (cdr pair)) (>= (cdr pair) 0))) pairs)
+                 (plusp total))
+      (error "A space needs non-negative rational weights with a positive total: ~S" pairs))
+    (mapcar (lambda (pair) (cons (car pair) (/ (cdr pair) total))) pairs)))
+
+(defun uniform-space (outcomes)
+  (let ((n (length outcomes)))
+    (mapcar (lambda (outcome) (cons outcome (/ 1 n))) outcomes)))
+
+(defun event-probability (space predicate)
+  "P(event), the event being the outcomes satisfying PREDICATE."
+  (loop for (outcome . weight) in space
+        when (funcall predicate outcome) sum weight))
+
+(defun conditional-probability (space event given)
+  "P(EVENT | GIVEN); signals CONDITIONING-ON-NULL-EVENT when P(GIVEN) = 0."
+  (let ((given-probability (event-probability space given)))
+    (when (zerop given-probability)
+      (error 'conditioning-on-null-event))
+    (/ (event-probability space (lambda (outcome)
+                                  (and (funcall event outcome) (funcall given outcome))))
+       given-probability)))
+
+(defun expectation (space function)
+  "E[X] where X is FUNCTION applied to the outcome."
+  (loop for (outcome . weight) in space
+        sum (* weight (funcall function outcome))))
+
+(defun space-variance (space function)
+  (let ((mu (expectation space function)))
+    (expectation space (lambda (outcome) (expt (- (funcall function outcome) mu) 2)))))
+
+(defun covariance (space x y)
+  (- (expectation space (lambda (outcome) (* (funcall x outcome) (funcall y outcome))))
+     (* (expectation space x) (expectation space y))))
+
+(defun product-spaces (spaces)
+  "The product of a list of spaces: outcomes are lists, weights multiply (independence)."
+  (if (null spaces)
+      (list (cons '() 1))
+      (let ((rest (product-spaces (rest spaces))))
+        (loop for (outcome . weight) in (first spaces)
+              append (loop for (tuple . tuple-weight) in rest
+                           collect (cons (cons outcome tuple) (* weight tuple-weight)))))))
+
+(defun power-space (space n)
+  "N independent repetitions of SPACE."
+  (product-spaces (make-list n :initial-element space)))
+
+(defun distribution-of (space function)
+  "The space of VALUES of FUNCTION: equal values merged, weights added."
+  (let ((table '()))
+    (loop for (outcome . weight) in space
+          do (let* ((value (funcall function outcome))
+                    (entry (assoc value table :test #'equal)))
+               (if entry
+                   (incf (cdr entry) weight)
+                   (push (cons value weight) table))))
+    (nreverse table)))
+
+(defun bayes-update (prior likelihood)
+  "PRIOR is a space of hypotheses; LIKELIHOOD maps a hypothesis to P(evidence | hypothesis).
+Returns the posterior space."
+  (weighted-space (mapcar (lambda (entry)
+                            (cons (car entry) (* (cdr entry) (funcall likelihood (car entry)))))
+                          prior)))
+```
+
+### The macros: binding the caller's names over a product space
+
+`(probability ((d1 die) (d2 die)) (= (+ d1 d2) 7))` reads as ordinary mathematics: *the probability, over two independent dice d1 and d2, that they sum to 7.* The macro must bind the **names the caller chose** (`d1`, `d2`) inside the caller's own expression, which a function cannot do (this is exactly the reason `for-all` in Chapter 3 is a macro). The space forms are evaluated **once, left to right**, before any outcome is visited; everything else is ordinary functions.
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(defmacro probability ((&rest bindings) event &key given)
+  "The probability of EVENT over the product of the spaces in BINDINGS, ((variable space) ...),
+with each VARIABLE bound to its component of the outcome. With :GIVEN, the conditional
+probability. Space forms are evaluated once, left to right."
+  (with-gensyms (outcome)
+    (flet ((predicate (form)
+             `(lambda (,outcome)
+                (destructuring-bind ,(mapcar #'first bindings) ,outcome
+                  (declare (ignorable ,@(mapcar #'first bindings)))
+                  ,form))))
+      (let ((space `(product-spaces (list ,@(mapcar #'second bindings)))))
+        (if given
+            `(conditional-probability ,space ,(predicate event) ,(predicate given))
+            `(event-probability ,space ,(predicate event)))))))
+
+(defmacro expected-value ((&rest bindings) expression)
+  "The expectation of EXPRESSION over the product of the spaces in BINDINGS."
+  (with-gensyms (outcome)
+    `(expectation (product-spaces (list ,@(mapcar #'second bindings)))
+                  (lambda (,outcome)
+                    (destructuring-bind ,(mapcar #'first bindings) ,outcome
+                      (declare (ignorable ,@(mapcar #'first bindings)))
+                      ,expression)))))
+```
+
+### Classic problems, as data
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(defparameter *die* (uniform-space '(1 2 3 4 5 6)))
+
+(defun birthday-collision-probability (people days)
+  "Exact P(at least two of PEOPLE share a birthday among DAYS equally likely days)."
+  (- 1 (loop with product = 1
+             for i from 0 below people
+             do (setf product (* product (/ (max 0 (- days i)) days)))
+             finally (return product))))
+
+(defun monty-hall-space ()
+  "Outcomes (prize pick host). Prize and pick are uniform over doors 1..3. The host KNOWS:
+he opens a door that is neither the pick nor the prize, choosing uniformly when he has
+two goat doors to choose from."
+  (let ((entries '()))
+    (dolist (prize '(1 2 3))
+      (dolist (pick '(1 2 3))
+        (let ((options (remove-if (lambda (door) (or (= door pick) (= door prize))) '(1 2 3))))
+          (dolist (host options)
+            (push (cons (list prize pick host) (/ 1 (* 9 (length options)))) entries)))))
+    (weighted-space (nreverse entries))))
+
+(defun ignorant-host-space ()
+  "The variant in which the host does NOT know: he opens a uniformly random door other than
+the pick, and may reveal the prize."
+  (let ((entries '()))
+    (dolist (prize '(1 2 3))
+      (dolist (pick '(1 2 3))
+        (dolist (host (remove pick '(1 2 3)))
+          (push (cons (list prize pick host) 1/18) entries))))
+    (weighted-space (nreverse entries))))
+
+(defun coupon-all-seen-probability (types draws)
+  "P(every one of TYPES coupon types has appeared within DRAWS draws), by inclusion-exclusion."
+  (loop for j from 0 to types
+        sum (* (expt -1 j) (binomial types j) (expt (/ (- types j) types) draws))))
+
+(defun harmonic-number (n)
+  (loop for i from 1 to n sum (/ 1 i)))
+```
+
+### Tests: the space machinery and the classic puzzles
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(deftest test-spaces-and-validation
+  (check (valid-space-p *die*))
+  (check (= (event-probability *die* #'evenp) 1/2))
+  (check (= (expectation *die* #'identity) 7/2))
+  (check (= (space-variance *die* #'identity) 35/12))
+  (check (valid-space-p (weighted-space '((a . 1) (b . 2) (c . 5)))))
+  (check (equal (weighted-space '((a . 1) (b . 3))) '((a . 1/4) (b . 3/4))))
+  ;; Bad weights are rejected
+  (check (handler-case (progn (weighted-space '((a . -1) (b . 2))) nil) (error () t)))
+  (check (handler-case (progn (weighted-space '((a . 0) (b . 0))) nil) (error () t)))
+  (check (handler-case (progn (weighted-space '((a . 0.5) (b . 0.5))) nil) (error () t)))
+  (check (not (valid-space-p '((a . 1/2) (b . 1/3)))))
+  ;; Conditioning on an impossible event is an error, not a division by zero
+  (check (handler-case (conditional-probability *die* #'evenp (lambda (x) (> x 6)))
+           (conditioning-on-null-event () t)))
+  ;; Product spaces: sizes and total weight
+  (check (= (length (power-space *die* 3)) 216))
+  (check (valid-space-p (power-space *die* 3)))
+  (check (valid-space-p (product-spaces '())))
+  (check (= (event-probability (product-spaces '()) (constantly t)) 1)))
+
+(deftest test-the-probability-macros
+  (check (= (probability ((a *die*) (b *die*)) (= (+ a b) 7)) 1/6))
+  (check (= (probability ((a *die*) (b *die*)) (or (= a 6) (= b 6))) 11/36))
+  (check (= (probability ((a *die*) (b *die*)) (= (+ a b) 7) :given (= a 3)) 1/6))
+  (check (= (probability ((a *die*) (b *die*)) (= a 6) :given (= (+ a b) 12)) 1))
+  (check (= (expected-value ((a *die*) (b *die*)) (+ a b)) 7))
+  ;; Space forms are evaluated exactly once, even though the macro visits 36 outcomes
+  (let ((evaluations 0))
+    (probability ((a (progn (incf evaluations) *die*))) (evenp a))
+    (check (= evaluations 1)))
+  ;; No capture: variables named like the macro's own parameters work
+  (check (= (probability ((outcome *die*) (bindings *die*)) (< outcome bindings)) 5/12))
+  ;; The expansion has the documented shape
+  (check (eq (first (macroexpand-1 '(probability ((a s)) (foo a)))) 'event-probability))
+  (check (eq (first (macroexpand-1 '(probability ((a s)) (foo a) :given (bar a))))
+             'conditional-probability)))
+
+(deftest test-independence
+  (let ((two-dice (product-spaces (list *die* *die*))))
+    ;; The sum being 7 is independent of the first die; the sum being 8 is not.
+    (flet ((independent-p (a b)
+             (= (event-probability two-dice (lambda (o) (and (funcall a o) (funcall b o))))
+                (* (event-probability two-dice a) (event-probability two-dice b)))))
+      (check (independent-p (lambda (o) (= 7 (+ (first o) (second o)))) (lambda (o) (= 3 (first o)))))
+      (check (not (independent-p (lambda (o) (= 8 (+ (first o) (second o)))) (lambda (o) (= 3 (first o))))))))
+  ;; Pairwise independent does NOT mean mutually independent.
+  (let ((coins (power-space '((h . 1/2) (tl . 1/2)) 2)))
+    (flet ((p (&rest predicates)
+             (event-probability coins (lambda (o) (every (lambda (f) (funcall f o)) predicates))))
+           (first-heads (o) (eq (first o) 'h))
+           (second-heads (o) (eq (second o) 'h))
+           (equal-coins (o) (eq (first o) (second o))))
+      (check (= (p #'first-heads #'second-heads) (* (p #'first-heads) (p #'second-heads))))
+      (check (= (p #'first-heads #'equal-coins) (* (p #'first-heads) (p #'equal-coins))))
+      (check (= (p #'second-heads #'equal-coins) (* (p #'second-heads) (p #'equal-coins))))
+      (check (/= (p #'first-heads #'second-heads #'equal-coins)
+                 (* (p #'first-heads) (p #'second-heads) (p #'equal-coins)))))))
+
+(deftest test-bayes-and-the-base-rate-fallacy
+  ;; 1% of people are sick. The test detects 99% of the sick and wrongly flags 5% of the healthy.
+  (let* ((prior (weighted-space '((sick . 1/100) (healthy . 99/100))))
+         (posterior (bayes-update prior (lambda (h) (if (eq h 'sick) 99/100 5/100)))))
+    ;; A positive result makes you sick with probability only 1/6.
+    (check (= (cdr (assoc 'sick posterior)) 1/6))
+    (check (valid-space-p posterior))
+    ;; The same number, computed a second way: a two-stage space and conditioning
+    (let ((two-stage (weighted-space
+                      (loop for (state . p) in prior
+                            append (list (cons (list state :positive)
+                                               (* p (if (eq state 'sick) 99/100 5/100)))
+                                         (cons (list state :negative)
+                                               (* p (if (eq state 'sick) 1/100 95/100))))))))
+      (check (valid-space-p two-stage))
+      (check (= 1/6 (conditional-probability two-stage
+                                             (lambda (o) (eq (first o) 'sick))
+                                             (lambda (o) (eq (second o) :positive)))))
+      (check (= (event-probability two-stage (lambda (o) (eq (second o) :positive)))
+                (+ (* 1/100 99/100) (* 99/100 5/100)))))))
+
+(deftest test-monty-hall
+  (let ((space (monty-hall-space)))
+    (check (valid-space-p space))
+    ;; Unconditionally: staying wins 1/3 of the time, switching wins 2/3
+    (check (= (event-probability space (lambda (o) (= (first o) (second o)))) 1/3))
+    (check (= (event-probability space (lambda (o) (/= (first o) (second o)))) 2/3))
+    ;; You pick door 1; the host opens door 3. The prize is behind door 2 with probability 2/3:
+    (flet ((picked-1-host-3 (o) (and (= (second o) 1) (= (third o) 3))))
+      (check (= (conditional-probability space (lambda (o) (= (first o) 2)) #'picked-1-host-3) 2/3))
+      (check (= (conditional-probability space (lambda (o) (= (first o) 1)) #'picked-1-host-3) 1/3))))
+  ;; If the host does NOT know where the prize is, and happens to reveal a goat, the odds are even:
+  (let ((space (ignorant-host-space)))
+    (check (valid-space-p space))
+    (check (= (conditional-probability space
+                                       (lambda (o) (= (first o) (second o)))
+                                       (lambda (o) (/= (third o) (first o))))
+              1/2))))
+
+(deftest test-birthday-problem
+  (check (= (birthday-collision-probability 0 365) 0))
+  (check (= (birthday-collision-probability 1 365) 0))
+  (check (= (birthday-collision-probability 366 365) 1))
+  (check (< (birthday-collision-probability 22 365) 1/2))
+  (check (> (birthday-collision-probability 23 365) 1/2))
+  (check (< (abs (- (float (birthday-collision-probability 23 365) 1d0) 0.5072972343d0)) 1d-9))
+  ;; The formula agrees with exhaustive enumeration for every small case
+  (check (loop for days from 1 to 7
+               always (loop for people from 0 to 5
+                            always (let ((space (power-space (uniform-space (loop for d below days collect d))
+                                                             people)))
+                                     (= (birthday-collision-probability people days)
+                                        (event-probability space
+                                                           (lambda (o) (/= (length (remove-duplicates o))
+                                                                           (length o))))))))))
+
+(deftest test-linearity-of-expectation-by-enumeration
+  ;; Expected collisions: n items into m bins, by enumeration of all m^n assignments
+  (check (= (expected-value ((a *die*) (b *die*))  (if (= a b) 1 0)) 1/6))
+  (let ((bin (uniform-space '(0 1 2 3))))
+    (check (= (expected-value ((a bin) (b bin) (c bin) (d bin))
+                (+ (if (= a b) 1 0) (if (= a c) 1 0) (if (= a d) 1 0)
+                   (if (= b c) 1 0) (if (= b d) 1 0) (if (= c d) 1 0)))
+              3/2)))                                                  ; C(4,2)/4
+  (check (loop for n from 0 to 5
+               always (loop for m from 1 to 5
+                            always (= (expectation (power-space (uniform-space (loop for i below m collect i)) n)
+                                                   (lambda (o) (loop for (x . rest) on o
+                                                                     sum (count x rest))))
+                                      (/ (binomial n 2) m)))))
+  ;; A random permutation has exactly ONE fixed point on average, for every n
+  ;; (here over all n! permutations of Chapter 8), and no fixed point with probability D_n / n!
+  (check (loop for n from 1 to 7
+               always (let ((space (uniform-space (collect-generated #'map-permutations
+                                                                     (loop for i below n collect i)))))
+                        (and (= 1 (expectation space (lambda (p) (loop for x in p for i from 0 count (= x i)))))
+                             (= (event-probability space (lambda (p) (loop for x in p for i from 0 never (= x i))))
+                                (/ (derangements-by-recurrence n) (factorial n))))))))
+
+(deftest test-binomial-distribution
+  (let ((bernoulli (weighted-space '((1 . 1/3) (0 . 2/3)))) (p 1/3))
+    (check (loop for n from 0 to 8
+                 always (let* ((space (power-space bernoulli n))
+                               (counts (distribution-of space (lambda (o) (reduce #'+ o)))))
+                          (and (loop for k from 0 to n
+                                     always (= (cdr (assoc k counts))
+                                               (* (binomial n k) (expt p k) (expt (- 1 p) (- n k)))))
+                               (= (expectation space (lambda (o) (reduce #'+ o))) (* n p))
+                               (= (space-variance space (lambda (o) (reduce #'+ o)))
+                                  (* n p (- 1 p)))))))))
+
+(deftest test-coupon-collector
+  ;; The inclusion-exclusion formula against brute-force enumeration (3 types, up to 7 draws)
+  (check (loop for draws from 0 to 7
+               always (= (coupon-all-seen-probability 3 draws)
+                         (event-probability (power-space (uniform-space '(0 1 2)) draws)
+                                            (lambda (o) (= 3 (length (remove-duplicates o))))))))
+  ;; Expected draws = n H_n, as the sum of P(not done after t draws), truncated where the
+  ;; tail is below 10^-9 (exact rational arithmetic throughout)
+  (check (loop for n from 1 to 4
+               always (< (abs (- (loop for draws from 0 below 300
+                                       sum (- 1 (coupon-all-seen-probability n draws)))
+                                 (* n (harmonic-number n))))
+                         1/1000000000)))
+  (check (= (* 3 (harmonic-number 3)) 11/2)))
+```
+
+### Linearity, variance, Markov, and Chebyshev on 200 random spaces
+
+These are *proved* theorems; the tests check the **implementations** (and would catch, say, a wrong covariance) on random spaces with exact rational arithmetic. Each random space has up to 8 outcomes with weights 1…9, and two random variables X, Y with values in 0…20.
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(defun gen-triples ()
+  "A generator of lists of (weight x y) triples."
+  (gen-list (lambda (rng)
+              (list (1+ (random-below rng 9)) (random-below rng 21) (random-below rng 21)))
+            :max-length 8))
+
+(defun triples->space (triples)
+  (weighted-space (mapcar (lambda (triple) (cons triple (first triple))) triples)))
+
+(deftest test-expectation-laws-on-random-spaces
+  (check (for-all ((triples (gen-triples)))
+           (or (null triples)
+               (let* ((space (triples->space triples))
+                      (x #'second) (y #'third)
+                      (mu (expectation space x))
+                      (var (space-variance space x)))
+                 (and (valid-space-p space)
+                      ;; linearity of expectation, with dependent X and Y
+                      (= (expectation space (lambda (o) (+ (* 3 (funcall x o)) (* -2 (funcall y o)))))
+                         (- (* 3 mu) (* 2 (expectation space y))))
+                      ;; the variance of a sum includes the covariance
+                      (= (space-variance space (lambda (o) (+ (funcall x o) (funcall y o))))
+                         (+ var (space-variance space y) (* 2 (covariance space x y))))
+                      ;; Var X = E[X^2] - E[X]^2
+                      (= var (- (expectation space (lambda (o) (expt (funcall x o) 2))) (expt mu 2)))
+                      ;; Markov: P(X >= a) <= E[X]/a
+                      (loop for a from 1 to 5
+                            always (<= (event-probability space (lambda (o) (>= (funcall x o) a)))
+                                       (/ mu a)))
+                      ;; Chebyshev: P(|X - mu| >= k) <= Var/k^2
+                      (loop for k in '(1 2 5)
+                            always (<= (event-probability space (lambda (o) (>= (abs (- (funcall x o) mu)) k)))
+                                       (/ var (* k k))))
+                      ;; the law of total probability, splitting on X >= 10
+                      (let ((b (lambda (o) (>= (funcall x o) 10)))
+                            (a (lambda (o) (evenp (funcall y o)))))
+                        (or (zerop (event-probability space b))
+                            (zerop (event-probability space (complement b)))
+                            (= (event-probability space a)
+                               (+ (* (conditional-probability space a b) (event-probability space b))
+                                  (* (conditional-probability space a (complement b))
+                                     (event-probability space (complement b))))))))))))
+  ;; Independence: on a PRODUCT space, E[XY] = E[X]E[Y] and variances add
+  (check (for-all ((s1 (gen-triples)) (s2 (gen-triples)))
+           (or (null s1) (null s2)
+               (let* ((a (triples->space s1)) (b (triples->space s2))
+                      (both (product-spaces (list a b)))
+                      (x (lambda (o) (second (first o))))
+                      (y (lambda (o) (third (second o)))))
+                 (and (zerop (covariance both x y))
+                      (= (space-variance both (lambda (o) (+ (funcall x o) (funcall y o))))
+                         (+ (space-variance both x) (space-variance both y)))))))))
+
+(deftest test-chebyshev-is-tight
+  ;; X = +-k with probability 1/(2k^2) each, else 0: variance 1 and P(|X| >= k) = 1/k^2 exactly.
+  (dolist (k '(1 2 3 5 10))
+    (let ((space (weighted-space (list (cons (- k) (/ 1 (* 2 k k)))
+                                       (cons k (/ 1 (* 2 k k)))
+                                       (cons 0 (- 1 (/ 1 (* k k))))))))
+      (check (= (space-variance space #'identity) 1))
+      (check (= (event-probability space (lambda (x) (>= (abs x) k))) (/ 1 (* k k)))))))
+```
+
+## 9.8 Simulation with a principled tolerance
+
+Simulation estimates a probability by the fraction of trials in which an event occurs. It needs a random source that is **reproducible** (Chapter 3's Park–Miller generator), and a tolerance that is **derived, not guessed**. The sample proportion of N independent trials with success probability p has variance p(1−p)/N, so by Chebyshev's inequality it differs from p by more than √(p(1−p)/(N·δ)) with probability at most δ. Choosing δ = 1% gives a tolerance a *random* seed would exceed only 1% of the time, so passing at a fixed seed is not a lucky seed in disguise.
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(defun simulate-probability (rng trials experiment)
+  "The fraction (a double-float) of TRIALS in which (funcall EXPERIMENT RNG) is true."
+  (/ (loop repeat trials count (funcall experiment rng)) (float trials 1d0)))
+
+(defun proportion-tolerance (p trials failure-probability)
+  "By Chebyshev: the sample proportion of TRIALS independent trials differs from P by more
+than the returned amount with probability at most FAILURE-PROBABILITY."
+  (sqrt (/ (* (float p 1d0) (- 1d0 (float p 1d0))) (* trials failure-probability))))
+
+(deftest test-simulation-against-exact-answers
+  (dolist (seed '(1 424242 20240101))
+    (let ((rng (make-rng seed)))
+      ;; Two dice sum to 7: exact 1/6
+      (let ((estimate (simulate-probability
+                       rng 60000
+                       (lambda (r) (= 7 (+ (1+ (random-below r 6)) (1+ (random-below r 6))))))))
+        (check (< (abs (- estimate (/ 1d0 6))) (proportion-tolerance 1/6 60000 0.01d0))))
+      ;; The birthday problem with 23 people: exact value above 1/2
+      (let ((estimate (simulate-probability
+                       rng 20000
+                       (lambda (r)
+                         (let ((days (loop repeat 23 collect (random-below r 365))))
+                           (/= (length (remove-duplicates days)) 23)))))
+            (exact (birthday-collision-probability 23 365)))
+        (check (< (abs (- estimate (float exact 1d0)))
+                  (proportion-tolerance exact 20000 0.01d0))))))
+  ;; The tolerance shrinks like 1/sqrt(N):
+  (check (< (abs (- (/ (proportion-tolerance 1/2 10000 0.01d0)
+                       (proportion-tolerance 1/2 40000 0.01d0))
+                    2d0))
+            1d-9)))
+```
+
+## 9.9 Statistics: stable variance
+
+```lisp
+;;; [tested] foundations/ch09-probability.lisp
+(defun mean (list)
+  (/ (reduce #'+ list) (length list)))
+
+(defun population-variance (list)
+  "Two-pass: subtract the mean first. Stable."
+  (let ((m (mean list)))
+    (/ (reduce #'+ (mapcar (lambda (x) (expt (- x m) 2)) list)) (length list))))
+
+(defun sample-variance (list)
+  "Bessel's correction: divide by n - 1."
+  (let ((m (mean list)))
+    (/ (reduce #'+ (mapcar (lambda (x) (expt (- x m) 2)) list)) (1- (length list)))))
+
+(defun naive-population-variance (list)
+  "E[x^2] - mean^2. UNSTABLE in floating point: shown here to be avoided."
+  (- (/ (reduce #'+ (mapcar (lambda (x) (* x x)) list)) (length list))
+     (expt (mean list) 2)))
+
+(defun make-welford ()
+  "A closure accumulating a stream with Welford's algorithm. Messages: (:add x), :count,
+:mean, :variance (population) and :sample-variance. O(1) time per item, O(1) memory."
+  (let ((count 0) (running-mean 0) (sum-of-squares 0))
+    (lambda (message &optional x)
+      (ecase message
+        (:add (incf count)
+         (let ((delta (- x running-mean)))
+           (incf running-mean (/ delta count))
+           (incf sum-of-squares (* delta (- x running-mean))))
+         x)
+        (:count count)
+        (:mean running-mean)
+        (:variance (/ sum-of-squares count))
+        (:sample-variance (/ sum-of-squares (1- count)))))))
+
+(defun welford-variance (list)
+  (let ((w (make-welford)))
+    (dolist (x list) (funcall w :add x))
+    (funcall w :variance)))
+
+(deftest test-statistics-in-exact-arithmetic
+  (check (= (mean '(1 2 3 4)) 5/2))
+  (check (= (population-variance '(2 4 4 4 5 5 7 9)) 4))        ; the classic: mean 5, sd 2
+  (check (= (sample-variance '(2 4 4 4 5 5 7 9)) 32/7))
+  ;; In exact arithmetic, all three formulas and Welford agree on random data
+  (check (for-all ((xs (gen-list (gen-integer -1000 1000) :max-length 12)))
+           (or (null xs)
+               (let ((exact (population-variance xs)))
+                 (and (= exact (naive-population-variance xs))
+                      (= exact (welford-variance xs))
+                      (let ((w (make-welford)))
+                        (dolist (x xs) (funcall w :add x))
+                        (and (= (funcall w :count) (length xs))
+                             (= (funcall w :mean) (mean xs))))))))))
+
+(deftest test-catastrophic-cancellation
+  ;; Four measurements near one billion. Exact arithmetic: the offsets 4 7 13 16 have
+  ;; population variance exactly 45/2.
+  (let* ((data '(1000000004d0 1000000007d0 1000000013d0 1000000016d0))
+         (exact (population-variance (mapcar #'rational data))))
+    (check (= exact 45/2))
+    ;; The textbook one-pass formula in double precision is wildly wrong (squares near 10^18
+    ;; are spaced 128 apart), while two-pass and Welford are accurate:
+    (check (> (abs (- (naive-population-variance data) 22.5d0)) 1d0))
+    (check (minusp (naive-population-variance data)))              ; a NEGATIVE variance
+    (check (< (abs (- (population-variance data) 22.5d0)) 1d-6))
+    (check (< (abs (- (welford-variance data) 22.5d0)) 1d-6))))
+```
+
+On the SBCL used for this book the naive formula returns **-128.0**: a *negative* variance, which is impossible. (Measured: with the offsets 4, 7, 13, 16 shifted by 10⁸ the naive result is already inexact (22.0), and at a shift of 10⁹ it is -128.0.) The last test relies on IEEE 754 binary64 arithmetic with no extended-precision intermediates, which is what SBCL uses on x86-64. On an implementation or CPU that kept 80-bit intermediates the naive result could be less wrong, though still not exact.)
+
+## 9.10 Correctness
+
+* **Spaces, events, expectations:** direct transcriptions of §9.4; the tests check them against hand-computed values (E[die] = 7/2, Var = 35/12) and validate that every constructed space has total weight exactly 1.
+* **The theorems** (linearity, variance of a sum, Markov, Chebyshev, total probability) are proved in §9.5. The 200-space tests check that *the implementations satisfy them exactly*, with rational arithmetic, so a single wrong weight or sign would break an equality. Chebyshev's **tightness** is shown by an explicit family (`test-chebyshev-is-tight`).
+* **Enumeration versus formula:** birthday (days ≤ 7, people ≤ 5), expected collisions, the fixed-point average (all permutations for n ≤ 7), the binomial distribution (n ≤ 8), and the coupon collector probabilities (3 types, ≤ 7 draws) are each computed twice, by a closed form and by enumerating the product space, and must be equal.
+* **Welford's algorithm:** the invariant is that after k items, `running-mean` is the mean of those k items and `sum-of-squares` is Σ (xᵢ − mean)². Adding x updates the mean by δ/(k+1) and the sum by δ·(x − new mean); this is checked exactly on rationals against the two-pass definition.
+* **Simulation:** what a passing test establishes is statistical: "the observed frequency is within a distance that would be exceeded with probability at most 1% if the exact answer were right". It is evidence about the generator and the code, not a proof.
+
+## 9.11 Complexity
+
+| Operation | Cost |
+|---|---|
+| `event-probability`, `expectation` on a space of size s | O(s) |
+| `product-spaces` / `power-space` of n copies of an s-outcome space | sⁿ outcomes: exponential in n |
+| `distribution-of` | O(s · distinct values) with the association list |
+| Welford | O(1) per item, O(1) memory (one pass, streaming) |
+| simulation to error ε | O(1/ε²) trials (error shrinks like 1/√N) |
+
+Exact enumeration is a *reference implementation*: it is the specification against which closed forms and simulations are checked, and it stops being feasible around 10⁷ outcomes. Closed forms and dynamic programming (Chapter 91) handle larger cases; Monte Carlo handles the rest, at a precision that improves only as the square root of the work.
+
+## 9.12 Practical applications
+
+Expected-time analysis of quicksort and hashing (Chapters 58 and 64); randomized algorithms and their failure probabilities (Chapter 72); spam filters and diagnostic systems (Bayes); A/B testing; reliability engineering; cryptography (the birthday bound sets the collision resistance of a hash: an n-bit hash needs about 2^(n/2) inputs for a collision, which is why Chapter 156 treats 128-bit hashes as broken for that purpose); streaming statistics (Welford) in monitoring systems.
+
+## 9.13 Alternatives and comparisons
+
+| Task | This chapter | Alternative |
+|---|---|---|
+| probabilities of finite experiments | exact enumeration with rationals | closed forms; dynamic programming over states |
+| large or continuous spaces | simulation with a seeded generator | analytic distributions; MCMC |
+| variance of data | two-pass or Welford | naive formula (only in exact arithmetic) |
+| variance of data that arrives in parts | merge Welford accumulators (Exercise 6) | recompute from scratch |
+| random numbers | Park–Miller (reproducible, portable) | the implementation's `random` (unspecified algorithm; fine for simulation, unreproducible across systems); a cryptographic generator for security (Chapter 160) |
+
+## 9.14 Common mistakes
+
+* **Confusing P(A | B) with P(B | A).** The base-rate fallacy: a test that is "99% accurate" can still mean a positive result is only 1/6 likely to be right (tested).
+* **Assuming independence.** Events can be pairwise independent without being mutually independent (the two-coins example).
+* **Monty Hall without the host's knowledge.** The 2/3 answer depends on the host *knowing* where the prize is; with an ignorant host who happens to reveal a goat, the odds are 1/2 (both tested).
+* **The gambler's fallacy.** Independent trials have no memory.
+* **Probabilities as floats.** Sums of probabilities rarely equal 1 exactly in floating point; exact rationals avoid the whole class of errors, at a cost in speed.
+* **`E[X²] − E[X]²` in floating point** (tested above). Use two-pass or Welford.
+* **Population versus sample variance.** Divide by n for the population, by n − 1 for an unbiased estimate from a sample.
+* **Choosing a simulation tolerance by trial and error.** Derive it (Chebyshev), then the test means something.
+* **Seeding with the clock in tests,** which makes a failure unreproducible.
+* **Comparing events by identity.** An event is a *predicate over outcomes*; two different predicates can describe the same event.
+
+## 9.15 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `event-probability`, `expectation`, `product-spaces`, `bayes-update`, simulation, Welford | **Functions.** Spaces and predicates are values; these compose with `mapcar`, `loop`, and each other. Welford is a **closure** (Chapter 3) because its state is private and its interface is a message. |
+| `probability`, `expected-value` | **Macros earn their keep, narrowly:** they bind the *caller's variable names* over a product space and evaluate the space forms once, left to right (the same reason as `for-all`). Everything they expand into is a function. |
+| a macro for defining named distributions | **Not warranted:** a function returning a space does it. |
+
+## 9.16 Exercises
+
+1. **(Beginner)** The Chevalier de Méré asked: is it more likely to get at least one six in 4 rolls of a die, or at least one double six in 24 rolls of two dice? Compute both exactly, and confirm the first by enumerating all 6⁴ outcomes.
+2. **(Beginner)** Prove linearity of expectation without assuming independence, and show with `expectation` a dependent pair for which E[XY] ≠ E[X]E[Y] while E[X + Y] = E[X] + E[Y].
+3. **(Intermediate)** A family has two children. What is P(both boys | at least one is a boy)? What is P(both boys | the older is a boy)? Compute both with `conditional-probability` and explain the difference.
+4. **(Intermediate)** Using `power-space`, derive the distribution of the *maximum* of two dice and verify that its expectation is 161/36.
+5. **(Intermediate)** Prove that the variance of a Binomial(n, p) variable is np(1−p) using indicator variables (a sum of n independent Bernoulli variables), and test it with `expected-value`.
+6. **(Advanced)** Extend `make-welford` with a `:merge` message that combines two accumulators exactly (the parallel algorithm of Chan, Golub, and LeVeque), and test that merging two halves equals processing the whole.
+7. **(Advanced)** Measure how the error of `naive-population-variance` grows as you add a larger and larger constant shift to a fixed data set, and find the shift at which it first becomes useless.
+8. **(Advanced)** Show that Chebyshev's inequality cannot be improved without further assumptions: construct, for each k, a distribution with equality (the test `test-chebyshev-is-tight` does this; derive it).
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 9.17 Further reading
+
+* Grinstead and Snell, *Introduction to Probability* (freely available from the authors).
+* Feller, *An Introduction to Probability Theory and Its Applications*, Volume 1.
+* Mitzenmacher and Upfal, *Probability and Computing*.
+* Motwani and Raghavan, *Randomized Algorithms*.
+* Welford, "Note on a method for calculating corrected sums of squares and products," *Technometrics* 4(3), 1962.
+* Chan, Golub, and LeVeque, "Algorithms for computing the sample variance: analysis and recommendations," *The American Statistician* 37(3), 1983.
+* Goldberg, "What every computer scientist should know about floating-point arithmetic," *ACM Computing Surveys* 23(1), 1991.
+* Claessen and Hughes, "QuickCheck," *ICFP 2000* (random testing, Chapter 3).
+
+## 9.18 Chapter summary
+
+* In a finite probability space, probability is counting with weights; with rational weights every identity is an exact equality.
+* Conditioning, Bayes' rule, independence, expectation, variance, linearity of expectation, Markov, and Chebyshev are a few lines of code each, and are checked here on hundreds of random spaces.
+* Puzzles that fool intuition (birthday, Monty Hall, base rates, coupon collector, fixed points) become short enumerations that agree with their closed forms.
+* A macro that binds caller-chosen names over a product space is warranted for the same reason `for-all` is.
+* Simulation needs a reproducible generator and a derived tolerance; the naive variance formula fails catastrophically in floating point, and Welford's algorithm does not.
+
+---
+
+# Chapter 10: Information Theory
+
+## 10.1 Learning objectives
+
+* define entropy, joint and conditional entropy, mutual information, and KL divergence, and state the identities that connect them;
+* explain Shannon's source-coding idea and build **Huffman codes**, checking that the average length lies in [H, H + 1) and that no prefix code does better;
+* state Kraft's inequality and use it in both directions (to test a code and to construct one);
+* compute the capacity of a binary symmetric channel and see where it comes from;
+* implement and **exhaustively test** a single-error-correcting Hamming code;
+* write a macro that analyzes a code table at compile time and generates a specialized decoder.
+
+## 10.2 Motivation
+
+Information theory answers two engineering questions: *how few bits are needed to represent data* (compression) and *how reliably can bits be sent over a noisy channel* (error correction). Its quantities reappear everywhere: entropy and KL divergence are the loss functions of machine learning (Part XIV), information gain drives decision trees (Chapter 145), Huffman coding is inside every `zip` file (Chapter 91), and the birthday-style limits of Chapter 9 combine with entropy to size hash functions and keys (Part XV). This chapter closes the mathematical foundations of Part I.
+
+## 10.3 Intuitive explanation
+
+Measure *surprise*. An event of probability p is surprising by −log₂ p **bits**: a fair coin flip carries 1 bit, a one-in-a-million event carries about 20. The **entropy** of a source is its average surprise, and it is the best possible average number of bits per symbol for any lossless code. Codes that achieve it give frequent symbols short codewords and rare symbols long ones (Morse code does this by hand). **Mutual information** measures how many bits one variable tells you about another. A **noisy channel** destroys some bits, and carefully added redundancy (a *code*) lets the receiver detect and repair the damage, at a cost in rate.
+
+## 10.4 Formal definition
+
+For a distribution p over values x (with 0·log 0 := 0), and logarithms to base 2:
+
+* **Entropy:** H(X) = −Σ p(x) log₂ p(x).
+* **Joint entropy** H(X, Y) is the entropy of the pair; **conditional entropy** H(Y | X) = Σₓ p(x) H(Y | X = x).
+* **Mutual information:** I(X; Y) = H(X) + H(Y) − H(X, Y).
+* **KL divergence:** D(p ‖ q) = Σ p(x) log₂ (p(x)/q(x)), infinite when q(x) = 0 < p(x).
+* A **binary code** assigns a bit string to each symbol. It is a **prefix code** if no codeword is a prefix of another, which makes decoding instantaneous. The **average length** is L = Σ p(x) · length(code(x)).
+* The **binary symmetric channel** with crossover probability p flips each transmitted bit independently with probability p.
+* A **(7,4) Hamming code** maps 4 data bits to 7 bits so that any single flipped bit can be located and repaired.
+
+## 10.5 Mathematical foundations
+
+* **Bounds:** 0 ≤ H(X) ≤ log₂ n for n outcomes, with equality on the right exactly for the uniform distribution.
+* **Gibbs' inequality:** D(p ‖ q) ≥ 0, with equality iff p = q. *Proof:* −D = Σ p log₂ (q/p) ≤ log₂ Σ q ≤ 0 by Jensen's inequality for the concave logarithm. It implies H(X) ≤ log₂ n, since D(p ‖ uniform) = log₂ n − H(p).
+* **Chain rule:** H(X, Y) = H(X) + H(Y | X). Consequences: H(X, Y) ≤ H(X) + H(Y) (conditioning cannot increase entropy), so I(X; Y) ≥ 0, with I(X; Y) = 0 iff X and Y are independent.
+* **I(X; Y) = D(p(x, y) ‖ p(x) p(y))**: mutual information is the divergence of the joint distribution from the product of its marginals.
+* **Kraft's inequality (1949).** A prefix code with codeword lengths l₁, …, lₙ exists iff Σ 2^(−lᵢ) ≤ 1. A *complete* code (every internal node of the code tree has two children) has Σ = 1.
+* **Source-coding bound.** Every prefix code has L ≥ H, and an optimal one has L < H + 1 (for an alphabet of at least two symbols; with a single symbol the entropy is 0 and a code still needs one bit, which is why `huffman-code` assigns it `"0"` by convention). **Huffman's algorithm** (1952) produces an optimal prefix code: no prefix code has smaller L.
+* **Channel capacity.** The capacity of a channel is the maximum over input distributions of I(input; output). For the binary symmetric channel with crossover p it is C = 1 − H₂(p), where H₂(p) = −p log₂ p − (1−p) log₂ (1−p) is the binary entropy; the maximum occurs at the uniform input. **Shannon's noisy-channel coding theorem (1948)** says rates below C are achievable with arbitrarily small error, and rates above C are not. We verify the capacity formula numerically; we do not prove the theorem.
+* **Hamming(7,4).** Number the 7 positions 1…7; positions 1, 2, 4 hold parity bits, and positions 3, 5, 6, 7 hold data. The **syndrome** of a word is the XOR of the position numbers holding a 1; it is 0 for codewords, and after a single bit flip at position j it equals j. The minimum distance between codewords is 3, so one error is correctable. It is a **perfect code**: 2⁴ codewords × (1 + 7) words within distance 1 = 2⁷, so every 7-bit word is within distance 1 of exactly one codeword. With two or more errors the decoder always returns a wrong codeword.
+
+## 10.6 How it works: pseudocode
+
+```text
+ENTROPY(p):        - sum over x with p(x) > 0 of  p(x) * log2 p(x)
+
+HUFFMAN(p):        -- p: symbols with positive probabilities
+    forest ← one leaf per symbol, weighted by its probability
+    while forest has more than one tree:
+        a, b ← the two lightest trees (ties: the earlier-created first)
+        replace them by a node with children a (bit 0) and b (bit 1), weight = weight(a) + weight(b)
+    the code of a symbol is the path of bits from the root to its leaf
+
+CANONICAL-CODE(lengths):                  -- build a prefix code from lengths satisfying Kraft
+    sort symbols by length;  code ← 0
+    for each symbol in that order:
+        code ← code << (length - previous length);  assign `code` in `length` bits;  code ← code + 1
+
+HAMMING-ENCODE(d1 d2 d3 d4):
+    word ← (0 0 d1 0 d2 d3 d4)
+    s ← SYNDROME(word)
+    set the bits at positions 1, 2, 4 to the bits 0, 1, 2 of s        -- makes SYNDROME(word) = 0
+
+HAMMING-DECODE(word):
+    s ← SYNDROME(word);  if s ≠ 0: flip the bit at position s
+    return the bits at positions 3, 5, 6, 7
+```
+
+## 10.7 Common Lisp implementation: the quantities
+
+Probabilities are the exact rationals of Chapter 9; only the logarithms are floating point (double precision). Identities are therefore checked with a stated tolerance, 10⁻⁹.
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(in-package :cs)
+
+(defun log2 (x)
+  (/ (log (float x 1d0)) (log 2d0)))
+
+(defun entropy (distribution)
+  "Shannon entropy in bits (a double-float). DISTRIBUTION is a space: entries (value . probability).
+Zero-probability entries contribute nothing (0 log 0 = 0)."
+  (+ 0d0 (- (loop for entry in distribution
+                  for p = (cdr entry)
+                  unless (zerop p) sum (* (float p 1d0) (log2 p))))))
+
+(defun marginal (joint index)
+  "The distribution of component INDEX of the outcomes (lists) of the space JOINT."
+  (distribution-of joint (lambda (outcome) (nth index outcome))))
+
+(defun conditional-entropy (joint)
+  "H(Y | X) for a joint space of outcomes (x y), computed DIRECTLY as the average, over x,
+of the entropy of the conditional distribution of y."
+  (loop for (x . px) in (marginal joint 0)
+        unless (zerop px)
+          sum (* (float px 1d0)
+                 (entropy (weighted-space
+                           (loop for (outcome . weight) in joint
+                                 when (equal (first outcome) x)
+                                   collect (cons (second outcome) weight)))))))
+
+(defun mutual-information (joint)
+  "I(X; Y) = H(X) + H(Y) - H(X, Y)."
+  (- (+ (entropy (marginal joint 0)) (entropy (marginal joint 1)))
+     (entropy joint)))
+
+(defun kl-divergence (p q)
+  "D(p || q) in bits, or :INFINITY when q is zero where p is not. P and Q are spaces."
+  (let ((total 0d0))
+    (loop for (value . pv) in p
+          unless (zerop pv)
+            do (let ((qv (or (cdr (assoc value q :test #'equal)) 0)))
+                 (when (zerop qv) (return-from kl-divergence :infinity))
+                 (incf total (* (float pv 1d0) (log2 (/ pv qv))))))
+    total))
+
+(defun binary-entropy (p)
+  (entropy (list (cons 1 p) (cons 0 (- 1 p)))))
+
+(defun uniform-over (n)
+  (uniform-space (loop for i below n collect i)))
+```
+
+### Kraft's inequality, in both directions
+
+`prefix-free-p` and `kraft-sum` are used by the macro of §10.9 at expansion time, so they live in `eval-when`.
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+
+  (defun prefix-free-p (codes)
+    "True if no string in CODES is a prefix of another (duplicates count as violations)."
+    (loop for (a . rest) on codes
+          always (notany (lambda (b)
+                           (let ((short (min (length a) (length b))))
+                             (string= a b :end1 short :end2 short)))
+                         rest)))
+
+  (defun kraft-sum (codes)
+    "The sum over CODES of 2^-length, exactly (a rational)."
+    (loop for code in codes sum (expt 1/2 (length code)))))
+
+(defun prefix-code-from-lengths (lengths)
+  "A prefix code with the given codeword LENGTHS (each >= 1): a list of bit strings in the
+order of LENGTHS. Signals an error if Kraft's inequality fails (no such code exists)."
+  (unless (<= (loop for l in lengths sum (expt 1/2 l)) 1)
+    (error "Kraft's inequality fails for lengths ~S: no prefix code exists" lengths))
+  (let* ((indexed (stable-sort (loop for l in lengths for i from 0 collect (cons i l))
+                               #'< :key #'cdr))
+         (codes (make-array (length lengths)))
+         (code 0)
+         (previous (if indexed (cdr (first indexed)) 0)))
+    (dolist (entry indexed)
+      (setf code (ash code (- (cdr entry) previous))
+            previous (cdr entry)
+            (aref codes (car entry)) (format nil "~v,'0B" (cdr entry) code))
+      (incf code))
+    (coerce codes 'list)))
+```
+
+### Huffman coding
+
+Ties are broken by *creation order*, so the table is deterministic. Symbols of probability zero get no codeword. A one-symbol alphabet receives the codeword `"0"` by convention.
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(defun huffman-code (distribution)
+  "A code table ((symbol . \"bits\") ...) for DISTRIBUTION, a space (symbol . probability).
+Built by repeatedly merging the two least probable trees."
+  (let ((forest '()) (counter 0))
+    (dolist (entry distribution)                        ; (weight creation-order tree)
+      (when (plusp (cdr entry))
+        (push (list (cdr entry) (incf counter) (list :leaf (car entry))) forest)))
+    (when (null forest)
+      (error "Cannot build a code for an empty distribution"))
+    (flet ((lighter-p (a b)
+             (or (< (first a) (first b))
+                 (and (= (first a) (first b)) (< (second a) (second b))))))
+      (setf forest (sort (nreverse forest) #'lighter-p))
+      (loop while (rest forest)
+            do (destructuring-bind (a b &rest more) forest
+                 (let ((merged (list (+ (first a) (first b))
+                                     (incf counter)
+                                     (list :node (third a) (third b)))))
+                   (setf forest (merge 'list (list merged) more #'lighter-p)))))
+      (let ((table '()))
+        (labels ((walk (tree prefix)
+                   (ecase (first tree)
+                     (:leaf (push (cons (second tree) (if (string= prefix "") "0" prefix)) table))
+                     (:node (walk (second tree) (concatenate 'string prefix "0"))
+                            (walk (third tree) (concatenate 'string prefix "1"))))))
+          (walk (third (first forest)) ""))
+        (nreverse table)))))
+
+(defun expected-code-length (distribution table)
+  "The average codeword length, exactly (a rational)."
+  (loop for (symbol . p) in distribution
+        sum (* p (length (cdr (assoc symbol table :test #'equal))))))
+
+(defun huffman-encode (table message)
+  (with-output-to-string (out)
+    (dolist (symbol message)
+      (write-string (cdr (or (assoc symbol table :test #'equal)
+                             (error "No codeword for ~S" symbol)))
+                    out))))
+
+(defun decode-with-table (table bits)
+  "Decode the bit string BITS by matching codewords in TABLE (which must be prefix-free)."
+  (let ((result '()) (start 0))
+    (loop while (< start (length bits))
+          do (let ((entry (find-if (lambda (e)
+                                     (let ((end (+ start (length (cdr e)))))
+                                       (and (<= end (length bits))
+                                            (string= (cdr e) bits :start2 start :end2 end))))
+                                   table)))
+               (unless entry (error "Invalid or truncated code at bit ~D" start))
+               (push (car entry) result)
+               (incf start (length (cdr entry)))))
+    (nreverse result)))
+
+(defun optimal-prefix-cost (probabilities)
+  "The minimum of sum p_i l_i over ALL integer length assignments satisfying Kraft's
+inequality, by exhaustive search (lengths 1..n-1). Exact. For checking Huffman on small n."
+  (let ((n (length probabilities)) (best nil))
+    (if (= n 1)
+        (first probabilities)
+        (labels ((search* (remaining kraft cost)
+                   (cond ((> kraft 1) nil)
+                         ((null remaining) (when (or (null best) (< cost best)) (setf best cost)))
+                         (t (loop for l from 1 to (1- n)
+                                  do (search* (rest remaining)
+                                              (+ kraft (expt 1/2 l))
+                                              (+ cost (* (first remaining) l))))))))
+          (search* probabilities 0 0)
+          best))))
+```
+
+### Hamming(7,4)
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(defun hamming-syndrome (word)
+  "The XOR of the 1-based positions of WORD that hold a 1."
+  (let ((syndrome 0))
+    (loop for bit in word
+          for position from 1
+          do (when (= bit 1) (setf syndrome (logxor syndrome position))))
+    syndrome))
+
+(defun hamming-encode (data)
+  "DATA is (d1 d2 d3 d4). Returns the 7-bit codeword with data at positions 3 5 6 7 and
+parity bits at 1 2 4 chosen so that the syndrome is zero."
+  (destructuring-bind (d1 d2 d3 d4) data
+    (let* ((word (list 0 0 d1 0 d2 d3 d4))
+           (s (hamming-syndrome word)))
+      (setf (nth 0 word) (logand s 1)
+            (nth 1 word) (logand (ash s -1) 1)
+            (nth 3 word) (logand (ash s -2) 1))
+      word)))
+
+(defun hamming-decode (word)
+  "(values data error-position): repairs the single bit named by the syndrome, if any."
+  (let ((s (hamming-syndrome word))
+        (corrected (copy-list word)))
+    (when (plusp s)
+      (setf (nth (1- s) corrected) (- 1 (nth (1- s) corrected))))
+    (values (list (nth 2 corrected) (nth 4 corrected) (nth 5 corrected) (nth 6 corrected))
+            (and (plusp s) s))))
+
+(defun flip-bits (word positions)
+  "A copy of WORD with the bits at the 1-based POSITIONS flipped."
+  (let ((copy (copy-list word)))
+    (dolist (p positions copy)
+      (setf (nth (1- p) copy) (- 1 (nth (1- p) copy))))))
+
+(defun all-bit-lists (n)
+  (mapcar (lambda (bits) (mapcar (lambda (b) (if b 1 0)) bits)) (boolean-vectors n)))
+```
+
+## 10.8 Tests: identities on random distributions
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(defun gen-distribution (&optional (max-size 6))
+  "A generator of spaces over the symbols 0..k-1, 1 <= k <= MAX-SIZE, with positive weights."
+  (lambda (rng)
+    (let ((k (1+ (random-below rng max-size))))
+      (weighted-space (loop for i below k collect (cons i (1+ (random-below rng 9))))))))
+
+(defun gen-joint ()
+  "A generator of joint spaces over (x y) with x < 4, y < 4; some weights are zero."
+  (lambda (rng)
+    (let* ((rows (1+ (random-below rng 4)))
+           (cols (1+ (random-below rng 4)))
+           (entries (loop for x below rows
+                          append (loop for y below cols
+                                       collect (cons (list x y) (random-below rng 6))))))
+      (weighted-space (if (every (lambda (e) (zerop (cdr e))) entries)
+                          (cons (cons (car (first entries)) 1) (rest entries))
+                          entries)))))
+
+(defun close-p (a b &optional (tolerance 1d-9))
+  (< (abs (- a b)) tolerance))
+
+(deftest test-entropy-values
+  (check (close-p (entropy (uniform-over 2)) 1d0))                       ; a fair coin
+  (check (close-p (entropy (uniform-over 8)) 3d0))
+  (check (close-p (entropy *die*) (log2 6)))
+  (check (close-p (entropy '((a . 1))) 0d0))                              ; no surprise
+  (check (close-p (entropy '((a . 1) (b . 0))) 0d0))                      ; 0 log 0 = 0
+  (check (close-p (binary-entropy 1/4) 0.8112781244591328d0))
+  (check (close-p (binary-entropy 1/2) 1d0))
+  (check (close-p (binary-entropy 1/10) 0.4689955935892812d0))
+  (check (close-p (entropy (weighted-space '((a . 1/2) (b . 1/10) (c . 1/10) (d . 1/10)
+                                             (e . 1/10) (f . 1/10))))
+                  (+ 0.5d0 (* 0.5d0 (log2 10)))))
+  ;; 0 <= H <= log2 n, with equality at the uniform distribution (checked on 200 random ones)
+  (check (for-all ((p (gen-distribution)))
+           (and (>= (entropy p) 0d0)
+                (<= (entropy p) (+ (log2 (length p)) 1d-12)))))
+  (check (loop for n from 1 to 12 always (close-p (entropy (uniform-over n)) (log2 n)))))
+
+(deftest test-gibbs-and-kl-divergence
+  (check (for-all ((p (gen-distribution 5)) (q (gen-distribution 5)))
+           (let ((q (subseq q 0 (min (length q) (length p)))))
+             (or (/= (length q) (length p))
+                 (>= (kl-divergence p (weighted-space q)) -1d-12)))))      ; Gibbs: D >= 0
+  (check (for-all ((p (gen-distribution)))
+           (close-p (kl-divergence p p) 0d0 1d-12)))                       ; D(p || p) = 0
+  ;; D(p || uniform) = log2 n - H(p)
+  (check (for-all ((p (gen-distribution)))
+           (close-p (kl-divergence p (uniform-over (length p)))
+                    (- (log2 (length p)) (entropy p)))))
+  ;; Divergence is infinite when q misses support of p, and is not symmetric
+  (check (eq (kl-divergence '((a . 1/2) (b . 1/2)) '((a . 1) (b . 0))) :infinity))
+  (check (not (close-p (kl-divergence '((a . 9/10) (b . 1/10)) '((a . 1/2) (b . 1/2)))
+                       (kl-divergence '((a . 1/2) (b . 1/2)) '((a . 9/10) (b . 1/10)))
+                       1d-3))))
+
+(deftest test-joint-entropy-and-mutual-information
+  (check (for-all ((joint (gen-joint)))
+           (let ((hx (entropy (marginal joint 0)))
+                 (hy (entropy (marginal joint 1)))
+                 (hxy (entropy joint))
+                 (h-y-given-x (conditional-entropy joint)))
+             (and (close-p hxy (+ hx h-y-given-x))                         ; the chain rule
+                  (<= hxy (+ hx hy 1d-9))                                  ; subadditivity
+                  (<= h-y-given-x (+ hy 1d-9))                             ; conditioning reduces
+                  (>= (mutual-information joint) -1d-9)                    ; I >= 0
+                  ;; I(X;Y) = D(joint || product of marginals)
+                  (close-p (mutual-information joint)
+                           (kl-divergence joint (product-spaces (list (marginal joint 0)
+                                                                      (marginal joint 1)))))))))
+  ;; Independence: the product of two spaces has I = 0
+  (check (for-all ((a (gen-distribution 4)) (b (gen-distribution 4)))
+           (close-p (mutual-information (product-spaces (list a b))) 0d0 1d-9)))
+  ;; Perfect dependence: Y = X gives I = H(X)
+  (check (for-all ((p (gen-distribution)))
+           (let ((joint (mapcar (lambda (e) (cons (list (car e) (car e)) (cdr e))) p)))
+             (close-p (mutual-information joint) (entropy p)))))
+  ;; Symmetry: swapping X and Y leaves I unchanged
+  (check (for-all ((joint (gen-joint)))
+           (close-p (mutual-information joint)
+                    (mutual-information (mapcar (lambda (e) (cons (reverse (car e)) (cdr e))) joint))))))
+```
+
+## 10.9 Tests: Kraft, Huffman, and optimality
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(defun gen-kraft-lengths ()
+  "A generator of lists of 1..6 lengths (each 1..6); NIL-free, may or may not satisfy Kraft."
+  (lambda (rng)
+    (loop repeat (1+ (random-below rng 6)) collect (1+ (random-below rng 6)))))
+
+(deftest test-kraft-both-directions
+  (check (prefix-free-p '("0" "10" "110" "111")))
+  (check (not (prefix-free-p '("0" "01"))))
+  (check (not (prefix-free-p '("1" "1"))))                                 ; duplicates
+  (check (= (kraft-sum '("0" "10" "110" "111")) 1))
+  (check (< (kraft-sum '("00" "01" "10")) 1))
+  ;; Construction: whenever Kraft holds, the canonical code is a prefix code with those lengths
+  (let ((constructed 0) (refused 0))
+    (check (for-all ((lengths (gen-kraft-lengths)))
+             (if (<= (loop for l in lengths sum (expt 1/2 l)) 1)
+                 (let ((codes (prefix-code-from-lengths lengths)))
+                   (incf constructed)
+                   (and (equal (mapcar #'length codes) lengths)
+                        (prefix-free-p codes)
+                        (every (lambda (code) (every (lambda (c) (find c "01")) code)) codes)))
+                 (handler-case (progn (prefix-code-from-lengths lengths) nil)
+                   (error () (incf refused) t)))))
+    (check (> constructed 20))
+    (check (> refused 20)))
+  (check (equal (prefix-code-from-lengths '(1 2 3 3)) '("0" "10" "110" "111")))
+  (check (equal (prefix-code-from-lengths '(2 2 2 2)) '("00" "01" "10" "11"))))
+
+(deftest test-huffman-coding
+  ;; Worked example: "abracadabra" has frequencies a5 b2 r2 c1 d1; Huffman needs 23 bits,
+  ;; against 88 bits in 8-bit ASCII and an entropy bound of about 22.4 bits.
+  (let* ((message (coerce "abracadabra" 'list))
+         (distribution (weighted-space (loop for symbol in (remove-duplicates message)
+                                             collect (cons symbol (count symbol message)))))
+         (table (huffman-code distribution))
+         (bits (huffman-encode table message)))
+    (check (= (length bits) 23))
+    (check (equal (decode-with-table table bits) message))
+    (check (prefix-free-p (mapcar #'cdr table)))
+    (check (< (* 11 (entropy distribution)) 23))
+    (check (< 23 (* 11 (+ 1 (entropy distribution))))))
+  ;; Edge cases
+  (check (equal (huffman-code '((x . 1))) '((x . "0"))))
+  (check (equal (sort (mapcar #'cdr (huffman-code '((a . 1/2) (b . 1/2)))) #'string<) '("0" "1")))
+  (check (handler-case (progn (huffman-code '()) nil) (error () t)))
+  (check (equal (huffman-code '((a . 1/2) (z . 0) (b . 1/2))) (huffman-code '((a . 1/2) (b . 1/2)))))
+  ;; On 200 random distributions: prefix-free, complete (Kraft sum 1), and H <= L < H + 1
+  (check (for-all ((p (gen-distribution 6)))
+           (let* ((table (huffman-code p))
+                  (length-bar (expected-code-length p table))
+                  (h (entropy p)))
+             (and (prefix-free-p (mapcar #'cdr table))
+                  (or (= (length p) 1) (= (kraft-sum (mapcar #'cdr table)) 1))
+                  (>= (float length-bar 1d0) (- h 1d-12))
+                  ;; the strict upper bound needs two or more symbols: with ONE symbol the
+                  ;; convention codeword "0" costs 1 bit against an entropy of 0
+                  (if (= (length p) 1)
+                      (= length-bar 1)
+                      (< (float length-bar 1d0) (+ h 1d0)))))))
+  ;; Optimality, EXACT: no prefix code beats Huffman (checked against exhaustive search, n <= 5)
+  (check (for-all ((p (gen-distribution 5)))
+           (= (expected-code-length p (huffman-code p))
+              (optimal-prefix-cost (mapcar #'cdr p)))))
+  ;; Encode/decode round trip on random messages
+  (check (for-all ((p (gen-distribution 6)) (message (gen-list (gen-integer 0 5) :max-length 20)))
+           (let ((message (remove-if (lambda (s) (>= s (length p))) message)))
+             (equal (decode-with-table (huffman-code p) (huffman-encode (huffman-code p) message))
+                    message))))
+  ;; Truncation and unknown symbols are errors, not silent garbage
+  (let ((table (huffman-code '((a . 1/2) (b . 1/4) (c . 1/4)))))
+    (check (handler-case (progn (decode-with-table table (concatenate 'string (cdr (assoc 'b table)) "1")) nil)
+             (error () t))
+           )
+    (check (handler-case (progn (huffman-encode table '(q)) nil) (error () t)))))
+```
+
+## 10.10 The macro: a code table compiled into a decoder
+
+A code table is known when the program is written. Decoding with `decode-with-table` searches the table for every symbol; a **compiled** decoder instead *is* the code tree: one local state per tree node, each reading a bit and jumping straight to the next state. This is the interpreter-versus-compiler theme of Chapter 1 again. And because the macro sees the whole table, it can **analyze it at expansion time**: bit strings must be binary and non-empty, symbols and codewords must be distinct, and the table must be prefix-free, with the offending pair named in the error. Defects in a code table become compile-time errors.
+
+The helpers return *forms*, so tests can also compile a table built at runtime (§10.9's Huffman tables) with the very same code generator.
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+
+  (defun symbolicate (package &rest parts)
+    "Intern the concatenation of the string designators PARTS in PACKAGE."
+    (intern (apply #'concatenate 'string (mapcar #'string parts)) package))
+
+  (defun check-prefix-code (name entries)
+    "ENTRIES is a list of (symbol . bits). Signal an error naming the defect, if any."
+    (dolist (entry entries)
+      (unless (or (symbolp (car entry)) (numberp (car entry)) (characterp (car entry)))
+        (error "~S: ~S is not a symbol, number or character" name (car entry)))
+      (unless (and (stringp (cdr entry)) (plusp (length (cdr entry)))
+                   (every (lambda (c) (find c "01")) (cdr entry)))
+        (error "~S: the code of ~S, ~S, is not a non-empty string of 0s and 1s"
+               name (car entry) (cdr entry))))
+    (loop for (a . rest) on entries
+          do (dolist (b rest)
+               (when (eql (car a) (car b))
+                 (error "~S: symbol ~S appears twice" name (car a)))
+               (let ((short (min (length (cdr a)) (length (cdr b)))))
+                 (when (string= (cdr a) (cdr b) :end1 short :end2 short)
+                   (error "~S: the code of ~S (~A) is a prefix of the code of ~S (~A)"
+                          name (car (if (<= (length (cdr a)) (length (cdr b))) a b))
+                          (cdr (if (<= (length (cdr a)) (length (cdr b))) a b))
+                          (car (if (<= (length (cdr a)) (length (cdr b))) b a))
+                          (cdr (if (<= (length (cdr a)) (length (cdr b))) b a)))))))
+    t)
+
+  (defun prefix-trie (entries &optional (depth 0))
+    "(:leaf symbol), or (:node zero-child one-child), with NIL for unused branches.
+ENTRIES must be prefix-free."
+    (cond ((null entries) nil)
+          ((= depth (length (cdr (first entries)))) (list :leaf (car (first entries))))
+          (t (list :node
+                   (prefix-trie (remove-if-not (lambda (e) (char= #\0 (char (cdr e) depth))) entries)
+                                (1+ depth))
+                   (prefix-trie (remove-if-not (lambda (e) (char= #\1 (char (cdr e) depth))) entries)
+                                (1+ depth))))))
+
+  (defun prefix-decoder-form (entries)
+    "A LAMBDA form decoding a bit string into the list of symbols, as a state machine:
+one TAGBODY tag per node of the code tree."
+    (let ((root (gensym "ROOT")) (done (gensym "DONE"))
+          (bits (gensym "BITS")) (i (gensym "I")) (n (gensym "N"))
+          (result (gensym "RESULT")) (c (gensym "C"))
+          (items '()))
+      (labels ((emit (node tag root-p)
+                 (push tag items)
+                 (ecase (first node)
+                   (:leaf (push `(push ',(second node) ,result) items)
+                    (push `(go ,root) items))
+                   (:node
+                    (let ((zero (and (second node) (gensym "NODE")))
+                          (one (and (third node) (gensym "NODE"))))
+                      (push (if root-p
+                                `(when (= ,i ,n) (go ,done))
+                                `(when (= ,i ,n) (error "Truncated code: the input ends inside a codeword")))
+                            items)
+                      (push `(let ((,c (char ,bits ,i)))
+                               (incf ,i)
+                               (case ,c
+                                 (#\0 ,(if zero `(go ,zero)
+                                           `(error "No codeword begins with this bit sequence")))
+                                 (#\1 ,(if one `(go ,one)
+                                           `(error "No codeword begins with this bit sequence")))
+                                 (t (error "Not a bit: ~S" ,c))))
+                            items)
+                      (when zero (emit (second node) zero nil))
+                      (when one (emit (third node) one nil)))))))
+        (emit (prefix-trie entries) root t))
+      `(lambda (,bits)
+         (let ((,i 0) (,n (length ,bits)) (,result '()))
+           (declare (type fixnum ,i ,n))
+           (tagbody ,@(nreverse items) ,done)
+           (nreverse ,result)))))
+
+  (defun prefix-encoder-form (entries)
+    (let ((symbols (gensym "SYMBOLS")) (symbol (gensym "SYMBOL")) (out (gensym "OUT")))
+      `(lambda (,symbols)
+         (with-output-to-string (,out)
+           (dolist (,symbol ,symbols)
+             (write-string (cond ,@(mapcar (lambda (e) `((eql ,symbol ',(car e)) ,(cdr e))) entries)
+                                 (t (error "No codeword for ~S" ,symbol)))
+                           ,out)))))))
+
+(defmacro define-prefix-code (name &body entries)
+  "ENTRIES are (symbol \"bits\"). Defines NAME-ENCODE (list of symbols to bit string) and
+NAME-DECODE (bit string to list of symbols), after checking at macroexpansion that the table is
+well-formed and prefix-free. A table that is not complete (Kraft sum below 1) leaves some bit
+sequences undecodable, which NAME-DECODE reports as an error."
+  (let ((entries (mapcar (lambda (entry) (cons (first entry) (second entry))) entries)))
+    (check-prefix-code name entries)
+    (let ((package (symbol-package name)))
+      `(progn
+         (setf (fdefinition ',(symbolicate package name '-encode)) ,(prefix-encoder-form entries)
+               (fdefinition ',(symbolicate package name '-decode)) ,(prefix-decoder-form entries))
+         ',name))))
+
+(define-prefix-code quad-code (a "0") (b "10") (c "110") (d "111"))
+(define-prefix-code partial-code (x "00") (y "01") (z "10"))            ; incomplete: nothing starts with 11
+(define-prefix-code digit-code (0 "0") (1 "1"))
+
+(defun compile-quietly (form)
+  (let ((*error-output* (make-broadcast-stream)))
+    (compile nil form)))
+
+(deftest test-the-prefix-code-macro
+  ;; Exhaustive round trip: all words over {a,b,c,d} of length 0..4 (341 words)
+  (check (loop for n from 0 to 4
+               always (every (lambda (word) (equal (funcall #'quad-code-decode
+                                                            (funcall #'quad-code-encode word))
+                                                   word))
+                             (collect-generated
+                              (lambda (f)
+                                (labels ((walk (prefix k)
+                                           (if (zerop k)
+                                               (funcall f (reverse prefix))
+                                               (dolist (s '(a b c d)) (walk (cons s prefix) (1- k))))))
+                                  (walk '() n)))))))
+  (check (string= (quad-code-encode '(a b c d)) "010110111"))
+  (check (equal (quad-code-decode "010110111") '(a b c d)))
+  (check (equal (quad-code-decode "") '()))
+  (check (equal (digit-code-decode "0110") '(0 1 1 0)))
+  ;; Errors: truncation, wrong characters, undecodable prefixes, unknown symbols
+  (check (handler-case (progn (quad-code-decode "11") nil) (error () t)))        ; ends inside a codeword
+  (check (handler-case (progn (quad-code-decode "01x") nil) (error () t)))
+  (check (handler-case (progn (partial-code-decode "11") nil) (error () t)))     ; no codeword starts 11
+  (check (equal (partial-code-decode "0001") '(x y)))
+  (check (handler-case (progn (quad-code-encode '(q)) nil) (error () t)))
+  ;; The table is analyzed at macroexpansion time
+  (flet ((rejected (form) (handler-case (progn (macroexpand-1 form) nil) (error () t))))
+    (check (rejected '(define-prefix-code bad (a "0") (b "01"))))                ; a prefixes b
+    (check (rejected '(define-prefix-code bad (a "0") (a "1"))))                 ; duplicate symbol
+    (check (rejected '(define-prefix-code bad (a "1") (b "1"))))                 ; duplicate code
+    (check (rejected '(define-prefix-code bad (a "0") (b "12"))))                ; not binary
+    (check (rejected '(define-prefix-code bad (a ""))))                          ; empty code
+    (check (not (rejected '(define-prefix-code fine (a "0") (b "1"))))))
+  ;; The error message names the offending pair
+  (check (search "prefix" (handler-case (macroexpand-1 '(define-prefix-code bad (a "0") (b "01")))
+                            (error (e) (princ-to-string e)))))
+  ;; The compiled decoder IS the code tree: for runtime Huffman tables built from random
+  ;; distributions, it agrees with the table-search decoder on random messages.
+  (let ((*property-trials* 40))
+    (check (for-all ((p (gen-distribution 6)) (message (gen-list (gen-integer 0 5) :max-length 15)))
+             (let* ((table (huffman-code p))
+                    (message (remove-if (lambda (s) (>= s (length p))) message))
+                    (encode (compile-quietly (prefix-encoder-form table)))
+                    (decode (compile-quietly (prefix-decoder-form table)))
+                    (bits (funcall encode message)))
+               (and (string= bits (huffman-encode table message))
+                    (equal (funcall decode bits) message)
+                    (equal (funcall decode bits) (decode-with-table table bits))))))))
+```
+
+## 10.11 Tests: channel capacity and the Hamming code
+
+```lisp
+;;; [tested] foundations/ch10-information-theory.lisp
+(defun bsc-joint (input-probability crossover)
+  "The joint space of (sent received) for a binary symmetric channel."
+  (let ((q input-probability) (p crossover))
+    (weighted-space (list (cons '(0 0) (* (- 1 q) (- 1 p)))
+                          (cons '(0 1) (* (- 1 q) p))
+                          (cons '(1 0) (* q p))
+                          (cons '(1 1) (* q (- 1 p)))))))
+
+(deftest test-binary-symmetric-channel-capacity
+  (let* ((p 1/10)
+         (capacity (- 1d0 (binary-entropy p)))
+         (information (loop for k from 0 to 100
+                            collect (mutual-information (bsc-joint (/ k 100) p)))))
+    (check (close-p capacity 0.5310044064107188d0))
+    ;; Over 101 input distributions, I(X;Y) peaks at the uniform input (k = 50) ...
+    (check (= (position (reduce #'max information) information) 50))
+    ;; ... and the peak equals 1 - H2(p)
+    (check (close-p (nth 50 information) capacity 1d-12))
+    (check (every (lambda (i) (<= i (+ capacity 1d-12))) information))
+    ;; a useless channel (p = 1/2) carries nothing; a noiseless one carries a full bit
+    (check (close-p (mutual-information (bsc-joint 1/2 1/2)) 0d0 1d-12))
+    (check (close-p (mutual-information (bsc-joint 1/2 0)) 1d0 1d-12))
+    ;; closed form: I = H2(q(1-p) + (1-q)p) - H2(p)
+    (check (loop for k from 0 to 100
+                 always (let ((q (/ k 100)))
+                          (close-p (nth k information)
+                                   (- (binary-entropy (+ (* q (- 1 p)) (* (- 1 q) p)))
+                                      (binary-entropy p))
+                                   1d-12))))))
+
+(deftest test-hamming-code-exhaustively
+  (let* ((messages (all-bit-lists 4))
+         (codewords (mapcar #'hamming-encode messages)))
+    (check (= (length messages) 16))
+    (check (= (length (remove-duplicates codewords :test #'equal)) 16))
+    (check (every (lambda (w) (= (length w) 7)) codewords))
+    (check (every (lambda (w) (zerop (hamming-syndrome w))) codewords))
+    (check (equal (hamming-encode '(1 0 1 1)) '(0 1 1 0 0 1 1)))
+    ;; The data bits survive in positions 3 5 6 7
+    (check (every (lambda (m w) (equal m (list (nth 2 w) (nth 4 w) (nth 5 w) (nth 6 w))))
+                  messages codewords))
+    ;; Linear: the XOR of two codewords is a codeword
+    (check (every (lambda (a) (every (lambda (b)
+                                       (member (mapcar #'logxor a b) codewords :test #'equal))
+                                     codewords))
+                  codewords))
+    ;; Minimum distance 3, over all 120 pairs
+    (check (= 3 (loop for (a . rest) on codewords
+                      when rest
+                        minimize (loop for b in rest minimize (count nil (mapcar #'= a b))))))
+    ;; EVERY single-bit error, in EVERY codeword (16 x (no error + 7 positions) = 128 cases) is repaired
+    (check (every (lambda (message)
+                    (let ((word (hamming-encode message)))
+                      (and (multiple-value-bind (data position) (hamming-decode word)
+                             (and (equal data message) (null position)))
+                           (loop for position from 1 to 7
+                                 always (multiple-value-bind (data located)
+                                            (hamming-decode (flip-bits word (list position)))
+                                          (and (equal data message) (= located position)))))))
+                  messages))
+    ;; EVERY double-bit error (16 x 21 = 336 cases) is decoded to the WRONG message
+    (check (every (lambda (message)
+                    (let ((word (hamming-encode message)))
+                      (loop for a from 1 to 7
+                            always (loop for b from (1+ a) to 7
+                                         always (not (equal (hamming-decode (flip-bits word (list a b)))
+                                                            message))))))
+                  messages))
+    ;; A perfect code: each of the 128 words is within distance 1 of exactly one codeword,
+    ;; and 2^4 * (1 + 7) = 2^7
+    (check (= (* 16 (+ 1 (binomial 7 1))) 128))
+    (check (every (lambda (word)
+                    (= 1 (count-if (lambda (c) (<= (count nil (mapcar #'= word c)) 1)) codewords)))
+                  (all-bit-lists 7)))))
+
+(deftest test-hamming-over-a-noisy-channel
+  ;; Over a BSC with p = 1/10, decoding succeeds exactly when at most one of the 7 bits flips.
+  ;; Enumerate all 128 error patterns with their exact probabilities (Chapters 8 and 9).
+  (let* ((p 1/10)
+         (message '(1 0 1 1))
+         (word (hamming-encode message))
+         (patterns (all-bit-lists 7))
+         (success (loop for pattern in patterns
+                        when (equal (hamming-decode (mapcar #'logxor word pattern)) message)
+                          sum (* (expt p (count 1 pattern)) (expt (- 1 p) (count 0 pattern))))))
+    (check (= success (+ (expt (- 1 p) 7) (* 7 p (expt (- 1 p) 6)))))
+    (check (> success (expt (- 1 p) 4)))                       ; better than 4 uncoded bits succeed
+    (check (< (float (- 1 success) 1d0) 0.15d0))))
+```
+
+At a crossover probability of 1/10 the four data bits sent *uncoded* all arrive intact with probability 0.9⁴ ≈ 0.6561. Sent as a Hamming codeword, they are recovered with probability 0.9⁷ + 7 · 0.1 · 0.9⁶ ≈ 0.8503. The price is the rate: 7 bits are sent for every 4 of data.
+
+## 10.12 Correctness
+
+* **Entropy and divergence** are transcriptions of the definitions; their tests check hand-computable values and the exact identities of §10.5 on hundreds of random distributions, to 10⁻⁹ in double precision (the probabilities are exact; only the logarithms are inexact).
+* **The chain rule is checked two ways.** `conditional-entropy` is computed *directly* (average over x of the entropy of the conditional distribution), then compared with H(X, Y) − H(X). Agreement is evidence that both the definition and the identity are implemented correctly; it would not hold for a wrong conditional.
+* **Huffman correctness.** *Prefix-free, complete:* the leaves of a binary tree always form a prefix code, and every internal node has two children. *Bounds:* H ≤ L < H + 1 holds on every random distribution tried. *Optimality:* the proof is an exchange argument (the two least probable symbols can be assumed to be siblings at maximum depth). We check the *conclusion* **exactly** (in rational arithmetic) against an exhaustive search over all Kraft-feasible length assignments for up to five symbols, which is independent of the Huffman construction.
+* **Kraft in both directions.** Necessity is exercised by `kraft-sum` on valid codes; sufficiency by `prefix-code-from-lengths`, which is tested to succeed and produce a prefix-free code with the requested lengths whenever Kraft holds, and to fail otherwise.
+* **The compiled decoder** is generated from the same trie as the table; it is validated against the table-search decoder on random messages for 40 random Huffman codes, and exhaustively on all 341 short words of a fixed code.
+* **Hamming(7,4).** Syndrome = 0 for codewords by construction; a flip at position j changes the syndrome by j (XOR is its own inverse), so the syndrome *names* the error. All 128 single-error cases are checked, all 336 double-error cases are shown to fail, and perfection is checked on all 128 words.
+
+## 10.13 Complexity
+
+| Operation | Cost |
+|---|---|
+| `entropy`, `kl-divergence` | O(n) (or O(n²) with the association-list lookup in `kl-divergence`) |
+| `huffman-code` as written | O(n²): each merge inserts into a sorted list. With a binary heap (Chapter 43) it is O(n log n) |
+| encoding | O(total length of the output) |
+| `decode-with-table` | O(table size) per symbol; the compiled decoder is O(1) per bit |
+| `optimal-prefix-cost` | exponential in n: a *test oracle*, not an algorithm |
+| Hamming encode/decode | O(1) for 7 bits |
+
+## 10.14 Practical applications
+
+Huffman coding appears inside DEFLATE (`zip`, `gzip`, PNG) and JPEG; arithmetic coding and asymmetric numeral systems approach entropy more closely when probabilities are not powers of ½. Hamming codes and their descendants protect memory (ECC RAM); Reed–Solomon and LDPC codes protect discs, QR codes, and satellite links. Cross-entropy and KL divergence are the standard training losses of classifiers (Chapter 149), mutual information selects features, and entropy measures the strength of passwords and keys (Part XV).
+
+## 10.15 Alternatives and comparisons
+
+| Task | This chapter | Alternative |
+|---|---|---|
+| lossless compression | Huffman: optimal among symbol-by-symbol prefix codes | arithmetic coding, ANS (fractional bits per symbol); dictionary methods (LZ77/LZ78), which exploit repetition |
+| near-entropy coding | coding blocks of symbols (Exercise 5) | adaptive models |
+| error correction | Hamming(7,4): corrects 1 error | extended Hamming (detects 2, Exercise 6); BCH, Reed–Solomon; LDPC, turbo codes near capacity |
+| error detection only | parity or checksum | CRC (Chapter 156) |
+| divergence | KL (asymmetric, not a metric) | Jensen–Shannon (symmetric), total variation |
+
+## 10.16 Common mistakes
+
+* **Using the natural logarithm and calling the result bits.** Entropy in nats is log₂-entropy times ln 2. Say the unit.
+* **Evaluating 0 · log 0.** It is 0 by convention; the naive code raises an error or returns NaN (tested).
+* **Treating KL divergence as a distance.** It is not symmetric and does not satisfy the triangle inequality (tested for asymmetry).
+* **Believing Huffman achieves the entropy.** It achieves L < H + 1, and equals H only for dyadic probabilities (powers of ½). Coding *blocks* gets closer (Exercise 5).
+* **Calling Huffman "the" optimal code.** It is optimal among prefix codes for known independent symbols; optimal codes need not be unique, nor have the same lengths (Exercise 4).
+* **Prefix-free versus uniquely decodable.** Every prefix code is uniquely decodable, not conversely; McMillan's theorem says the lengths of any uniquely decodable code still satisfy Kraft, so nothing is lost by restricting to prefix codes.
+* **Comparing floats for equality.** Entropy identities hold up to rounding; use a stated tolerance, or exact rationals where logs are absent (as the Huffman optimality check does).
+* **Expecting Hamming(7,4) to detect two errors.** It *miscorrects* them silently (all 336 cases, tested). An extra overall parity bit (Exercise 6) detects them.
+* **Forgetting that rate matters.** Hamming(7,4) sends 7 bits for 4: its rate is 4/7, and capacity says how high a rate is possible at all.
+* **Not checking a code table.** A duplicated or prefix-violating codeword makes decoding ambiguous; the macro rejects it at compile time.
+
+## 10.17 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `entropy`, `kl-divergence`, `mutual-information`, `huffman-code`, `hamming-*`, `prefix-code-from-lengths` | **Functions.** Distributions and tables are runtime data. |
+| `check-prefix-code`, `prefix-trie`, `prefix-decoder-form`, `prefix-encoder-form` | **Functions** called by the macro. Keeping analysis and generation as functions lets tests run them on *runtime* tables (the 40 random Huffman codes) without any macro expansion. |
+| `define-prefix-code` | **Macro earns its keep:** (1) it analyzes the whole table *before the program runs* and reports the offending pair; (2) it generates code that is specialized to the table (a state machine with one state per tree node), which no function receiving the table as data can; (3) it defines two named functions. |
+| a macro for entropy or Hamming | **Not warranted.** |
+
+## 10.18 Exercises
+
+1. **(Beginner)** Compute by hand the entropy of a die that shows 1 with probability ½ and each other face with probability 1/10, then check with `entropy`.
+2. **(Beginner)** Prove H(X) ≤ log₂ n from Gibbs' inequality, using the identity D(p ‖ uniform) = log₂ n − H(p).
+3. **(Intermediate)** Build the Huffman tree for the frequencies 5, 2, 2, 1, 1 by hand and verify the 23-bit total.
+4. **(Intermediate)** Find a distribution that has two optimal prefix codes with *different* sets of lengths, and check with `optimal-prefix-cost`.
+5. **(Intermediate)** For a biased coin with P(heads) = 1/10, compute the Huffman average length *per symbol* when coding blocks of 1, 2, 3, and 4 coin flips, and compare with the entropy.
+6. **(Advanced)** Extend Hamming(7,4) with an overall parity bit to an (8,4) code that corrects any single error and **detects** any double error, and test it exhaustively.
+7. **(Advanced)** Compute the capacity of the binary erasure channel (each bit is replaced by an erasure symbol with probability ε) numerically from the definition and compare with 1 − ε.
+8. **(Advanced)** Show that cross-entropy H(p, q) = −Σ p log₂ q decomposes as H(p) + D(p ‖ q), and give a pair of distributions where D(p ‖ q) ≠ D(q ‖ p).
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 10.19 Further reading
+
+* Shannon, "A mathematical theory of communication," *Bell System Technical Journal* 27, 1948.
+* Huffman, "A method for the construction of minimum-redundancy codes," *Proceedings of the IRE* 40(9), 1952.
+* Hamming, "Error detecting and error correcting codes," *Bell System Technical Journal* 29(2), 1950.
+* Cover and Thomas, *Elements of Information Theory*.
+* MacKay, *Information Theory, Inference, and Learning Algorithms*.
+* Cormen, Leiserson, Rivest, and Stein, *Introduction to Algorithms*, the Huffman codes section.
+
+## 10.20 Chapter summary
+
+* Entropy is average surprise, in bits. Joint entropy, conditional entropy, mutual information, and KL divergence are linked by the chain rule and Gibbs' inequality, all of which are checked on random distributions.
+* Kraft's inequality says exactly which codeword lengths a prefix code can have; Huffman's algorithm builds an optimal prefix code, with average length in [H, H + 1), and its optimality is checked *exactly* against exhaustive search.
+* A noisy channel has a capacity, found here numerically as the peak of mutual information; Hamming(7,4) corrects any single error and is verified on all 128 single-error and 336 double-error cases.
+* A macro earns its place when it analyzes a table at compile time and generates a decoder specialized to it, with the analysis and generation kept in testable functions.
+
+---
+
+# End of Part I
+
+Part I built the toolkit of this book: **logic** (Chapters 2, 4, 6) as programs that compile and check themselves, **induction and recursion** (Chapter 3) with reproducible property testing, **sets and relations** (Chapter 5), **number theory** (Chapter 7) with invariant checking, **combinatorics** (Chapter 8) with enumerators, **probability** (Chapter 9) with exact spaces, and **information theory** (this chapter). The same pattern ran through all of them: functions do the work, a small macro is added only when it must bind names, control evaluation, or analyze input at compile time, and every claim is backed by a test that has itself been tested.
+
+Part II turns the lens on the language itself.
+
+---
+
+# Part II: Common Lisp as a Language Workbench
+
+Part I used a dozen Lisp forms to build logic, number theory, and probability. Part II turns the lens on the language itself, in the order a program meets it: **text** (the reader and printer), **evaluation** (symbols, packages, scope, closures), **abstraction** (functions, macros), **failure** (conditions), **structure** (CLOS, places, types), and **tooling** (testing, ASDF, `loop` and `format` as embedded languages). Each chapter keeps the book's discipline: it ends with a Macro Verdict, and every claim about the language that can be run, is run. Where a behavior depends on the implementation, the text says so; all runs are on SBCL 2.2.9.
+
+The test material for Part II comes from Part I: the random generators of Chapter 3, the formulas of Chapter 2, and the enumerators of Chapter 8 are the data that the reader, printer, and evaluator are tested on.
+
+---
+
+# Chapter 11: S-Expressions and the Reader
+
+## 11.1 Learning objectives
+
+* define S-expressions, and read and write dotted-pair, list, and vector notation fluently;
+* state the **print/read round trip** as a property, test it on random data, and explain every variable that can break it;
+* read untrusted text without executing code, interning unbounded symbols, or building circular structure;
+* extend the reader with a local readtable without affecting any other code;
+* write a small reader in Lisp itself and check it against the real one on random inputs.
+
+## 11.2 Motivation
+
+The reader is the first thing every Lisp program meets: it turns characters into objects, and the evaluator never sees text at all. That one design decision makes configuration files, data interchange, source code, and the REPL the *same* notation, so the tools for one work for all. It is also a security boundary, because `read` is powerful enough to run code, and an indifferent use of it on network input is a classic vulnerability.
+
+## 11.3 Intuitive explanation
+
+An **S-expression** (symbolic expression) is either an *atom* (a symbol, number, string, or character) or a *pair* of S-expressions. A list is a chain of pairs ending in `nil`. The **reader** turns text such as `(a (b c) . d)` into that structure; the **printer** does the reverse. The two are meant to be inverse to each other, and *how* they fail to be is the practical content of this chapter.
+
+```mermaid
+flowchart LR
+    subgraph "(a (b c) . d)"
+    P1["cons"] --> A["a"]
+    P1 --> P2["cons"]
+    P2 --> P3["cons"]
+    P3 --> B["b"]
+    P3 --> P4["cons"]
+    P4 --> C["c"]
+    P4 --> N1["nil"]
+    P2 --> D["d"]
+    end
+```
+
+## 11.4 Formal definition
+
+The subset of Common Lisp syntax used by the parser in §11.9, in BNF:
+
+```text
+sexp     ::= atom | list | quoted
+list     ::= "(" sexp* ")"  |  "(" sexp+ "." sexp ")"
+quoted   ::= "'" sexp                       -- shorthand for (quote sexp)
+atom     ::= integer | symbol | string
+integer  ::= [+-]? digit+
+string   ::= '"' (char | "\" char)* '"'
+symbol   ::= any other token not containing a delimiter
+delimiter::= whitespace | ( | ) | " | ; | '
+comment  ::= ";" up to the end of the line      -- ignored like whitespace
+```
+
+The **round-trip property.** Call an object *readable* if the printer can print it so that the reader can reconstruct an equivalent object. Under *matching* printer and reader settings, for every readable object x: `read(prin1(x))` is equivalent to x, where equivalence is `eql` on numbers, characters, and symbols, `string=` on strings, and elementwise on conses and vectors. The part of that sentence that matters is *matching settings*.
+
+## 11.5 Mathematical foundations
+
+* S-expressions are the **free algebra generated by atoms under `cons`**: every S-expression is an atom or `(cons a d)` for smaller S-expressions a and d, and distinct constructions give distinct objects. That is exactly what licenses *structural induction* (Chapter 3) and *structural recursion* over code and data.
+* `(a b c)` is notation for `(a . (b . (c . nil)))`; the printer always chooses the shortest form, so `(a . (b . (c)))` prints as `(A B C)`.
+* **Read is a partial left inverse of print:** `read ∘ print = identity` on readable objects, but `print ∘ read` is *not* the identity on text, since whitespace, comments, case, and notation (`'x` versus `(quote x)`) are forgotten.
+* Parsing the grammar above is **linear time**: one left-to-right pass with one-token lookahead (an LL(1) grammar; Chapter 116).
+* Reading is *recursive*, so nesting depth is bounded by the stack, and objects can be **circular** or **heavily shared** (`#1=` labels), so the size of what you read is not bounded by the size of the text.
+
+## 11.6 How it works: pseudocode
+
+```text
+PARSE(text):                     -- one S-expression, nothing after it
+    i ← 0
+    form ← READ-FORM();  skip whitespace and comments
+    if i < length(text): error "trailing input"
+    return form
+
+READ-FORM():
+    skip whitespace and comments
+    case the next character c of
+        end of input:  error "unexpected end of input"
+        "(":           return READ-LIST()
+        ")":           error "unexpected )"
+        "'":           consume it;  return (quote READ-FORM())
+        '"':           return READ-STRING()
+        otherwise:     token ← characters up to the next delimiter
+                       return an integer if token is one, else the symbol named by UPCASE(token)
+
+READ-LIST():                     -- after the "("
+    items ← empty
+    loop:
+        skip whitespace and comments
+        if next is ")":  consume it;  return items
+        if next is "." followed by a delimiter:
+            consume it;  tail ← READ-FORM();  skip;  expect ")";  return items . tail
+        append READ-FORM() to items
+```
+
+## 11.7 Common Lisp implementation: the round trip as a property
+
+`with-standard-io-syntax` rebinds every printer and reader variable to its standard value, which is the supported way to make printing and reading *match*. It also binds `*package*` to `CL-USER`, so the tests rebind it to `CS`.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(in-package :cs)
+
+(defun sexp-equal (a b)
+  "Structural equality: EQL on atoms, STRING= on strings, elementwise on conses and vectors."
+  (cond ((and (consp a) (consp b))
+         (and (sexp-equal (car a) (car b)) (sexp-equal (cdr a) (cdr b))))
+        ((and (stringp a) (stringp b)) (string= a b))
+        ((and (vectorp a) (vectorp b) (not (stringp a)) (not (stringp b)))
+         (and (= (length a) (length b)) (every #'sexp-equal a b)))
+        (t (eql a b))))
+
+(defun round-trip (object)
+  "Print OBJECT readably and read it back, under standard syntax, in package CS."
+  (with-standard-io-syntax
+    (let ((*package* (find-package :cs)))
+      (read-from-string (prin1-to-string object)))))
+
+(defparameter *symbol-pool*
+  (list 'foo 'bar 'baz :key :other nil t
+        (intern "Mixed Case" :cs) (intern "with space" :cs) (intern "1" :cs)
+        (intern "a;b" :cs) (intern "" :cs) (intern "x(y)" :cs) (intern "dot." :cs))
+  "Symbols that exercise the printer's escaping: case, spaces, numbers, delimiters.")
+
+(defparameter *string-pool*
+  (list "" "a" "hello world" "quote\"inside" "back\\slash" (format nil "line~%break")
+        "(parens)" "; not a comment" (coerce (list #\a (code-char 252) (code-char 955)) 'string)))
+
+(defparameter *character-pool*
+  (list #\a #\Space #\Newline #\( #\" #\\ (code-char 955)))
+
+(defparameter *float-pool*
+  (list 0d0 -0d0 0f0 -0f0 1.5d0 -2.25d0 0.125f0 3f0 1d10 1d-10 1f20 (/ 1d0 3) (float 1/3 1f0)
+        (expt 2d0 -1000)))
+
+(defun gen-atom ()
+  (lambda (rng)
+    (flet ((pick (list) (nth (random-below rng (length list)) list)))
+      (case (random-below rng 8)
+        (0 (- (random-below rng 2001) 1000))
+        (1 (pick (list (expt 10 30) (- (expt 2 70)) 0 1 -1)))
+        (2 (/ (- (random-below rng 41) 20) 8))                   ; ratios and integers
+        (3 (pick *float-pool*))
+        (4 (pick *string-pool*))
+        (5 (pick *character-pool*))
+        (t (pick *symbol-pool*))))))
+
+(defun gen-sexp (&optional (depth 3))
+  "A generator of random S-expressions: atoms, proper lists, dotted pairs, vectors."
+  (lambda (rng)
+    (labels ((sexp (d)
+               (if (zerop d)
+                   (funcall (gen-atom) rng)
+                   (case (random-below rng 6)
+                     ((0 5) (funcall (gen-atom) rng))
+                     ((1 2) (loop repeat (random-below rng 5) collect (sexp (1- d))))
+                     (3 (cons (sexp (1- d)) (funcall (gen-atom) rng)))
+                     (t (coerce (loop repeat (random-below rng 4) collect (sexp (1- d)))
+                                'simple-vector))))))
+      (sexp depth))))
+
+(deftest test-sexp-equal
+  (check (sexp-equal '(a (b "c") #(1 2) . d) '(a (b "c") #(1 2) . d)))
+  (check (not (sexp-equal '(a b) '(a b c))))
+  (check (not (sexp-equal 1 1.0)))
+  (check (not (sexp-equal 0.0 -0.0)))
+  (check (not (sexp-equal "ab" #(#\a #\b))))
+  (check (sexp-equal "" ""))
+  ;; vectors of different length are different (EVERY alone would stop at the shorter one)
+  (check (not (sexp-equal #(1 2) #(1 2 3))))
+  (check (not (sexp-equal #(1 2 3) #(1 2))))
+  (check (sexp-equal #() #()))
+  (check (not (sexp-equal #() #(1)))))
+
+(deftest test-the-round-trip-property
+  ;; 300 random S-expressions survive print then read, EVEN with pretty printing
+  ;; that inserts line breaks at a narrow right margin: whitespace is not significant.
+  (let ((*property-trials* 300))
+    (check (for-all ((x (gen-sexp 3)))
+             (sexp-equal x (round-trip x))))
+    (check (for-all ((x (gen-sexp 3)))
+             (sexp-equal x (with-standard-io-syntax
+                             (let ((*package* (find-package :cs))
+                                   (*print-pretty* t)
+                                   (*print-right-margin* 20))
+                               (read-from-string (prin1-to-string x))))))))
+  ;; The notation is canonical on the way out: the printer chooses the shortest form
+  (check (equal (with-standard-io-syntax (prin1-to-string (read-from-string "(a . (b . (c)))")))
+                "(A B C)"))
+  (check (equal (read-from-string "(a . (b . (c)))") '(a b c)))
+  ;; and many texts read to the same object (print o read is not the identity on text)
+  (check (equal (read-from-string "(  A   b ; comment
+                                      c )")
+                (read-from-string "(a b c)")))
+  (check (equal (read-from-string "'x") '(quote x)))
+  (check (equal (read-from-string "#'car") '(function car))))
+```
+
+## 11.8 The traps, each one a failing example
+
+A round trip fails when printing and reading disagree about *something*. Each test below demonstrates one disagreement and then its fix.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(deftest test-trap-princ-is-not-readable
+  ;; PRINC prints for people (no escapes). PRIN1 prints for the reader.
+  (let ((string "a\"b") (symbol (intern "x y" :cs)))
+    (check (string= (princ-to-string string) "a\"b"))
+    (check (not (sexp-equal string (read-from-string (princ-to-string string)))))
+    (check (string= (prin1-to-string string) "\"a\\\"b\""))
+    (check (sexp-equal string (read-from-string (prin1-to-string string))))
+    (check (not (eq symbol (read-from-string (princ-to-string symbol)))))
+    (check (eq symbol (read-from-string (prin1-to-string symbol))))))
+
+(deftest test-trap-package
+  ;; A symbol printed WITHOUT a package prefix is read into whatever package is current.
+  (let ((other (make-package "CH11-OTHER" :use '(:common-lisp))))
+    (unwind-protect
+         (let ((text (let ((*package* (find-package :cs))) (prin1-to-string 'foo))))
+           (check (string= text "FOO"))
+           (check (eq (let ((*package* (find-package :cs))) (read-from-string text)) 'foo))
+           (check (not (eq (let ((*package* other)) (read-from-string text)) 'foo)))
+           ;; Fix: print with the KEYWORD package current, so every symbol is qualified
+           (let ((qualified (let ((*package* (find-package :keyword))) (prin1-to-string 'foo))))
+             (check (string= qualified "CS::FOO"))
+             (check (eq (let ((*package* other)) (read-from-string qualified)) 'foo))))
+      (delete-package other))))
+
+(deftest test-trap-float-format
+  ;; A double-float printed under one default float format and read under another
+  ;; becomes a different number of a different type.
+  (let ((text (let ((*read-default-float-format* 'double-float)) (prin1-to-string 0.1d0))))
+    (check (string= text "0.1"))
+    (check (eql (let ((*read-default-float-format* 'double-float)) (read-from-string text)) 0.1d0))
+    (check (eql (let ((*read-default-float-format* 'single-float)) (read-from-string text)) 0.1f0))
+    (check (not (eql 0.1f0 0.1d0))))
+  ;; Under standard syntax the exponent marker is always printed, so the text is unambiguous
+  (check (string= (with-standard-io-syntax (prin1-to-string 0.1d0)) "0.1d0")))
+
+(deftest test-trap-numeric-bases
+  (check (string= (let ((*print-base* 16)) (prin1-to-string 255)) "FF"))
+  (check (symbolp (read-from-string "FF")))                                ; text FF is a SYMBOL...
+  (check (= (let ((*read-base* 16)) (read-from-string "FF")) 255))         ; ...unless the base matches
+  (check (string= (let ((*print-base* 16) (*print-radix* t)) (prin1-to-string 255)) "#xFF"))
+  (check (= (read-from-string "#xFF") 255)))
+
+(deftest test-trap-case
+  ;; Printing in lower case is harmless: the reader folds to upper case again...
+  (check (eq (read-from-string (let ((*print-case* :downcase)) (prin1-to-string 'foo))) 'foo))
+  (check (string= (let ((*print-case* :downcase)) (prin1-to-string 'foo)) "foo"))
+  ;; ...but a mixed-case symbol needs bars, which PRIN1 supplies
+  (check (string= (prin1-to-string (intern "Mixed" :cs)) "|Mixed|")))
+
+(deftest test-trap-identity-and-sharing
+  ;; Uninterned symbols: the text names no particular object, so each reading is a NEW symbol.
+  (let* ((g (gensym "G")) (x (list g g)))
+    (let ((y (read-from-string (let ((*print-circle* nil)) (prin1-to-string x)))))
+      (check (string= (symbol-name (first y)) (symbol-name g)))
+      (check (not (eq (first y) (second y)))))                  ; sharing was lost
+    ;; *PRINT-CIRCLE* writes #1= labels, so sharing survives (within ONE reading)
+    (let* ((text (let ((*print-circle* t)) (prin1-to-string x)))
+           (y (read-from-string text)))
+      (check (search "#1=" text))
+      (check (eq (first y) (second y)))
+      (check (not (eq (first y) g)))))
+  ;; Circular structure needs *PRINT-CIRCLE* too, and comes back circular
+  (let ((cycle (list 1 2)))
+    (setf (cddr cycle) cycle)
+    (let ((y (read-from-string (let ((*print-circle* t)) (prin1-to-string cycle)))))
+      (check (eq (cddr y) y))
+      (check (equal (list (first y) (second y) (third y)) '(1 2 1))))))
+
+(defclass unreadable-demo () ()
+  (:documentation "An object with no readable printed representation."))
+
+(deftest test-trap-unreadable-objects
+  ;; With *PRINT-READABLY* the printer refuses objects that cannot be read back. The value of
+  ;; the printing call is RETURNED, never discarded: the compiler knows PRIN1-TO-STRING has no
+  ;; side effects and DELETES a call whose result is unused, so the error would never happen.
+  (flet ((refused-p (object)
+           (eq :refused (handler-case (let ((*print-readably* t)) (prin1-to-string object))
+                          (print-not-readable () :refused)))))
+    (check (refused-p #'car))
+    (check (refused-p (make-instance 'unreadable-demo)))
+    (check (refused-p *standard-output*))
+    (check (not (refused-p 42))))
+  ;; Without it, the output is a text no reader can accept
+  (check (search "#<" (prin1-to-string #'car)))
+  (check (handler-case (progn (read-from-string "#<FUNCTION CAR>") nil) (error () t)))
+  ;; IMPLEMENTATION-SPECIFIC (observed on SBCL 2.2.9): a hash table is printed readably as
+  ;; #.(MAKE-HASH-TABLE), an extension that only reads back when *READ-EVAL* is true, which
+  ;; is exactly the setting the untrusted reader of the next section turns off.
+  (let ((text (let ((*print-readably* t)) (prin1-to-string (make-hash-table)))))
+    (check (search "#." text))
+    (check (hash-table-p (let ((*read-eval* t)) (read-from-string text))))
+    (check (handler-case (let ((*read-eval* nil)) (read-from-string text) nil) (error () t)))))
+```
+
+## 11.9 Reading untrusted input
+
+`read` is not a parser for data; it is part of the language, and five of its features are dangerous on untrusted text:
+
+1. **`#.` evaluates a form at read time.** Binding `*read-eval*` to `nil` forbids it.
+2. **Interning.** Every new symbol read is interned in the current package and stays there, so an attacker who sends a million distinct symbols fills memory permanently. Reading into a throwaway package that is **deleted afterwards** frees them. *But a scratch package is not enough:* a keyword (`:name`) is always interned in `KEYWORD`, and `somepackage::name` is interned in `somepackage`, both permanently and both outside the scratch package.
+3. **Size is not bounded by length.** `#1=(a . #1#)` is a circular list in nine characters, and a few nested `#n=` labels build a structure of exponential size (the reader's "billion laughs"), either of which hangs any later walk over the result.
+4. **Allocation by numeric argument.** `#1000000000(0)` allocates a vector of a billion elements from fifteen characters of text, and `#1000000000*1` a bit vector of the same length. The allocation happens inside the reader, *before* any size check on the result could run.
+5. **Constructor calls.** `#S(name ...)` calls a structure constructor with attacker-chosen arguments.
+
+The defenses are therefore a **restricted readtable** (a copy of the standard one) in which the colon is a terminating macro character that signals an error, `#S` is refused, and the numeric argument of `#(` and `#*` is capped; plus `*read-eval*` off, a deleted scratch package, a node budget, and a depth limit. The `with-` macro below establishes all of that as a *scope with guaranteed cleanup*, the same shape as `with-open-file`: it must bind a variable the caller names and run cleanup around the caller's body, which is what justifies a macro. The function that uses it converts every symbol to its name (a string) *before* the scratch package is deleted, requires **exactly one** form in the text, and returns plain data.
+
+The price of forbidding colons is that keywords are not accepted in untrusted input: a protocol that needs names should use strings or plain symbols.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(defvar *untrusted-max-length* 100000 "Longest input text accepted, in characters.")
+(defvar *untrusted-node-budget* 100000 "Most conses, atoms and vector elements visited.")
+(defvar *untrusted-max-depth* 200 "Deepest nesting accepted.")
+(defvar *untrusted-max-vector-length* 1000 "Largest numeric argument of #( and #*.")
+
+(defun make-untrusted-readtable ()
+  "A copy of the STANDARD readtable that refuses package markers (colons) and #S, and caps the
+numeric argument of #( and #* so that the reader cannot be made to allocate on demand."
+  (let ((readtable (copy-readtable nil)))
+    ;; A TERMINATING macro character ends a token even in the middle of one, so a:b and a::b
+    ;; stop at the colon, and a leading colon (a keyword) is refused as well.
+    (set-macro-character #\: (lambda (stream char)
+                               (declare (ignore stream char))
+                               (error "Package markers (colons) are not allowed in untrusted input"))
+                         nil readtable)
+    (set-dispatch-macro-character #\# #\S
+                                  (lambda (stream sub-char argument)
+                                    (declare (ignore stream sub-char argument))
+                                    (error "#S is not allowed in untrusted input"))
+                                  readtable)
+    (dolist (sub-char '(#\( #\*))
+      (let ((original (get-dispatch-macro-character #\# sub-char readtable))
+            (sub-char sub-char))
+        (set-dispatch-macro-character
+         #\# sub-char
+         (lambda (stream sub argument)
+           (when (and argument (> argument *untrusted-max-vector-length*))
+             (error "The numeric argument ~D of #~A exceeds the limit of ~D"
+                    argument sub-char *untrusted-max-vector-length*))
+           (funcall original stream sub argument))
+         readtable)))
+    readtable))
+
+(defmacro with-untrusted-reader ((package-variable) &body body)
+  "Run BODY with standard syntax, the restricted readtable, *READ-EVAL* off, and *PACKAGE* bound
+to a fresh scratch package (also bound to PACKAGE-VARIABLE) that is DELETED afterwards, even if
+BODY exits by error."
+  `(let ((,package-variable
+           (make-package (symbol-name (gensym "UNTRUSTED")) :use '(:common-lisp))))
+     (declare (ignorable ,package-variable))
+     (unwind-protect
+          (with-standard-io-syntax
+            (let ((*read-eval* nil)
+                  (*readtable* (make-untrusted-readtable))
+                  (*package* ,package-variable))
+              ,@body))
+       (delete-package ,package-variable))))
+
+(defun sanitize-data (object &key (budget *untrusted-node-budget*) (max-depth *untrusted-max-depth*))
+  "A copy of OBJECT in which every symbol except NIL and T is replaced by its name, a string.
+Signals an error if more than BUDGET nodes are visited (circular or exponentially shared
+structure) or the nesting exceeds MAX-DEPTH, or if OBJECT contains anything but conses,
+simple vectors, numbers, characters, strings and symbols."
+  (let ((visited 0))
+    (labels ((tick ()
+               (when (> (incf visited) budget)
+                 (error "Untrusted data exceeds the node budget: circular or enormous")))
+             (walk (x depth)
+               (tick)
+               (when (> depth max-depth)
+                 (error "Untrusted data nests deeper than ~D" max-depth))
+               (cond ((consp x)
+                      (let ((items '()) (tail x))
+                        (loop while (consp tail)
+                              do (push (walk (car tail) (1+ depth)) items)
+                                 (setf tail (cdr tail))
+                                 (tick))
+                        (nreconc items (if (null tail) nil (walk tail (1+ depth))))))
+                     ((null x) nil)
+                     ((eq x t) t)
+                     ((symbolp x) (symbol-name x))
+                     ((stringp x) (copy-seq x))
+                     ((or (numberp x) (characterp x)) x)
+                     ((simple-vector-p x)
+                      (map 'simple-vector (lambda (e) (walk e (1+ depth))) x))
+                     (t (error "Unsupported datum in untrusted input: ~S" x)))))
+      (walk object 0))))
+
+(defun read-untrusted-data (string &key (max-length *untrusted-max-length*))
+  "Read EXACTLY ONE S-expression from STRING as plain data. Symbols other than NIL and T come
+back as strings. No code is run, no symbol is interned in a lasting package, no large object is
+allocated on request, and the size is bounded."
+  (when (> (length string) max-length)
+    (error "Input of ~D characters exceeds the limit of ~D" (length string) max-length))
+  (with-untrusted-reader (scratch)
+    (multiple-value-bind (object end) (read-from-string string)
+      (let ((marker (list :end)))
+        (unless (eq marker (read-from-string string nil marker :start end))
+          (error "Untrusted input contains more than one form")))
+      (sanitize-data object))))
+
+(defun scratch-packages-p ()
+  "True if any scratch package left by WITH-UNTRUSTED-READER still exists."
+  (some (lambda (p) (let ((name (package-name p)))
+                      (and (>= (length name) 9) (string= "UNTRUSTED" name :end2 9))))
+        (list-all-packages)))
+
+(deftest test-reading-untrusted-input
+  ;; Ordinary data comes through as plain data
+  (check (equal (read-untrusted-data "(1 2.5 \"s\" (nested foo) . bar)")
+                '(1 2.5 "s" ("NESTED" "FOO") . "BAR")))
+  (check (equalp (read-untrusted-data "#(1 foo \"x\")") #(1 "FOO" "x")))
+  (check (equal (read-untrusted-data "(t nil car)") '(t nil "CAR")))
+  (check (null (read-untrusted-data "()")))
+  (check (equal (read-untrusted-data "  (a ; comment
+                                         b)  ") '("A" "B")))
+  (check (equal (read-untrusted-data "(#:uninterned 1)") '("UNINTERNED" 1)))
+  (check (equal (read-untrusted-data "\"a:b\"") "a:b"))               ; colons inside strings are fine
+  ;; (1) #. is refused, and the form is NOT evaluated
+  (check (handler-case (progn (read-untrusted-data "#.(setf cs::*untrusted-max-depth* 1)") nil)
+           (error () t)))
+  (check (= *untrusted-max-depth* 200))
+  ;; (2) Interning: plain symbols vanish with the scratch package ...
+  (read-untrusted-data "(zz-unique-leak-symbol-11 1)")
+  (check (null (find-symbol "ZZ-UNIQUE-LEAK-SYMBOL-11" :cs)))
+  (check (not (scratch-packages-p)))
+  ;; ... and keywords and package-qualified names are REFUSED before anything is interned.
+  ;; (An earlier version of this reader let both through; see the Verification Record.)
+  (check (handler-case (progn (read-untrusted-data "(:zz-keyword-leak 1)") nil) (error () t)))
+  (check (null (find-symbol "ZZ-KEYWORD-LEAK" :keyword)))
+  (check (handler-case (progn (read-untrusted-data "(cs::zz-qualified-leak 1)") nil) (error () t)))
+  (check (handler-case (progn (read-untrusted-data "(a cs:zz-qualified-leak)") nil) (error () t)))
+  (check (null (find-symbol "ZZ-QUALIFIED-LEAK" :cs)))
+  (check (handler-case (progn (read-untrusted-data "zz:b") nil) (error () t)))   ; trailing colon form
+  (check (not (scratch-packages-p)))
+  ;; ... even when reading FAILS part-way
+  (check (handler-case (read-untrusted-data "(unterminated zz-unique-leak-symbol-12") (error () t)))
+  (check (null (find-symbol "ZZ-UNIQUE-LEAK-SYMBOL-12" :cs)))
+  (check (not (scratch-packages-p)))
+  ;; The caller's reader state is untouched
+  (check *read-eval*)
+  (check (null (get-macro-character #\:)))                            ; the standard colon is not a macro
+  ;; (3) Circular structure and sharing bombs are rejected, not walked forever
+  (check (handler-case (progn (read-untrusted-data "#1=(a . #1#)") nil) (error () t)))      ; cdr cycle
+  (check (handler-case (progn (read-untrusted-data "#1=(a #1#)") nil) (error () t)))        ; car cycle
+  (check (handler-case
+             (progn (read-untrusted-data
+                     (format nil "(#0=(a a) ~{#~D=(#~D# #~D#)~^ ~})"
+                             (loop for k from 1 to 24
+                                   append (list k (1- k) (1- k)))))
+                    nil)
+           (error () t)))                                                     ; 2^24 leaves
+  ;; (4) Allocation on request: refused BEFORE the vector is built
+  (check (search "numeric argument"
+                 (handler-case (read-untrusted-data "#1000000000(0)") (error (e) (princ-to-string e)))))
+  (check (search "numeric argument"
+                 (handler-case (read-untrusted-data "#1000000000*1") (error (e) (princ-to-string e)))))
+  (check (equalp (read-untrusted-data "#3(a)") #("A" "A" "A")))     ; small arguments are fine
+  (check (equalp (read-untrusted-data "#()") #()))
+  ;; (5) Constructor syntax
+  ;; (the message must be OUR refusal: the standard #S also fails on an unknown structure
+  ;; name, with a message that happens to quote the text "#S")
+  (check (search "not allowed in untrusted input"
+                 (handler-case (read-untrusted-data "#S(foo)") (error (e) (princ-to-string e)))))
+  (check (search "not allowed in untrusted input"
+                 (handler-case (read-untrusted-data "(a #s(foo 1))") (error (e) (princ-to-string e)))))
+  ;; Length, nesting and form-count limits
+  (check (handler-case (progn (read-untrusted-data (make-string 100001 :initial-element #\a)) nil)
+           (error () t)))
+  (check (handler-case
+             (progn (read-untrusted-data (concatenate 'string
+                                                      (make-string 300 :initial-element #\()
+                                                      (make-string 300 :initial-element #\))))
+                    nil)
+           (error () t)))
+  (check (equal (read-untrusted-data "(((a)))") '((("A")))))
+  (check (handler-case (progn (read-untrusted-data "a b") nil) (error () t)))      ; two forms
+  (check (handler-case (progn (read-untrusted-data "") nil) (error () t)))
+  ;; Unsupported objects (here, a pathname from #P syntax) are refused
+  (check (handler-case (progn (read-untrusted-data "#P\"/etc/passwd\"") nil) (error () t))))
+```
+
+## 11.10 Extending the reader: a local readtable
+
+A **reader macro** is a function the reader calls when it meets a particular character. It receives the stream and returns the object to use in place of the text. Here `{:a 1 :b 2}` reads as an association list. The change is made in a **copy** of the standard readtable and is active only while it is bound to `*readtable*`; the test shows that the global syntax is untouched.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(defun read-alist-literal (stream char)
+  "Reader macro function for {key value key value ...}: returns ((key . value) ...)."
+  (declare (ignore char))
+  (let ((items (read-delimited-list #\} stream t)))
+    (unless (evenp (length items))
+      (error "Odd number of items in an alist literal: ~S" items))
+    (loop for (key value) on items by #'cddr
+          collect (cons key value))))
+
+(defun make-alist-readtable ()
+  "A copy of the STANDARD readtable in which { introduces an alist literal."
+  (let ((readtable (copy-readtable nil)))
+    (set-macro-character #\{ #'read-alist-literal nil readtable)
+    ;; } must end a token and signal an error if it appears alone, exactly like )
+    (set-macro-character #\} (get-macro-character #\) nil) nil readtable)
+    readtable))
+
+(defun read-with-alist-literals (string)
+  (let ((*readtable* (make-alist-readtable)))
+    (read-from-string string)))
+
+(deftest test-a-local-readtable
+  (check (equal (read-with-alist-literals "{:a 1 :b 2}") '((:a . 1) (:b . 2))))
+  (check (null (read-with-alist-literals "{}")))
+  (check (equal (read-with-alist-literals "{:a {:b 1} :c (1 2)}") '((:a . ((:b . 1))) (:c . (1 2)))))
+  (check (equal (read-with-alist-literals "(x {:k 1} y)") '(x ((:k . 1)) y)))
+  (check (handler-case (progn (read-with-alist-literals "{:a 1 :b}") nil) (error () t)))
+  (check (handler-case (progn (read-with-alist-literals "}") nil) (error () t)))
+  ;; The standard readtable is untouched: { is an ordinary constituent character there
+  (check (null (get-macro-character #\{ nil)))
+  (let ((symbol (read-from-string "{a")))
+    (check (symbolp symbol))
+    (check (string= (symbol-name symbol) "{A")))
+  (check (null (get-macro-character #\{)))                          ; the CURRENT readtable too
+  ;; Printing is not the inverse: the printer knows nothing of the literal
+  (check (string= (let ((*print-pretty* nil)) (prin1-to-string (read-with-alist-literals "{:a 1}")))
+                  "((:A . 1))")))
+```
+
+## 11.11 A reader written in Lisp: parsing S-expressions ourselves
+
+The parser below implements the grammar of §11.4 by recursive descent. It is small enough to read in one sitting, and it can be tested against the real reader on random input, which makes it a good exercise in specifying a language and checking an implementation against an oracle. The condition carries the *position* and a *reason*, so errors point at the text.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(define-condition sexp-syntax-error (error)
+  ((position :initarg :position :reader sexp-error-position)
+   (reason :initarg :reason :reader sexp-error-reason))
+  (:report (lambda (condition stream)
+             (format stream "S-expression syntax error at character ~D: ~A"
+                     (sexp-error-position condition) (sexp-error-reason condition)))))
+
+(defun parse-sexp (string &key (package *package*))
+  "Parse exactly one S-expression from STRING in the subset of section 11.4: integers, symbols
+(case-folded to upper case and interned in PACKAGE), strings, lists, dotted pairs, 'x, and
+; comments. Signals SEXP-SYNTAX-ERROR on anything else, including trailing input."
+  (let ((i 0) (n (length string)))
+    (labels ((fail (reason) (error 'sexp-syntax-error :position i :reason reason))
+             (whitespace-p (c) (member c '(#\Space #\Tab #\Newline #\Return)))
+             (delimiter-p (c) (or (whitespace-p c) (member c '(#\( #\) #\" #\; #\'))))
+             (skip ()
+               (loop while (< i n)
+                     do (let ((c (char string i)))
+                          (cond ((whitespace-p c) (incf i))
+                                ((char= c #\;)
+                                 (loop while (and (< i n) (char/= (char string i) #\Newline))
+                                       do (incf i)))
+                                (t (return))))))
+             (token ()
+               (let ((start i))
+                 (loop while (and (< i n) (not (delimiter-p (char string i)))) do (incf i))
+                 (subseq string start i)))
+             (atom-for (token)
+               (when (or (char= (char token 0) #\#) (find #\| token) (find #\\ token))
+                 (fail (format nil "unsupported syntax in token ~S" token)))
+               (handler-case (parse-integer token)
+                 (error () (intern (string-upcase token) package))))
+             (read-string ()
+               (incf i)                                   ; the opening quote
+               (let ((out (make-string-output-stream)))
+                 (loop
+                   (when (>= i n) (fail "unterminated string"))
+                   (let ((c (char string i)))
+                     (incf i)
+                     (cond ((char= c #\") (return (get-output-stream-string out)))
+                           ((char= c #\\)
+                            (when (>= i n) (fail "unterminated string"))
+                            (write-char (char string i) out)
+                            (incf i))
+                           (t (write-char c out)))))))
+             (dot-here-p ()
+               (and (< i n) (char= (char string i) #\.)
+                    (or (= (1+ i) n) (delimiter-p (char string (1+ i))))))
+             (read-list ()
+               (incf i)                                   ; the opening paren
+               (let ((items '()))
+                 (loop
+                   (skip)
+                   (when (>= i n) (fail "unterminated list"))
+                   (cond ((char= (char string i) #\))
+                          (incf i)
+                          (return (nreverse items)))
+                         ((dot-here-p)
+                          (when (null items) (fail "a dot needs a form before it"))
+                          (incf i)
+                          (let ((tail (read-form)))
+                            (skip)
+                            (unless (and (< i n) (char= (char string i) #\)))
+                              (fail "expected ) after the form following a dot"))
+                            (incf i)
+                            (return (nreconc items tail))))
+                         (t (push (read-form) items))))))
+             (read-form ()
+               (skip)
+               (when (>= i n) (fail "unexpected end of input"))
+               (let ((c (char string i)))
+                 (cond ((char= c #\() (read-list))
+                       ((char= c #\)) (fail "unexpected )"))
+                       ((char= c #\') (incf i) (list 'quote (read-form)))
+                       ((char= c #\") (read-string))
+                       (t (atom-for (token)))))))
+      (let ((form (read-form)))
+        (skip)
+        (when (< i n) (fail "unexpected input after the first form"))
+        form))))
+
+(defun gen-simple-sexp (&optional (depth 3))
+  "A generator of S-expressions within the parser's subset."
+  (let ((symbols '(foo bar-baz a1 x* +op 1+ nil t))
+        (strings (list "" "a" "hello world" "quote\"inside" "back\\slash" "(parens)")))
+    (lambda (rng)
+      (labels ((pick (list) (nth (random-below rng (length list)) list))
+               (atom* ()
+                 (case (random-below rng 3)
+                   (0 (- (random-below rng 201) 100))
+                   (1 (pick symbols))
+                   (t (pick strings))))
+               (sexp (d)
+                 (if (zerop d)
+                     (atom*)
+                     (case (random-below rng 5)
+                       (0 (atom*))
+                       ((1 2) (loop repeat (random-below rng 5) collect (sexp (1- d))))
+                       (3 (list 'quote (sexp (1- d))))
+                       (t (cons (sexp (1- d)) (let ((tail (atom*))) tail)))))))
+        (sexp depth)))))
+
+(defun parse-outcome (string)
+  "(:value x) or (:error position) for PARSE-SEXP on STRING, in package CS."
+  (handler-case (list :value (parse-sexp string :package (find-package :cs)))
+    (sexp-syntax-error (condition) (list :error (sexp-error-position condition)))))
+
+(deftest test-our-reader-against-the-real-one
+  ;; Hand-written inputs: whitespace, comments, quote, dotted pairs, escapes
+  (dolist (text '("42" "-7" "+5" "foo" "FOO" "(a b c)" "(a . b)" "(a . (b . (c)))" "()" "( )"
+                  "'x" "''x" "'(a b)" "(a 'b)" "\"hello\"" "\"a\\\"b\"" "\"back\\\\slash\""
+                  "  (a   b ; a comment
+                        c)  " "; leading comment
+                        (x)" "(1+ x*)" "(a (b (c (d))))" "(a . ())" "(a .b)" "(a . .b)"))
+    (let ((ours (parse-outcome text))
+          (theirs (with-standard-io-syntax (let ((*package* (find-package :cs)))
+                                             (read-from-string text)))))
+      (check (eq (first ours) :value))
+      (check (sexp-equal (second ours) theirs))))
+  ;; Random inputs: print with the real printer, parse with ours, compare with the original
+  (let ((*property-trials* 300))
+    (check (for-all ((x (gen-simple-sexp 3)))
+             (let ((text (with-standard-io-syntax
+                           (let ((*package* (find-package :cs))) (prin1-to-string x)))))
+               (sexp-equal x (second (parse-outcome text))))))
+    ;; ... and with pretty printing, which adds newlines and indentation
+    (check (for-all ((x (gen-simple-sexp 3)))
+             (let ((text (with-standard-io-syntax
+                           (let ((*package* (find-package :cs))
+                                 (*print-pretty* t) (*print-right-margin* 15))
+                             (prin1-to-string x)))))
+               (sexp-equal x (second (parse-outcome text))))))))
+
+(deftest test-our-reader-errors
+  ;; Each malformed input is rejected with the character position where it went wrong
+  (check (equal (parse-outcome "") '(:error 0)))
+  (check (equal (parse-outcome "(a b") '(:error 4)))
+  (check (equal (parse-outcome ")") '(:error 0)))
+  (check (equal (parse-outcome "(a . )") '(:error 5)))
+  (check (equal (parse-outcome "(. a)") '(:error 1)))
+  (check (equal (parse-outcome "(a . b c)") '(:error 7)))
+  (check (equal (parse-outcome "\"abc") '(:error 4)))
+  (check (equal (parse-outcome "a b") '(:error 2)))
+  (check (equal (parse-outcome "'") '(:error 1)))
+  (check (eq (first (parse-outcome "#x10")) :error))                     ; unsupported syntax
+  (check (eq (first (parse-outcome "|a b|")) :error))
+  (check (eq (first (parse-outcome "a\\ b")) :error))
+  ;; The real reader ALSO rejects the unbalanced ones (it signals END-OF-FILE or READER-ERROR)
+  (dolist (text '("(a b" ")" "(a . )" "\"abc" "'"))
+    (check (handler-case (progn (read-from-string text) nil) (error () t))))
+  ;; The condition carries data, not just a message
+  (let ((condition (handler-case (parse-sexp "(a b") (sexp-syntax-error (c) c))))
+    (check (= (sexp-error-position condition) 4))
+    (check (search "unterminated" (sexp-error-reason condition)))
+    (check (search "character 4" (princ-to-string condition)))))
+```
+
+### Reading several forms, and where the reader stopped
+
+`read-from-string` returns a second value, the index where it stopped, so a text with many forms can be read in a loop. `read` on a stream does the same, and `with-input-from-string` turns a string into a stream.
+
+```lisp
+;;; [tested] lisp/ch11-reader.lisp
+(defun read-all-forms (string)
+  "Every form in STRING, read with the standard reader, in order."
+  (with-standard-io-syntax
+    (let ((*package* (find-package :cs)) (*read-eval* nil) (end (list :end)))
+      (with-input-from-string (stream string)
+        (loop for form = (read stream nil end)
+              until (eq form end)
+              collect form)))))
+
+(deftest test-reading-many-forms
+  (check (equal (read-all-forms "(a) b ; comment
+                                  \"c\" 42") '((a) b "c" 42)))
+  (check (null (read-all-forms "")))
+  (check (null (read-all-forms "; only a comment")))
+  ;; the second value of READ-FROM-STRING is the position where reading stopped
+  (multiple-value-bind (form position) (read-from-string "(a b) (c d)")
+    (check (equal form '(a b)))
+    ;; Whether the single whitespace character after the form is consumed is up to the
+    ;; implementation: SBCL reports 6, an implementation that leaves it would report 5.
+    (check (<= 5 position 6))
+    (check (equal (read-from-string "(a b) (c d)" t nil :start position) '(c d))))
+  ;; The standard reader reads only the FIRST form; PARSE-SEXP insists on exactly one
+  (check (equal (read-from-string "a b") 'a))
+  (check (eq (first (parse-outcome "a b")) :error))
+  ;; End of input is an error unless you ask for a value instead
+  (check (handler-case (progn (read-from-string "") nil) (end-of-file () t)))
+  (check (eq (read-from-string "" nil :nothing) :nothing))
+  ;; Whitespace handling: READ-PRESERVING-WHITESPACE leaves the delimiter in the stream
+  (with-input-from-string (stream "abc def")
+    (check (eq (read-preserving-whitespace stream) 'abc))
+    (check (eql (read-char stream) #\Space))))
+```
+
+## 11.12 Correctness
+
+* **Round trip.** The property holds on 300 random S-expressions (including symbols needing bars, empty symbols, strings with quotes, backslashes, newlines and non-ASCII characters, ratios, both float formats, signed zeros, big integers, dotted pairs, and vectors), with and without pretty printing. This is *evidence*; the underlying fact is the standard's requirement that `prin1` output be readable under standard syntax.
+* **Each trap is demonstrated**, not merely described: `princ`, the package, the float format, the numeric base, case, identity and sharing, and unreadable objects.
+* **The parser** implements the grammar of §11.4: each function corresponds to a nonterminal. It is checked against the real reader on 23 hand-written inputs and on 600 random ones, and against the *errors* the real reader signals on the unbalanced ones. Where the two *should* differ (it parses exactly one form; the real reader takes the first), the tests state the difference.
+* **Untrusted reading.** The guarantees are: no evaluation (`*read-eval*` off, and the setting of a global variable by `#.` is checked not to happen), no lasting interned symbols (checked with `find-symbol` after success *and* after failure, for plain symbols, keywords, and package-qualified names), the scratch package is always deleted (checked by scanning `list-all-packages`), no allocation on request (a `#1000000000(0)` is refused before the vector is built), and size and depth are bounded (tests with a cdr cycle, a car cycle, a 2²⁴-leaf sharing bomb, 100,001 characters, and 300 levels of nesting). **An earlier version of this reader failed the keyword and package-qualified checks** (it let `:name` and `cs::name` through to lasting packages); the Verification Record describes how that was found.
+* **What is not covered:** the stack-exhaustion behavior of very deep input is implementation-specific (a depth limit stops it before the reader would, but only *after* reading: `read` itself still recurses, so the input-length limit is the first line of defense); readtable-case other than the standard `:upcase`; and `*read-default-float-format*` values other than `single-float` and `double-float`.
+
+## 11.13 Complexity
+
+| Operation | Cost |
+|---|---|
+| `read`, `prin1`, `parse-sexp` | O(n) in the text length |
+| `sanitize-data` | O(nodes), with a budget; the budget makes *adversarial* input cost bounded too |
+| symbol interning | O(length of the name) expected (hash lookup in the package) |
+| `sexp-equal` | O(size of the smaller structure); **does not terminate on circular input** |
+
+Reading allocates one cons per list element; printing allocates a string. Reading is recursive in the *nesting* of the text but iterative along a list in our parser, as in most readers.
+
+## 11.14 Practical applications
+
+Configuration and data files in `.lisp` or `.sexp` form; saving and restoring program state (provided the round-trip conditions hold); source code itself (the compiler reads it with the same reader, Chapter 12); protocols such as SMTP-era *S-expression* formats and SPKI/SDSI certificates; REPL interaction; reading of test data in this book's own tools (`tools/run.lisp` reads `MANIFEST.sexp` with `read`).
+
+## 11.15 Alternatives and comparisons
+
+| Format | Strengths | Weaknesses |
+|---|---|---|
+| S-expressions with `read` | native, no library, supports every Lisp type | `read` is code-capable; package-sensitive; Lisp-specific |
+| S-expressions with a restricted reader (§11.9 or §11.11) | safe on untrusted input; portable across languages | you write and test it |
+| JSON | universal, small, widely supported | no symbols, ratios, or comments; one number type; no sharing |
+| EDN, YAML, TOML | richer or friendlier than JSON | need libraries; YAML has its own safety history |
+| XML | schemas, namespaces, tooling | verbose |
+| binary formats (protobuf, CBOR) | compact, fast | need schema or library; not human readable |
+
+## 11.16 Common mistakes
+
+* **Using `read` on untrusted text without `*read-eval*` nil**, or at all when a restricted parser would do.
+* **Believing a scratch package contains the interning.** Keywords and `package::name` bypass it (tested); only forbidding the colon does.
+* **Capping the size of the *result* but not of what the reader allocates.** `#1000000000(0)` allocates before any check on the result can run, so the limit has to be inside the reader.
+* **Using `princ` or `format ~A` to save data.** They print for people and drop the escapes (tested).
+* **Forgetting `*package*`.** A symbol written unqualified is read into whichever package is current; save with qualified names, or avoid symbols in data (tested).
+* **Assuming `*read-default-float-format*` is fixed.** A `double-float` written as `0.1` is a different number when read as single (tested); `with-standard-io-syntax` makes the exponent marker explicit.
+* **Printing with `*print-base*` ≠ 10 and no radix marker,** which produces text that reads as a symbol (tested).
+* **Expecting gensyms to round-trip.** They come back as *different* symbols unless `*print-circle*` is on, and then only as one new symbol (tested).
+* **Printing a circular structure without `*print-circle*`,** which loops forever.
+* **Comparing read results with `eq` or `equal`.** Use a structural equality that knows about floats, strings, and vectors (Chapter 5's `set-equal-p` needs it too).
+* **Modifying the standard readtable** instead of a copy: the change then affects every library loaded afterwards (the test shows `{` untouched).
+* **Believing `read-from-string` reads the whole string.** It reads one form and tells you where it stopped (tested).
+* **Discarding the value in a test of an error.** `(handler-case (progn (prin1-to-string #'car) nil) ...)` may never signal: the compiler knows `prin1-to-string` has no side effects and deletes a call whose result is unused (found while writing this chapter's tests). Return or compare the value.
+* **Running tests in a different package from the one they are written in.** The test runner starts in `CL-USER`, so a symbol written in a test printed and read as a different symbol from the one in the code under test (the same package trap as above; the harness now binds `*package*` to `CS` for every test).
+* **Treating a parser that "works on my examples" as correct.** Check it against an oracle on random input and on malformed input.
+
+## 11.17 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `sexp-equal`, `round-trip`, `gen-sexp`, `sanitize-data`, `read-untrusted-data`, `parse-sexp`, `read-all-forms` | **Functions.** |
+| `with-untrusted-reader` | **Macro earns its keep:** it binds a variable the caller names and establishes a dynamic scope (restricted readtable, `*read-eval*` off, a scratch package) with guaranteed cleanup (`unwind-protect`) around the caller's body: the `with-open-file` shape, which a function could imitate only by making every caller write a `lambda`. |
+| the `{ }` reader macro | **Not a `defmacro` macro at all:** it runs at *read time*, before any macro expansion exists, and returns data. Reader macros are justified for *data literals in heavy use*. A function `(alist :a 1 :b 2)` is greppable, works in every tool, and needs no readtable discipline; it is the default choice (Exercise 4 makes the literal usable in code). |
+| a macro for `round-trip` or `parse-sexp` | **Not warranted.** |
+
+## 11.18 Exercises
+
+1. **(Beginner)** Predict what `read-from-string` returns for each of `"1/2"`, `"1.0e3"`, `"#xFF"`, `"|a b|"`, `"'(a . (b))"`, then check.
+2. **(Beginner)** Change exactly one printer or reader variable so that the round-trip test fails, and explain why in one sentence.
+3. **(Intermediate)** Extend `parse-sexp` to read floating-point numbers like `1.5` and `-2.25`, and add a property test against the real reader.
+4. **(Intermediate)** Make the `{ }` literal usable *inside code*: it should read as `(quote ((:a . 1)))`, so that `(foo {:a 1})` passes a constant alist to `foo`.
+5. **(Intermediate)** Write `sexp-size` and `sexp-depth`, and use `for-all` to test that size ≥ depth for every generated S-expression.
+6. **(Advanced)** Write `acyclic-p` that detects circular structure, prove it correct, and test it on the structures of §11.8. What does it say about shared (non-circular) structure?
+7. **(Advanced)** Write your own printer for the parser's subset and test the round trip *parse ∘ print = identity* on random S-expressions, with your printer and with `prin1`.
+8. **(Advanced)** Find inputs that make plain `read-from-string` intern a symbol in the `KEYWORD` package, and in a package other than the current one, even while `*package*` is a scratch package. Explain why `make-untrusted-readtable` forbids colons altogether.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 11.19 Further reading
+
+* *Common Lisp HyperSpec*, chapter 2 (Syntax) and chapter 22 (Printer), authoritative for every claim about standard behavior in this chapter.
+* Steele, *Common Lisp the Language*, 2nd edition, chapters 22 and 23.
+* McCarthy, "Recursive functions of symbolic expressions and their computation by machine, Part I," *Communications of the ACM* 3(4), 1960 (the origin of S-expressions).
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §2.2 and §2.3.
+* Seibel, *Practical Common Lisp*, the chapters on the reader and on practical data formats.
+
+## 11.20 Chapter summary
+
+* An S-expression is an atom or a pair; lists are chains of pairs; the reader turns text into that structure and the printer reverses it.
+* `read ∘ prin1` is the identity only under *matching* settings (package, float format, base, case, circle, readability); `with-standard-io-syntax` establishes them, and each way they can differ is demonstrated.
+* `read` is part of the language, so untrusted input needs `*read-eval*` off, a throwaway package, a size budget, and a depth limit; a `with-`macro gives that a scope with guaranteed cleanup.
+* A local readtable changes syntax for one `read` without touching anyone else's; a reader macro is a read-time device, not a `defmacro`, and a function is usually the better tool.
+* A parser for a subset is short, and is trusted only after it has been tested against the real reader on random and malformed input.
+
+---
+
+# Verification Record
+
+Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
+
+```text
+blocks extracted: 71   files generated: 23   (BOOK.md and SOLUTIONS.md)
+
+mode load    : 104 tests, 7485 checks, 0 failures
+mode compile : 104 tests, 7485 checks, 0 failures     (compile-file each file, then load the fasl)
+```
+
+Notes, for honesty:
+
+* **No compiler warnings or errors** were printed during the final `compile-file` run (I searched the output for `warning` and `error`).
+* **Installment 2 (chapters 4-5)** failed three times before passing, which is the process working as intended: (1) a missing parenthesis in `check-sentence`; (2) a test that assumed *which* countermodel enumeration would find first (rewritten to test the defining properties); (3) in `compile-file` mode only, `quantifier-variables` was missing from an `eval-when` although a macro helper called it at expansion time. Mode (3) is the failure that Chapters 1 and 24 warn about; `load` mode did not see it.
+* Mutation checks on chapters 4-5 (no occurs check; `exists` evaluated as `forall`; wrong join in the closure; injectivity always true) were all detected.
+* **Installment 3 (chapter 6)** and the checker's own tests: the first run passed everything except one threshold I had invented (rejections > 3x acceptances). Measuring instead of guessing showed that most *accepted* mutants were no-ops (mutating a line with no citations, or swapping a line with itself); the mutator now retries until it really changes the proof, which cut acceptance from about 26% to about 5%, and I inspected accepted mutants by hand: they are legitimate reorderings of independent lines. Zero unsound acceptances across three seeds.
+* **Testing the tests.** Five hand-picked weakenings of the proof checker: three detected, **two survived every test** (`not-elim` and `implies-elim` side conditions), because a soundness fuzz over *claims* cannot see a wrong citation that leaves the claim true. I added one targeted rejection test per side condition, then neutralized each of the checker's 24 `need` calls one at a time: **24 of 24 detected**. I did not run that systematic analysis *before* adding the targeted tests, so I cannot say how many of the 24 would have survived then; the five-case result is the only before-measurement.
+* **Installment 4 (chapter 7).** I wrote the chapter draft, then *re-read it before building*, which caught four problems that never reached a test run: a duplicate `carmichael-number-p` with a leftover placeholder line; a test block with a wrong second check; a test of `solve-linear-diophantine` that treated the one-element list `(NIL)` as a solution (a function that falls off a `cond` returns one value, `NIL`, so `multiple-value-list` gives a truthy list); and, the most important, that **Chapter 3's generator could not produce integers above 2^31**, because `random-below` took a 31-bit state modulo n. That silently weakened any property test over big ranges (the CRT test over a 60-bit modulus would have sampled only the bottom 31 bits). I fixed `random-below` to combine several draws, added a test that a 10^30 range reaches above 2^62, and confirmed by reverting the fix that the new test fails. The earlier chapters' properties use small ranges, so their results are unchanged, and the sequence for small `n` is identical.
+* After the fix the first build of chapter 7 passed. Because that proves little, I mutation-tested it: **18 mutants** (wrong remainder, dropped quotient in extended Euclid, wrong update of t, inverse accepted for gcd 2, additive instead of multiplicative step in `mod-expt`, CRT without inverse or without the coprimality check, sieve starting at 3p, factoring that skips even candidates after 2, wrong Fermat exponent, Miller-Rabin rejecting base primes, a wrong -1 test, one squaring too few, a weakened default base set, and three versions of a broken `while-invariant`) plus the reverted generator fix: **all 18 detected**. One (the broken square-and-multiply) was detected by *hanging*, which my harness counts as a detection, so I rate it a weaker kind of evidence. A first attempt at this analysis ran past my tool's 300-second limit because mutants can loop forever; I reran it with a 20-second timeout per mutant. Five more mutants of the solutions code were all detected.
+* What the Miller-Rabin tests do and do not establish: the default twelve bases are checked against a sieve for every n below 200,000, on named strong pseudoprimes (2047 and 3215031751, with their factorizations asserted), on Carmichael numbers, and on a handful of large known primes and composites. The *deterministic bound* 318,665,857,834,031,151,167,461 is a cited result (Sorenson and Webster), not something these tests re-derive.
+* **Installment 5 (chapter 8).** The first build of the chapter and of its solutions passed. As before, that is not accepted as evidence on its own, so I mutation-tested it: **20 mutants of the chapter code** (a wrong factor in `binomial`; a permutation enumerator that repeats an item; a subset enumerator that drops the include-branch; over-pruning in `map-combinations`; stars-and-bars missing the case x = remaining; miscounted blocks in set partitions; unbalanced Dyck words; a `do-` macro without its `nil` block; flipped signs in inclusion-exclusion; wrong factorial in `permutation-rank`; an unrank that does not remove the chosen item; a wrong split in `dyck->tree`; polygon edges counted as diagonals; chords sharing an endpoint counted as crossing; a triangulation enumerator that drops a diagonal; a Stirling recurrence missing the factor k; a wrong derangement factor; an inverted `rgs->relation`; a wrong Pascal edge; a wrong Catalan divisor) and **6 mutants of the solutions code**: all 26 detected. One mutant (the permutation enumerator that repeats an item) was detected only as a crash, with no failing test named, so I rate it as weaker evidence than a named failing check. One mutant's pattern did not match my source text on the first run and was rerun with a corrected pattern. A control (deleting one test check) correctly reports SURVIVED, which shows the harness can distinguish the two outcomes.
+* The Catalan family is validated against **independent** computations: `triangulations` (a recursion) against a brute-force search over all combinations of m-3 diagonals that shares no code with it; partitions against Chapter 5's equivalence relations *as sets*, not just by count; and Dyck words against binary trees by exhibiting the two inverse functions.
+* **Installment 6 (chapter 9).** The first build of the chapter passed. I then mutation-tested it: **21 mutants of the chapter code** (counting instead of summing weights; conditional probability without the division; expectation ignoring weights; absolute deviation instead of squared; covariance with the wrong sign; product-space weights added instead of multiplied; `distribution-of` that does not merge equal values; Bayes' update ignoring the likelihood; the `probability` macro ignoring `:given`; an off-by-one in the birthday product; a Monty Hall host who may open the prize door; coupon-collector inclusion-exclusion without alternating signs; two different Welford errors; a sample variance dividing by n; a simulation tolerance that ignores the failure probability; a wrong simulation denominator; a harmonic number starting at 2; `valid-space-p` without the total check; an un-normalized `weighted-space`; a wrong uniform weight) and **5 of the solutions code** (the merge formula's correction term, the mean weighting, the empty case, the two-children condition, plus an edited expectation): all detected. Unlike the earlier chapters, *no* mutant needed a second look: every mutant was detected by a named failing test.
+* **A measured fact in the text.** I wrote that the textbook variance formula is "wildly wrong" on data near 10^9. Measuring it gave a stronger statement, now in the chapter and in a test: on this SBCL it returns **-128.0**, a negative variance; shifting the data 4, 7, 13, 16 by 10^8 already gives 22.0, and by 10^9 gives -128.0. The test depends on IEEE binary64 arithmetic without extended-precision intermediates (true of SBCL on x86-64), and the text says so.
+* A constant in the solutions, the probability of at least one double six in 24 rolls (0.4914038761), came from memory; the test checks it against the exact rational to 10^-9, and it holds.
+* **What the simulation tests establish.** Each simulated frequency is compared with an exact answer using a tolerance derived from Chebyshev's inequality at a 1% failure probability, over three fixed seeds. That is statistical evidence about the generator and the code, and not a proof of either.
+* **Installment 7 (chapter 10, which completes Part I).** This was the first chapter whose very first build *failed*, and the failures were instructive:
+  1. A misplaced parenthesis in my exhaustive round-trip check closed the whole `deftest` early (a reader error at load time); fixed.
+  2. **A genuine boundary case of a theorem.** My property test asserted the source-coding bound H <= L < H + 1 for Huffman codes on every random distribution, and it found a counterexample at once: a *one-symbol* alphabet, where the entropy is 0 but the convention codeword "0" costs 1 bit, so L = H + 1. The theorem holds for two or more symbols. I corrected the chapter text and the test (the test now asserts the strict bound for n >= 2 and L = 1 for n = 1).
+  3. **A defect in my test, not the code.** The Hamming minimum-distance check nested `minimize` over an *empty* inner loop for the last codeword; the value of a `minimize` clause that never executes is unspecified, and SBCL gave 0. Fixed by iterating only while a tail remains.
+* After those fixes the chapter passed. I mutation-tested it: **21 real mutants** (entropy with the sign flipped; unweighted conditional entropy; a doubled joint-entropy term; inverted KL ratio; a wrong base in Kraft's sum; prefix-freeness comparing one character; a canonical code whose lengths are not sorted; Huffman merging the *heaviest* trees; a single-symbol code that is empty; an expected length that ignores probabilities; a brute-force optimum with the length range capped too low; a decoder with an off-by-one boundary; Hamming syndrome with OR instead of XOR; a wrong parity bit; a wrong data position; a code-table checker that allows duplicate symbols; one that rejects only equal codes; a decoder without a clean end at the root; swapped bit branches in the decoder; a wrong joint entry in the channel; a wrong complement in the binary entropy) and **6 solution mutants** (no overall parity; a single error called double; a double error not detected; a rate that is not per symbol; a wrong erasure-channel entry; a cross-entropy using p twice). **All 27 were detected.** A no-op control (a mutation that changes nothing) correctly reported SURVIVED.
+* **What is and is not established here.** (a) Information identities are checked to 10^-9 in double precision; only the logarithms are inexact (probabilities are exact rationals). (b) Huffman *optimality* is proved in the literature by an exchange argument; here its **conclusion** is checked *exactly* (rational arithmetic) against exhaustive search for alphabets of up to five symbols, not for larger ones. (c) The channel capacity formula is checked on a grid of 101 input distributions (the maximum is at the uniform input and equals 1 - H2(p)); that is numerical evidence, not a proof, and Shannon's noisy-channel coding theorem is stated and not tested. (d) The Hamming(7,4) claims are exhaustive: all 16 messages, all 128 single-error and 336 double-error cases, all 128 words for perfection.
+* **Installment 8 (chapter 11, the first of Part II).** This chapter's first build had **12 failing checks**, and the investigation produced four lessons, three of which are now in the text:
+  1. **The package trap, in my own tests.** The test runner runs in `CL-USER`, while the symbols in my expected values were read in `CS`, so a test comparing them compared different symbols (and `prin1` printed `CS::foo` where I expected `foo`). The fix is in the harness: `deftest` now binds `*package*` to `CS`, as if each test were written after `(in-package :cs)`. I re-ran Chapters 1 to 10 under the new harness: unchanged results. This is documented in the Preface and in the chapter's list of mistakes.
+  2. **An implementation fact I had assumed.** `read-from-string` on `"(a b) (c d)"` returns position 6 on SBCL, not 5: it consumes the one whitespace character after the form. The test now accepts 5 or 6 and says why.
+  3. **Another implementation fact.** I expected a hash table to be unprintable under `*print-readably*`. SBCL prints it as `#.(MAKE-HASH-TABLE)`, an extension that reads back only when `*read-eval*` is true. The test now says so and checks it; the "must refuse" examples are a function, a class instance, and a stream.
+  4. **The compiler deleted my test.** `(handler-case (progn (prin1-to-string #'car) nil) (print-not-readable () t))` never signaled: the compiler knows `prin1-to-string` has no side effects and removes a call whose value is unused. Found by evaluating the same forms with the value used, in the loaded environment. The tests now return the value; the pitfall is in the chapter's list of mistakes.
+* **A false claim in the chapter itself, found while writing a solution.** I had written that reading untrusted input with a scratch package interns no lasting symbols. Preparing the solution to Exercise 8, I realized keywords and `package::name` bypass the scratch package, and confirmed it by running it: reading `(:zz-kw-leak 1)` left `ZZ-KW-LEAK` interned permanently in `KEYWORD`, and `(cs::zz-qualified-leak 1)` left a symbol interned permanently in `CS`. The same experiment showed that `#100000(0)` allocated a 100,000-element vector *before* the size budget ran (with `#1000000000(0)` it would exhaust the heap). I rewrote section 11.9 with a restricted readtable (the colon is a terminating macro character that signals an error, `#S` is refused, and the numeric argument of `#(` and `#*` is capped), a single-form requirement, and tests for each. The chapter text was wrong; the tests I had written did not cover these cases, and no mutant of the old design would have shown it.
+* **Mutation testing of this chapter.** 19 mutants of the first design (an `sexp-equal` that ignores vector lengths; an untrusted reader with `*read-eval*` left on, with no package cleanup, with no cleanup on error, with no node budget, with no depth limit, with symbols not converted, with no length limit; an alist literal accepting an odd count; a readtable that modifies the global table; and nine parser mutants: comments not skipped, trailing input accepted, a leading dot accepted, an escape that drops its character, a dropped quote, a dropped dotted tail, unsupported syntax accepted, `.b` taken for a dot, and a printer-side mutant): **18 detected and 1 survived**: the vector-length mutant, because every printed vector reads back at the same length. I added direct tests and it is now detected. Then 7 more mutants of the new defenses (the colon guard and the `#S` guard installed on the wrong character, `#*` left uncapped, the vector cap inverted, a cap that drops the numeric argument, trailing forms accepted, the restricted readtable never installed), run **under a 512 MB heap limit** because several would otherwise allocate gigabytes: all detected, but the `#S` mutant **survived the first time**, because SBCL's own error for an unknown structure quotes the text `#S`; the test now requires *my* message. Three of the memory-related mutants were detected by heap exhaustion rather than by a named failing check (this shows the defense is necessary, and is weaker evidence about the test).
+* **Two defects in my own solutions, found by their tests.** (a) The quoted alist literal quoted every nesting level, so `{:a {:b 1}}` contained a `(quote ...)` form; fixed with a dynamic variable so that only the outermost literal is quoted. (b) I stated that `depth < size` for every S-expression; a random test found `#(#())` in under a hundred trials, where they are equal. The true statement is `depth <= size`, strict without vectors; the solution now states and proves both. Seven mutants of the solutions code were all detected (two by hang or heap exhaustion); the control correctly survived.
+* **Not verified.** Behavior on other implementations (several facts above are explicitly SBCL's). Stack exhaustion on very deeply nested input: the depth limit applies after the reader has returned, and `read` itself recurses, so the input-length limit is the first defense; this was not tested to the point of exhaustion. Readtable case other than the default.
+* A solutions test miscounted depth-1 formulas over two variables (24, not 51); fixed.
+* One claim in `SOLUTIONS.md` (Warshall's loop order) was checked separately: with `k` innermost the chain `((0 3) (3 2) (2 1))` yields 5 of 6 pairs, while `0→1→2→3` happens to work.
+* The first run of the suite passed. Because a suite that has never failed proves little, I **mutated the code on purpose** (broke the NNF constant case, the Fibonacci doubling formula, and a derivative rule) and confirmed that tests fail. That exercise exposed one real gap: the exhaustive formula universe contained only variables, so the constant cases of `nnf` were untested. I added a universe with `t` and `nil`; the mutation is now caught.
+* During drafting I replaced a meaningless "inert macro" test in Chapter 2 with a real single-evaluation test that counts operand evaluations.
+* **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
+
+---
+
+*End of installment 8. Next: Chapter 12 (evaluation, the REPL, symbols and packages).*

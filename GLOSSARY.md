@@ -1,0 +1,90 @@
+# Glossary (grows with each chapter)
+
+**Assignment.** A mapping from propositional variables to truth values (Ch. 2).
+**Backquote.** Reader syntax for code templates; `,x` inserts a value, `,@xs` splices a list (Preface).
+**Closure.** A function together with the lexical bindings it references.
+**Compile time.** The phase in which macros expand and `compile-file` processes forms.
+**Environment (evaluation).** A mapping from variables to values (Ch. 1).
+**`eval-when`.** Special operator controlling whether code runs at compile time, load time, or both (Ch. 1, 24).
+**Exhaustive testing.** Checking a property for every element of a finite universe; a proof for that universe (Ch. 2).
+**Functional completeness.** A set of connectives is functionally complete if every truth function is expressible with it (Ch. 2).
+**Gensym.** A fresh uninterned symbol, used for macro temporaries that cannot be captured.
+**Induction.** Proof principle for naturals; *structural induction* for inductively defined data (Ch. 3).
+**Macro.** A function from code to code, run at compile time.
+**Negation normal form (NNF).** A formula using only and/or, with negation applied only to variables (Ch. 2).
+**Property-based testing.** Testing a statement "for all inputs" on randomly generated inputs (Ch. 3).
+**Recurrence.** An equation defining a sequence in terms of earlier terms (Ch. 3).
+**Structural recursion.** A recursion whose cases mirror the constructors of its input (Ch. 1).
+**Tautology.** A formula true under every assignment (Ch. 2).
+**Bell number.** The number of partitions of an n-set, equivalently of equivalence relations on it: 1, 2, 5, 15, 52, ... (Ch. 5).
+**Bound / free variable.** A variable occurrence inside / outside a quantifier for that variable (Ch. 4).
+**Equivalence relation.** A reflexive, symmetric, transitive relation; it partitions its domain into classes (Ch. 5).
+**Injective, surjective, bijective.** One-to-one, onto, both (Ch. 5).
+**Model.** A domain together with an interpretation of every predicate as a set of tuples (Ch. 4).
+**Occurs check.** The unification test that a variable does not occur in the term it would be bound to (Ch. 4).
+**Partial order.** A reflexive, antisymmetric, transitive relation (Ch. 5).
+**Pigeonhole principle.** There is no injection from a larger finite set into a smaller one (Ch. 5).
+**Sentence.** A formula with no free variables (Ch. 4).
+**Transitive closure.** The smallest transitive relation containing a given relation (Ch. 5).
+**Unification.** Finding a substitution that makes two terms identical (Ch. 4).
+**Validity / satisfiability.** True in every model / in some model (Ch. 4).
+**Contrapositive.** The implication not-Q implies not-P, equivalent to P implies Q (Ch. 6).
+**Converse.** The implication Q implies P; independent of P implies Q (Ch. 6).
+**Derived rule.** A rule defined as a function expanding into primitive rules, so the trusted core does not grow (Ch. 6).
+**Discharge.** Removing an assumption from a line's dependencies, as `implies-intro` does (Ch. 6).
+**Invariant.** A quantity or property preserved by every step; proves impossibility or correctness (Ch. 6).
+**Natural deduction.** A proof system whose rules introduce and eliminate each connective (Ch. 6).
+**Proof by exhaustion.** Checking every case of a finite universe; a proof only if the cases cover everything (Ch. 6).
+**Sequent.** A claim Gamma entails phi, with assumptions on the left (Ch. 6).
+**Soundness / completeness.** Provable implies true / true implies provable (Ch. 6).
+**Bezout's identity.** For integers a and b there are x and y with ax + by = gcd(a, b) (Ch. 7).
+**Carmichael number.** A composite n with a^(n-1) = 1 (mod n) for every a coprime to n; fools the Fermat test (Ch. 7).
+**Chinese remainder theorem.** For pairwise coprime moduli, residues mod each uniquely determine a residue mod the product (Ch. 7).
+**Congruence.** a = b (mod m) means m divides a - b (Ch. 7).
+**Euler's totient.** phi(m): the number of a in 1..m coprime to m (Ch. 7).
+**Loop invariant.** A statement about a loop's variables that is true before the loop and after every iteration (Ch. 7).
+**Miller-Rabin test.** A primality test based on square roots of 1 modulo a prime; deterministic below a stated bound for a fixed base set (Ch. 7).
+**Strong pseudoprime.** A composite that passes the Miller-Rabin round for a given base (Ch. 7).
+**Variant.** A non-negative integer measure that strictly decreases each iteration; proves termination (Ch. 7).
+**Witness.** A base that proves a number composite (Ch. 7).
+**Bijection.** A one-to-one correspondence between two sets; proves they have equal size (Ch. 8).
+**Binomial coefficient.** C(n, k), the number of k-element subsets of an n-element set (Ch. 8).
+**Catalan number.** C(2n, n)/(n+1); counts Dyck words, binary trees with n nodes, and triangulations of an (n+2)-gon (Ch. 8).
+**Derangement.** A permutation with no fixed point (Ch. 8).
+**Double counting.** Proving an identity by counting one set in two ways (Ch. 8).
+**Dyck word.** A balanced string of parentheses (Ch. 8).
+**Inclusion-exclusion.** A formula for the size of a union (or of the complement of a union) as an alternating sum over intersections (Ch. 8).
+**Stars and bars.** The count C(n+k-1, k-1) of non-negative integer solutions of x1+...+xk = n (Ch. 8).
+**Stirling number of the second kind.** S(n, k): partitions of an n-set into k nonempty blocks (Ch. 8).
+**Base-rate fallacy.** Ignoring the prior probability when interpreting evidence; a 99%-accurate test can still mean a positive result is mostly wrong (Ch. 9).
+**Bayes' rule.** P(H | E) = P(E | H) P(H) / P(E) (Ch. 9).
+**Catastrophic cancellation.** Loss of nearly all significant digits when subtracting two nearly equal floating-point numbers (Ch. 9).
+**Chebyshev's inequality.** P(|X - mu| >= k) <= Var X / k^2 (Ch. 9).
+**Conditional probability.** P(A | B) = P(A and B) / P(B) (Ch. 9).
+**Expectation.** The weighted average E[X] = sum of P(w) X(w) (Ch. 9).
+**Independence.** P(A and B) = P(A) P(B); pairwise independence does not imply mutual independence (Ch. 9).
+**Linearity of expectation.** E[aX + bY] = aE[X] + bE[Y], with no independence needed (Ch. 9).
+**Markov's inequality.** For X >= 0, P(X >= a) <= E[X] / a (Ch. 9).
+**Probability space.** A set of outcomes with non-negative weights summing to 1 (Ch. 9).
+**Random variable.** A number attached to each outcome (Ch. 9).
+**Welford's algorithm.** A stable one-pass update of the running mean and sum of squared deviations (Ch. 9).
+**Channel capacity.** The maximum over input distributions of the mutual information between a channel's input and output; for a binary symmetric channel with crossover p it is 1 - H2(p) (Ch. 10).
+**Cross-entropy.** H(p, q) = -sum p log q = H(p) + D(p || q) (Ch. 10).
+**Entropy.** The average surprise -sum p log2 p of a distribution, in bits; the lower bound on average code length (Ch. 10).
+**Hamming code.** An error-correcting code in which the syndrome (XOR of the positions holding a 1) names a single flipped bit (Ch. 10).
+**Huffman code.** An optimal prefix code built by repeatedly merging the two least probable trees (Ch. 10).
+**KL divergence.** D(p || q) = sum p log2 (p/q); non-negative, zero only for p = q, and not symmetric (Ch. 10).
+**Kraft's inequality.** A prefix code with lengths l1..ln exists iff the sum of 2^(-li) is at most 1 (Ch. 10).
+**Mutual information.** I(X; Y) = H(X) + H(Y) - H(X, Y): how much one variable says about the other (Ch. 10).
+**Perfect code.** A code whose decoding spheres tile the whole space, like Hamming(7,4): 16 codewords times 8 words within distance 1 equals 128 (Ch. 10).
+**Prefix code.** A code in which no codeword is a prefix of another, so decoding is instantaneous (Ch. 10).
+**Syndrome.** The value that reveals which bit of a Hamming codeword was flipped (Ch. 10).
+**Dotted pair.** A cons whose cdr is not a list, written (a . b) (Ch. 11).
+**Print/read round trip.** The property that reading what prin1 printed gives back an equivalent object, true only when printer and reader settings match (Ch. 11).
+**Printer.** The function that turns objects into text (print, prin1, princ); prin1 is meant to be readable (Ch. 11).
+**Reader.** The function that turns text into objects; part of the language, so powerful and dangerous on untrusted input (Ch. 11).
+**Reader macro.** A function the reader calls when it meets a particular character; runs at read time, before any macro expansion (Ch. 11).
+**Readtable.** The table mapping characters to reader behavior; copy it before changing it (Ch. 11).
+**S-expression.** An atom or a pair of S-expressions; lists are chains of pairs ending in nil (Ch. 11).
+**Terminating macro character.** A macro character that ends a token even in the middle of one; used to forbid package markers (Ch. 11).
+**with-standard-io-syntax.** A macro that binds every printer and reader variable to its standard value (Ch. 11).

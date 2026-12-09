@@ -1,0 +1,11 @@
+("foundations/harness.lisp" "foundations/ch01-expressions.lisp"
+ "foundations/ch02-logic.lisp" "foundations/ch03-induction.lisp"
+ "foundations/ch04-predicate-logic.lisp"
+ "foundations/ch05-sets-relations-functions.lisp"
+ "foundations/ch06-proofs.lisp" "foundations/ch07-number-theory.lisp"
+ "foundations/ch08-combinatorics.lisp" "foundations/ch09-probability.lisp"
+ "foundations/ch10-information-theory.lisp" "lisp/ch11-reader.lisp"
+ "solutions/ch01.lisp" "solutions/ch02.lisp" "solutions/ch03.lisp"
+ "solutions/ch04.lisp" "solutions/ch05.lisp" "solutions/ch06.lisp"
+ "solutions/ch07.lisp" "solutions/ch08.lisp" "solutions/ch09.lisp"
+ "solutions/ch10.lisp" "solutions/ch11.lisp")
