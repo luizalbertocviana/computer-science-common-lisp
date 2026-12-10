@@ -8175,15 +8175,1413 @@ Source code and macros (every form handed to a macro is a tree of cells); the en
 
 ---
 
+# Chapter 14: Bindings, Scope, and Closures
+
+## 14.1 Learning objectives
+
+* distinguish **lexical** scope (a variable means what it meant where it was *written*) from **dynamic** scope (it means what it means where it is *called*), and say which variables in Common Lisp are which;
+* explain `let` versus `let*` in terms of *where each initial form is evaluated*, and predict the result of shadowing;
+* define a **closure** as code together with the *bindings* (not the values) it refers to, and show that two closures can share one binding;
+* write the **free variables** of a form by structural recursion, and use it with **alpha-renaming** to make a scope-correct program transformation;
+* state what the standard does *not* promise about loop variables, and write code that does not depend on it;
+* implement an evaluator with first-class closures and mutable captured variables, and check it against the real evaluator.
+
+## 14.2 Motivation
+
+Chapter 12 showed that `eval` cannot see a `let` variable. Chapter 13 showed that data can be shared. This chapter explains the same phenomenon for *variables*: a variable is not a value but a **binding**, an entry in an environment, and a function can keep an environment alive after the code that created it has returned. That single idea explains counters and callbacks, why a loop that builds `lambda`s can give surprising answers, why `defvar` and `let` interact in a way that confuses newcomers, and why macros (Chapters 16 and 17) must be careful about which names they introduce. It is also the key to implementing languages: an interpreter's environment is exactly an alist of bindings, and a closure is exactly a pair of a lambda expression and one of those alists.
+
+## 14.3 Intuitive explanation
+
+A **binding** associates a name with a place that holds a value. A **scope** is the part of the program where the association is visible. In *lexical* scope that part is the text inside the binding form, so you can read it off the page. In *dynamic* scope it is the *time* during which the binding form is running, so you can only discover it by asking who called whom.
+
+```text
+ (let ((x 1))                          (let ((*level* :a))
+   (flet ((peek () x))                   (flet ((peek () *level*))
+     (let ((x 2))                          (let ((*level* :b))
+       (peek))))                             (peek))))
+ => 1   the x written next to PEEK     => :b   the binding in force at the call
+```
+
+A **closure** is a function that remembers the lexical bindings around it. The environment is not copied: the function and its siblings hold *the same bindings*, so a change made through one is seen through all.
+
+```mermaid
+flowchart LR
+    subgraph call1["one call of make-counter-pair"]
+      N["binding n = 0"]
+    end
+    INC["closure: (lambda () (incf n))"] -- captures --> N
+    GET["closure: (lambda () n)"] -- captures --> N
+    subgraph call2["another call"]
+      M["binding n = 0 (a different one)"]
+    end
+    OTHER["its own closures"] -- capture --> M
+```
+
+## 14.4 Formal definition
+
+An **environment** is a finite map from names to *cells*; a **cell** is a mutable box. `let` creates new cells and extends the environment with them (the old map is unchanged); a variable reference looks up the *innermost* entry; assignment (`setq`) changes the contents of a cell.
+
+**Free variables** are defined by structural recursion on the forms of the language of Chapter 12, extended with `lambda`, `setq` and `funcall`:
+
+```text
+FV(c)                         = {}                     for a constant (number, string, nil, t, keyword)
+FV(x)                         = {x}                    for a variable
+FV('d)                        = {}
+FV(f a1 ... an)               = FV(a1) ∪ ... ∪ FV(an)           (f names a function, not a variable)
+FV((lambda (p...) b...) a...) = FV(lambda-expression) ∪ FV(a1) ∪ ...
+FV(if a b c), FV(progn ...)   = the union of the FV of the subforms
+FV(let ((x1 e1)...) b...)     = FV(e1) ∪ ... ∪ (FV(b1) ∪ ...) \ {x1...}      (the inits are outside)
+FV(lambda (p...) b...)        = (FV(b1) ∪ ...) \ {p...}
+FV(setq x e)                  = {x} ∪ FV(e)
+```
+
+A **bound variable** is one introduced by a `let` or `lambda`. Two forms that differ only in the *names* of their bound variables are **alpha-equivalent**, and have the same meaning. A **closure** is a triple (parameters, body, environment), and applying it evaluates the body in the closure's environment extended with the parameters bound to the arguments, **not** in the environment of the caller.
+
+The **extent** of a binding is how long it exists: *indefinite* for a lexical binding (it lives as long as anything refers to it, which is what lets closures outlive their creator), and *dynamic* for a special binding (it lives exactly as long as the form that made it is running).
+
+## 14.5 Mathematical foundations
+
+* **Scope is a lookup order.** An environment as a list of `(name . cell)` pairs makes shadowing a consequence of searching from the front. `let` conses new pairs onto the front of the *old* environment, so the old one is never disturbed (Chapter 13's persistence).
+* **Free variables and meaning.** The value of a form depends only on the values of its free variables. This is the semantic content of the definition, and §14.9 tests it on random programs: if a variable is not free in a form, changing its binding cannot change the result.
+* **Alpha-equivalence.** Renaming bound variables consistently, to names that clash with nothing, preserves meaning. It is the tool for **capture-avoiding substitution**: if you rename every bound variable to a fresh symbol first, then substituting an expression for a free variable cannot let a binder capture a free variable of that expression. (Exercise 7 builds this, and checks the *substitution lemma*: evaluating `let x = v in b` equals evaluating `b` with `v` substituted for `x`.)
+* **Closure conversion.** A language with closures can be translated into one without them by pairing each function with an explicit record of its free variables. The set `FV(lambda)` is exactly what the record must contain, which is why free-variable analysis is the first step of every compiler for a language with closures (Part XI).
+* **Why the Z combinator works (Exercise 8).** A function cannot name itself if no binding for its name is visible in its own body, but it can receive *itself* as an argument. The Z combinator builds, from a function `f` taking "the recursive function" as a parameter, a function that behaves like the fixed point of `f`. The evaluator needs only first-class closures; it needs no recursive binding, no `setq`, and no `labels`.
+
+## 14.6 How it works: pseudocode
+
+```text
+LOOKUP(x, env):   return the contents of the first cell in env whose name is x   (error if none)
+
+EVAL-LET(((x1 e1) ... (xn en)), body, env):
+    v1 ← EVAL(e1, env); ...; vn ← EVAL(en, env)              -- all in the OUTER environment
+    env' ← (x1 . cell(v1)) :: ... :: (xn . cell(vn)) :: env
+    return EVAL-BODY(body, env')
+
+EVAL-LAMBDA((lambda params body), env):
+    return CLOSURE(params, body, env)                           -- no copy of env: a pointer
+
+APPLY(closure, args):
+    env' ← (p1 . cell(a1)) :: ... :: closure.environment        -- the CLOSURE's env, not the caller's
+    return EVAL-BODY(closure.body, env')
+
+EVAL-SETQ(x, e, env):   cell ← first cell for x in env; contents(cell) ← EVAL(e, env)
+
+ALPHA-RENAME(form, renaming):
+    variable x:        return renaming[x] if present, else x
+    (let ((x e)...) b...): choose fresh x'; return (let ((x' ALPHA-RENAME(e, renaming))...)
+                                                    ALPHA-RENAME(b, renaming + {x → x'})...)
+    (lambda (p...) b...):  likewise for the parameters
+    quote, function names: unchanged
+```
+
+## 14.7 Common Lisp implementation: dynamic variables and `progv`
+
+`*ch14-level*` and `read-level` are the smallest example of a special variable. `call-with-dynamic-bindings` uses `progv`, the special operator that binds dynamically a list of symbols **chosen at run time**: `let` cannot do that, because the names in a `let` are fixed in the source.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(in-package :cs)
+(defvar *ch14-level* :global
+  "A special (dynamic) variable: the earmuffs are the convention that says so.")
+
+(defun read-level ()
+  *ch14-level*)
+
+(defun call-with-dynamic-bindings (symbols values function)
+  "Call FUNCTION with each of SYMBOLS dynamically bound to the corresponding one of VALUES.
+Unlike LET, the symbols are chosen at RUN time. A symbol with no value is left unbound."
+  (progv symbols values
+    (funcall function)))
+```
+
+The tests contrast the two kinds of scope on one shape of code, show that a dynamic binding is undone on normal exit, on `throw`, and on error, and that an assignment to a dynamically bound variable changes only the current binding. They also show that a `special` *declaration* makes a single binding dynamic (so `symbol-value` can see it), and that such a declaration applies only to the binding form that carries it.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(deftest test-lexical-versus-dynamic
+  ;; Lexical: a closure sees the binding of the place where it was WRITTEN
+  (check (eql (let ((x 1))
+                (flet ((peek () x))
+                  (let ((x 2))
+                    (declare (ignorable x))
+                    (peek))))
+              1))
+  ;; Dynamic: a function sees the binding in force where it is CALLED
+  (check (eq (let ((*ch14-level* :a))
+               (flet ((peek () *ch14-level*))
+                 (let ((*ch14-level* :b))
+                   (peek))))
+             :b))
+  ;; a separately defined function reads the dynamic binding of its caller
+  (check (eq (let ((*ch14-level* :caller)) (read-level)) :caller))
+  (check (eq (read-level) :global))                          ; and it is undone on exit
+  ;; assignment to a dynamically bound variable changes only the current binding
+  (check (eq (progn (let ((*ch14-level* :a)) (setf *ch14-level* :changed)) (read-level)) :global))
+  ;; the binding is undone on a non-local exit too
+  (check (eq (progn (catch 'out (let ((*ch14-level* :a)) (throw 'out nil))) (read-level)) :global))
+  ;; a lexical variable has no symbol-value; a SPECIAL declaration makes the binding dynamic
+  (check (eq (let ((ch14-lex 7)) (declare (ignorable ch14-lex))
+               (handler-case (symbol-value 'ch14-lex) (unbound-variable () :unbound)))
+             :unbound))
+  (check (eql (let ((ch14-dyn 7)) (declare (special ch14-dyn)) (symbol-value 'ch14-dyn)) 7))
+  ;; the same name can be lexical in one place and special in another
+  (check (eql (let ((ch14-dyn 1))
+                (declare (special ch14-dyn))
+                (let ((ch14-dyn 2))                           ; an inner binding: special too?
+                  (declare (ignorable ch14-dyn))
+                  (symbol-value 'ch14-dyn)))
+              1)))
+
+(deftest test-let-versus-let*
+  ;; the initial forms of LET are evaluated left to right, but all in the OUTER scope
+  (let ((trace '()))
+    (check (equal (let ((a (progn (push :a trace) 1)) (b (progn (push :b trace) 2))) (list a b))
+                  '(1 2)))
+    (check (equal (reverse trace) '(:a :b))))
+  (check (eql (let ((x 1)) (let ((x 2) (y x)) (declare (ignorable x)) y)) 1))      ; parallel
+  (check (eql (let ((x 1)) (let* ((x 2) (y x)) (declare (ignorable x)) y)) 2))     ; sequential
+  ;; shadowing: the inner binding hides the outer one, and the outer one is unharmed
+  (check (equal (let ((x 1)) (list (let ((x 2)) x) x)) '(2 1)))
+  ;; LET* can use an earlier variable in a later initial form; LET cannot see it
+  (check (eql (let* ((a 3) (b (* a a))) b) 9))
+  ;; (through SAFE-EVAL-OUTCOME, which silences the compiler's warning about the unbound A)
+  (check (eq (first (safe-eval-outcome (lambda () (eval '(let ((a 3) (b (* a a))) b))))) :error)))
+
+(deftest test-progv-and-dynamic-bindings-at-run-time
+  (let ((a (make-symbol "A")) (b (make-symbol "B")))
+    (check (eql (progv (list a b) (list 1 2) (+ (symbol-value a) (symbol-value b))) 3))
+    (check (not (boundp a)))                                  ; undone afterwards
+    ;; fewer values than symbols: the extra symbol is unbound inside
+    (check (equal (progv (list a b) (list 1) (list (boundp a) (boundp b))) '(t nil)))
+    ;; through a function: the symbol list is data
+    (check (eql (call-with-dynamic-bindings (list a) (list 10) (lambda () (symbol-value a))) 10))
+    (check (not (boundp a)))
+    ;; and EVAL sees the binding, because it is dynamic (Chapter 12)
+    (check (eql (call-with-dynamic-bindings (list a) (list 5) (lambda () (eval a))) 5))
+    ;; restored on error
+    (check (handler-case (call-with-dynamic-bindings (list a) (list 1) (lambda () (error "x")))
+             (error () t)))
+    (check (not (boundp a)))))
+```
+
+`defvar` assigns only if the variable is *unbound*, and `defparameter` always assigns, which is why reloading a file does not reset a `defvar`. Both proclaim the symbol special **globally and permanently**, so any later `let` of that name, in any file, is a dynamic binding. That is the reason for the earmuff convention (`*name*`): it prevents a harmless-looking local variable from being captured by a special declaration elsewhere. The tests use symbols in a scratch package (Chapter 12), so that the proclamation does not outlive the test.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(deftest test-defvar-and-defparameter
+  (with-scratch-package (p)
+    (let ((v (intern "*V*" p)) (q (intern "*Q*" p)))
+      ;; DEFVAR assigns only if the variable is unbound; DEFPARAMETER always assigns
+      (eval `(defvar ,v 1))
+      (eval `(defvar ,v 2))
+      (check (eql (symbol-value v) 1))
+      (eval `(defparameter ,v 3))
+      (check (eql (symbol-value v) 3))
+      ;; DEFVAR with no value proclaims the variable special and leaves it unbound
+      (eval `(defvar ,q))
+      (check (not (boundp q)))
+      ;; after the proclamation, a LET of that name is a dynamic binding
+      (check (eql (eval `(let ((,q 9)) (symbol-value ',q))) 9))))
+  ;; without the proclamation, the same LET is lexical and invisible to SYMBOL-VALUE
+  (with-scratch-package (p)
+    (let ((plain (intern "PLAIN" p)))
+      (check (handler-case (eval `(let ((,plain 9)) (symbol-value ',plain)))
+               (unbound-variable () t))))))
+```
+
+## 14.8 Closures: shared bindings, per-call bindings, loop variables
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(defun make-counter-pair ()
+  "Two closures over ONE binding."
+  (let ((n 0))
+    (values (lambda () (incf n))
+            (lambda () n))))
+
+(defun make-counter ()
+  (let ((n 0))
+    (lambda () (incf n))))
+
+(defun closures-from-dotimes ()
+  (let ((functions '()))
+    (dotimes (i 3) (push (lambda () i) functions))
+    (mapcar #'funcall (nreverse functions))))
+
+(defun closures-from-dotimes-with-fresh-binding ()
+  (let ((functions '()))
+    (dotimes (i 3)
+      (let ((i i))                           ; the portable fix: a new binding per iteration
+        (push (lambda () i) functions)))
+    (mapcar #'funcall (nreverse functions))))
+
+(defun closures-from-dolist ()
+  (let ((functions '()))
+    (dolist (x '(a b c)) (push (lambda () x) functions))
+    (mapcar #'funcall (nreverse functions))))
+
+(defun closures-from-do ()
+  (let ((functions '()))
+    (do ((i 0 (1+ i))) ((= i 3)) (push (lambda () i) functions))
+    (mapcar #'funcall (nreverse functions))))
+
+(defun closures-from-loop ()
+  (let ((functions '()))
+    (loop for i below 3 do (push (lambda () i) functions))
+    (mapcar #'funcall (nreverse functions))))
+(deftest test-closures-share-bindings
+  ;; two closures over one binding see each other's changes
+  (multiple-value-bind (increment peek) (make-counter-pair)
+    (funcall increment) (funcall increment)
+    (check (eql (funcall peek) 2)))
+  ;; each CALL of the maker creates a NEW binding
+  (let ((a (make-counter)) (b (make-counter)))
+    (funcall a) (funcall a)
+    (check (eql (funcall a) 3))
+    (check (eql (funcall b) 1)))
+  ;; the closure sees later assignments to the variable, because it holds the BINDING
+  (let* ((x 1) (f (lambda () x)))
+    (setf x 2)
+    (check (eql (funcall f) 2)))
+  ;; a closure outlives the form that made it (indefinite extent)
+  (let ((f (let ((secret 42)) (lambda () secret))))
+    (check (eql (funcall f) 42)))
+  ;; FLET and LABELS functions are closures too; LABELS may call itself
+  (check (eql (let ((base 10)) (labels ((f (n) (if (zerop n) base (+ 1 (f (1- n)))))) (f 3))) 13)))
+
+(deftest test-loop-variable-binding-is-implementation-dependent
+  ;; The standard lets DOTIMES, DO and LOOP either rebind the variable on every iteration or
+  ;; assign to a single binding; DOLIST likewise. SBCL 2.2.9 shares one binding in DOTIMES,
+  ;; DO and LOOP (the closures all see the final value) and makes a fresh one in DOLIST.
+  ;; These two expectations are SBCL's, not the standard's:
+  (check (equal (closures-from-dotimes) '(3 3 3)))
+  (check (equal (closures-from-do) '(3 3 3)))
+  (check (equal (closures-from-loop) '(3 3 3)))
+  (check (equal (closures-from-dolist) '(a b c)))
+  ;; the portable fix is guaranteed by the standard:
+  (check (equal (closures-from-dotimes-with-fresh-binding) '(0 1 2))))
+```
+
+The first test establishes three facts. Two closures made by *one call* of a function share a binding; closures made by *separate calls* do not, because every call creates fresh bindings; and a closure sees later assignments to the variable, because it holds the binding rather than a value.
+
+The second test records a result that surprises many programmers. The standard allows `dotimes`, `do` (and `loop`'s `for`) either to create a **new binding on each iteration** or to **assign to a single binding**, and the same latitude for `dolist`. SBCL 2.2.9 shares a single binding in `dotimes`, `do`, and `loop`, so closures created in the body all see the *final* value (`(3 3 3)`), and it creates a fresh binding in `dolist` (`(a b c)`). These expectations are SBCL's, not the standard's. The portable remedy, which the standard *does* guarantee, is to introduce an explicit `let` inside the body, copying the loop variable into a binding that belongs to one iteration.
+
+## 14.9 Free variables, alpha-renaming, and what they preserve
+
+`free-variables` is the recursion of §14.4. `alpha-rename` renames every bound variable to a fresh **uninterned** symbol (Chapter 12), which is what guarantees that the new name clashes with nothing. `bound-variables` is a helper for the test.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(defun union-in-order (&rest lists)
+  "The elements of LISTS without duplicates (EQ), in order of first occurrence."
+  (remove-duplicates (apply #'append lists) :from-end t))
+
+(defun free-variables (form &optional bound)
+  "The free variables of FORM, in the language of SPEC-EVAL (Chapter 12) extended with
+LAMBDA expressions, SETQ and FUNCALL. A variable is free if it is referred to where no LET or
+LAMBDA around it binds it. A symbol in the FUNCTION position of a call names a function,
+not a variable, so it is not counted. BOUND lists the variables bound around FORM."
+  (cond ((symbolp form)
+         (if (or (null form) (eq form t) (keywordp form) (member form bound))
+             '()
+             (list form)))
+        ((atom form) '())
+        (t
+         (case (car form)
+           (quote '())
+           (let (let ((inner (append (mapcar #'first (second form)) bound)))
+                  (union-in-order
+                   (loop for binding in (second form)
+                         append (free-variables (second binding) bound))
+                   (loop for body-form in (cddr form)
+                         append (free-variables body-form inner)))))
+           (lambda (let ((inner (append (second form) bound)))
+                     (union-in-order
+                      (loop for body-form in (cddr form)
+                            append (free-variables body-form inner)))))
+           (setq (union-in-order (free-variables (second form) bound)
+                                 (free-variables (third form) bound)))
+           (t (union-in-order
+               (if (consp (car form)) (free-variables (car form) bound) '())
+               (loop for argument in (cdr form)
+                     append (free-variables argument bound))))))))
+
+(defun alpha-rename (form &optional renaming)
+  "Rename every variable bound inside FORM by LET or LAMBDA to a fresh uninterned symbol,
+consistently with scope. Free variables, function names, and quoted data are untouched.
+RENAMING is an alist (old . new) for the variables bound around FORM."
+  (cond ((symbolp form)
+         (let ((pair (assoc form renaming)))
+           (if pair (cdr pair) form)))
+        ((atom form) form)
+        (t
+         (case (car form)
+           (quote form)
+           (let (let* ((fresh (mapcar (lambda (binding)
+                                        (cons (first binding) (gensym (symbol-name (first binding)))))
+                                      (second form)))
+                       (inner (append fresh renaming)))
+                  `(let ,(mapcar (lambda (binding pair)
+                                   (list (cdr pair) (alpha-rename (second binding) renaming)))
+                                 (second form) fresh)
+                     ,@(mapcar (lambda (body-form) (alpha-rename body-form inner)) (cddr form)))))
+           (lambda (let* ((fresh (mapcar (lambda (parameter) (cons parameter (gensym (symbol-name parameter))))
+                                         (second form)))
+                          (inner (append fresh renaming)))
+                     `(lambda ,(mapcar #'cdr fresh)
+                        ,@(mapcar (lambda (body-form) (alpha-rename body-form inner)) (cddr form)))))
+           (setq `(setq ,(alpha-rename (second form) renaming)
+                        ,(alpha-rename (third form) renaming)))
+           (t (cons (if (consp (car form)) (alpha-rename (car form) renaming) (car form))
+                    (mapcar (lambda (argument) (alpha-rename argument renaming)) (cdr form))))))))
+
+(defun bound-variables (form)
+  "Every variable that some LET or LAMBDA inside FORM binds (with repetitions removed)."
+  (cond ((atom form) '())
+        (t (case (car form)
+             (quote '())
+             (let (union-in-order (mapcar #'first (second form))
+                                  (loop for binding in (second form) append (bound-variables (second binding)))
+                                  (loop for f in (cddr form) append (bound-variables f))))
+             (lambda (union-in-order (second form)
+                                     (loop for f in (cddr form) append (bound-variables f))))
+             (t (union-in-order (loop for f in form append (bound-variables f))))))))
+```
+
+Both functions treat the head of a call as a *function name*, not a variable (Lisp-2, Chapter 12): `(+ x y)` has free variables `x` and `y`, never `+`, and a binding of a variable called `list` does not rename the function `list`. Quoted data is never touched.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(deftest test-free-variables
+  (check (equal (free-variables 'x) '(x)))
+  (check (null (free-variables 5)))
+  (check (null (free-variables :k)))
+  (check (null (free-variables nil)))
+  (check (equal (free-variables '(+ x y)) '(x y)))                       ; + is a function name
+  (check (equal (free-variables '(+ x x y)) '(x y)))                     ; no repetitions
+  (check (null (free-variables '(quote x))))
+  (check (equal (free-variables '(let ((x 1)) (+ x y))) '(y)))
+  (check (equal (free-variables '(let ((x y)) x)) '(y)))                 ; the INIT is outside
+  (check (equal (free-variables '(let ((x 1)) (let ((y x)) (+ y z)))) '(z)))
+  (check (equal (free-variables '(let ((x x)) x)) '(x)))                 ; init x is free
+  (check (null (free-variables '(lambda (x) x))))
+  (check (equal (free-variables '(lambda (x) (+ x y))) '(y)))
+  (check (equal (free-variables '((lambda (x) (+ x y)) z)) '(y z)))
+  (check (equal (free-variables '(setq x (+ y 1))) '(x y)))
+  (check (equal (free-variables '(funcall f x)) '(f x)))
+  (check (equal (free-variables '(if a (let ((a 1)) a) b)) '(a b)))      ; same name, two scopes
+  (check (equal (free-variables '(+ x 1) '(x)) '())))
+
+(deftest test-alpha-rename
+  (let ((renamed (alpha-rename '(let ((x 1)) (+ x y)))))
+    (check (eq (first renamed) 'let))
+    (let ((new (first (first (second renamed)))))
+      (check (null (symbol-package new)))                                 ; a fresh symbol
+      (check (not (eq new 'x)))
+      (check (equal (third renamed) (list '+ new 'y)))))                  ; consistent, y free
+  ;; shadowing: the inner binding gets its own name
+  (let* ((renamed (alpha-rename '(let ((x 1)) (let ((x 2)) x))))
+         (outer (first (first (second renamed))))
+         (inner-let (third renamed))
+         (inner (first (first (second inner-let)))))
+    (check (not (eq outer inner)))
+    (check (eq (third inner-let) inner)))
+  ;; quoted data and function names are untouched
+  (let ((renamed (alpha-rename '(let ((list 1)) (list list (quote list))))))
+    (check (eq (first (third renamed)) 'list))                           ; the FUNCTION
+    (check (equal (third (third renamed)) '(quote list))))               ; the DATUM
+  ;; SETQ: the assigned variable is renamed with the binder, and a free one is left alone
+  (let* ((renamed (alpha-rename '(let ((x 1)) (setq x (+ x 1)))))
+         (new (first (first (second renamed)))))
+    (check (equal (third renamed) (list 'setq new (list '+ new 1)))))
+  (check (equal (alpha-rename '(setq z 1)) '(setq z 1)))
+  ;; the lambda case
+  (let ((renamed (alpha-rename '(lambda (a) (+ a b)))))
+    (check (null (symbol-package (first (second renamed)))))
+    (check (equal (third renamed) (list '+ (first (second renamed)) 'b)))))
+
+(deftest test-renaming-preserves-meaning
+  ;; On random closed forms: renaming every bound variable to a fresh symbol changes
+  ;; neither the outcome (same value, or both an error) nor the free variables, and leaves
+  ;; no original bound name in place.
+  (let ((*property-trials* 400))
+    (check (for-all ((form (gen-closed-form 4)))
+             (let ((renamed (alpha-rename form)))
+               (and (equal (safe-eval-outcome (lambda () (spec-eval renamed)))
+                           (safe-eval-outcome (lambda () (spec-eval form))))
+                    (equal (free-variables renamed) (free-variables form))
+                    (null (free-variables form))                           ; the forms are closed
+                    (every (lambda (v) (null (symbol-package v))) (bound-variables renamed))))))))
+```
+
+The last test is the semantic one. On 400 random closed forms from the generator of Chapter 12, renaming every bound variable gives a form with **the same outcome** under `spec-eval` (same value, or both an error), the **same free variables** (none, since the forms are closed), and in which every bound variable is an uninterned symbol. Exercise 4 tests the other half of the meaning of "free": if a variable is *not* free in a form, changing its binding cannot change the result.
+
+## 14.10 An evaluator with closures
+
+`clo-eval` extends `spec-eval` of Chapter 12 with `lambda` as a *value*, `setq`, and `funcall`. Its environment holds **cells**: `let` and application push new cells, and `setq` mutates one in place. A closure is a structure holding the parameters, the body, and the environment *at the point where the `lambda` was evaluated*; applying it extends *that* environment, never the caller's. These three decisions are the whole of the lexical-scope semantics, and they fit in about forty lines.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(defstruct (closure (:constructor make-closure (parameters body environment)))
+  "A function value: its parameters, its body forms, and the ENVIRONMENT it was created in."
+  parameters body environment)
+
+(defun clo-eval (form &optional environment)
+  "Evaluate FORM with closures. ENVIRONMENT is an alist of (name . value) CELLS. LET and
+function application push fresh cells; SETQ changes a cell in place, so two closures that
+captured the same cell share the variable. Forms: constants, variables, QUOTE, IF, PROGN, LET,
+LAMBDA, SETQ, (FUNCALL closure arg...), calls of global functions, and calls of lambda
+expressions. Anything else is an error."
+  (labels ((ev (f) (clo-eval f environment))
+           (body (forms env)
+             (let ((result nil))
+               (dolist (f forms result) (setf result (clo-eval f env)))))
+           (apply-closure (closure arguments)
+             (unless (closure-p closure)
+               (error "Not a function: ~S" closure))
+             (unless (= (length arguments) (length (closure-parameters closure)))
+               (error "Wrong number of arguments"))
+             (body (closure-body closure)
+                   (append (mapcar #'cons (closure-parameters closure) arguments)
+                           (closure-environment closure)))))
+    (cond
+      ((symbolp form)
+       (cond ((or (null form) (eq form t) (keywordp form)) form)
+             (t (let ((cell (assoc form environment)))
+                  (if cell (cdr cell) (error "Unbound variable ~S" form))))))
+      ((atom form) form)
+      (t
+       (case (car form)
+         (quote (second form))
+         (if (if (ev (second form)) (ev (third form)) (ev (fourth form))))
+         (progn (body (cdr form) environment))
+         (let (body (cddr form)
+                    (append (mapcar (lambda (binding) (cons (first binding) (ev (second binding))))
+                                    (second form))
+                            environment)))
+         (lambda (make-closure (second form) (cddr form) environment))
+         (setq (let ((cell (assoc (second form) environment)))
+                 (unless cell (error "Unbound variable ~S" (second form)))
+                 (setf (cdr cell) (ev (third form)))))
+         (funcall (let* ((function (ev (second form)))
+                         (arguments (mapcar #'ev (cddr form))))
+                    (apply-closure function arguments)))
+         (t (let ((head (car form)) (arguments (mapcar #'ev (cdr form))))
+              (cond ((and (consp head) (eq (car head) 'lambda))
+                     (apply-closure (ev head) arguments))
+                    ((and (symbolp head) (fboundp head)
+                          (not (special-operator-p head)) (not (macro-function head)))
+                     (apply head arguments))
+                    (t (error "Cannot evaluate ~S" form))))))))))
+```
+
+The tests show the properties of §14.3 in the evaluator itself: a closure captures the variable next to it, not the one at the call site; it survives the form that created it; two closures made in one scope share one cell (a counter and its reader), while two made by separate calls of a maker do not; closures can be arguments and results (currying); and the error cases (unbound variable, a non-function, wrong arity, an unsupported operator) are refused. The second test runs the same programs through the real `eval`, and then 300 random closed forms through both, as in Chapter 12.
+
+```lisp
+;;; [tested] lisp/ch14-scope.lisp
+(deftest test-clo-eval
+  (check (eql (clo-eval '(+ 1 2)) 3))
+  (check (eql (clo-eval '(funcall (lambda (x y) (- x y)) 10 3)) 7))
+  ;; a closure captures the variable it was created next to
+  (check (eql (clo-eval '(let ((n 5)) (let ((f (lambda () n))) (let ((n 99)) (funcall f))))) 5))
+  ;; and keeps it after the creating form has returned
+  (check (eql (clo-eval '(funcall (let ((secret 42)) (lambda () secret)))) 42))
+  ;; a counter: SETQ mutates the captured cell, so the state persists between calls
+  (check (eql (clo-eval '(let ((n 0))
+                           (let ((inc (lambda () (setq n (+ n 1)))))
+                             (progn (funcall inc) (funcall inc) (funcall inc)))))
+              3))
+  ;; two closures SHARE the cell; two counters made by separate calls do not
+  (check (eql (clo-eval '(let ((n 0))
+                           (let ((inc (lambda () (setq n (+ n 1)))) (get (lambda () n)))
+                             (progn (funcall inc) (funcall inc) (funcall get)))))
+              2))
+  (check (equal (clo-eval '(let ((make (lambda () (let ((n 0)) (lambda () (setq n (+ n 1)))))))
+                             (let ((a (funcall make)) (b (funcall make)))
+                               (progn (funcall a) (funcall a)
+                                      (list (quote (a b)) (funcall a) (funcall b))))))
+                '((a b) 3 1)))
+  ;; a closure over a PARAMETER (currying), and closures as arguments
+  (check (eql (clo-eval '(let ((adder (lambda (a) (lambda (b) (+ a b)))))
+                           (funcall (funcall adder 3) 4)))
+              7))
+  (check (eql (clo-eval '(let ((twice (lambda (f x) (funcall f (funcall f x)))))
+                           (funcall twice (lambda (n) (* n n)) 3)))
+              81))
+  ;; errors: unbound variable, a non-function, wrong arity, unsupported operator
+  (check (handler-case (progn (clo-eval 'zzz) nil) (error () t)))
+  (check (handler-case (progn (clo-eval '(funcall 5)) nil) (error () t)))
+  (check (handler-case (progn (clo-eval '(funcall (lambda (x) x))) nil) (error () t)))      ; too few
+  (check (handler-case (progn (clo-eval '(funcall (lambda (x) x) 1 2)) nil) (error () t))) ; too many
+  (check (handler-case (progn (clo-eval '(when t 1)) nil) (error () t)))
+  (check (handler-case (progn (clo-eval '(setq q 1)) nil) (error () t))))
+
+(deftest test-clo-eval-agrees-with-eval
+  ;; the same programs through the real evaluator; the closures come back as numbers
+  (dolist (program '((let ((n 0)) (let ((inc (lambda () (setq n (+ n 1)))))
+                                    (progn (funcall inc) (funcall inc) n)))
+                     (let ((x 1)) (let ((f (lambda () x))) (progn (setq x 2) (funcall f))))
+                     (funcall (funcall (lambda (a) (lambda (b) (* a b))) 6) 7)
+                     (let ((x 1)) (let ((f (lambda (x) (+ x 10)))) (funcall f 5)))))
+    (check (eql (clo-eval program) (eval program))))
+  ;; and on random closed forms, including lambda calls, as in Chapter 12
+  (let ((*property-trials* 300))
+    (check (for-all ((form (gen-closed-form 4)))
+             (equal (safe-eval-outcome (lambda () (clo-eval form)))
+                    (safe-eval-outcome (lambda () (eval form))))))))
+```
+
+## 14.11 Correctness
+
+* **Scope rules.** Each claim in §14.3 and §14.7 is a test of an observable result on a minimal example, and the contrast between lexical and dynamic scope is tested on two programs of identical shape.
+* **`free-variables` and `alpha-rename`.** The definitions are the equations of §14.4, tested on hand-computed cases (the init of a `let` is outside the binder; the same name free in one branch and bound in another; a function name is not a variable; quoted data is untouched) and on 400 random forms for meaning preservation. Exercise 4 adds the converse property.
+* **`clo-eval`.** Compared with the real `eval` on four closure programs and 300 random closed forms, plus the error cases. Closures that share a cell, and the independence of separate calls, are tested directly.
+* **Not covered.** `flet` and `labels` as evaluator forms; `function`; multiple values; declarations; `let` with special variables inside `clo-eval` (it has none); thread-local behaviour of special bindings; `dynamic-extent` (see §14.14). The loop-variable results are SBCL's.
+
+## 14.12 Complexity
+
+| Operation | Cost |
+|---|---|
+| variable lookup in an alist environment | O(d), *d* = number of bindings in scope |
+| creating a closure | O(1): a pointer to the environment, no copy |
+| applying a closure | O(parameters) to extend the environment, plus the body |
+| `free-variables`, `alpha-rename` | O(size of the form × number of enclosing binders): `member` and `assoc` on the bound list |
+| `progv`, special binding | O(number of symbols) to bind and to undo |
+
+An alist environment makes lookup linear in the depth of scope; a compiler turns lexical variables into stack slots or registers (O(1)) and keeps a heap-allocated environment only for variables that a closure captures. These costs are stated from the algorithms and **not measured** here.
+
+## 14.13 Practical applications
+
+Callbacks and event handlers that need state; iterators and generators; memoization tables hidden inside a function; partial application and function factories (Chapter 15); dependency injection by capturing collaborators; the environments and function values of every interpreter (Part XI); and special variables as implicit parameters (`*standard-output*`, `*print-base*`, `*package*`, `*readtable*`), rebound with `let` at the edge of a computation, which is how the printer and reader are configured without passing arguments through every call.
+
+## 14.14 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| private mutable state, a few operations | closure | no introspection, no inheritance |
+| the same, with introspection and extension | structure or CLOS class (Chapter 19) | slots are visible; generic functions dispatch |
+| a value needed deep inside a call tree | special variable | implicit parameter; convenient and invisible |
+| the same, explicitly | pass a parameter | the call graph documents the dependency |
+| a binding chosen at run time | `progv` | the only way to bind symbols you only know as data |
+| a one-shot computation, cached | `make-once` (Exercise 5) or a promise (Chapter 15) | state in a closure |
+| recursion in an anonymous function | `labels`, or a combinator (Exercise 8) | `labels` is the practical choice |
+
+`(declare (dynamic-extent x))` promises the compiler that a value bound to `x` does not escape, so it may be allocated on the stack; a closure that retains such a value afterwards is undefined behavior. This chapter does not use it and does not test it, because misuse is a memory-safety hazard rather than an error you can write a portable test for.
+
+**Special variables and threads (not tested, SBCL-specific).** In implementations with threads, a dynamic *binding* is thread-local, while the *global value* is shared by all threads. The standard says nothing about threads, and no test here creates one.
+
+## 14.15 Common mistakes
+
+* **Capturing a loop variable.** In SBCL, closures made in a `dotimes`, `do`, or `loop` body all see the final value; make a per-iteration `let` (tested).
+* **Thinking a closure copies its variables.** It holds the bindings: later `setq`s are visible, and siblings share them (tested).
+* **Expecting a fresh binding where there is one binding.** Two closures from one call share; two calls make two (tested).
+* **Using `defvar` to reset a variable.** It assigns only if unbound; use `defparameter`, or `setf` (tested).
+* **Naming a local variable like a global special one.** If any loaded code has proclaimed `x` special, your `let ((x ...))` is a dynamic binding that every function called from the body can see (tested on scratch symbols). Earmuffs on specials, and none on lexicals, keep the two apart.
+* **Reading a dynamic variable and expecting the binding of the place where the function was *written*.** The binding in force at the *call* is used (tested).
+* **Assuming `eval` sees your lexical variables.** It sees only special bindings (Chapter 12); `progv` and `special` declarations both work with it (tested).
+* **Forgetting that a `let` initial form cannot see the other bindings of the same `let`.** Use `let*` (tested).
+* **Assuming a closure that refers to itself by name works inside a plain `let`.** The name is not yet bound in its own initial form; use `labels` (tested for `clo-eval`; Exercise 6 adds `letrec`).
+* **Substituting into a form without renaming first.** A free variable of the replacement is captured by an inner binder with the same name (tested in Exercise 7: the answer changes from 111 to 12).
+* **Counting a function name as a free variable.** In a Lisp-2, `(list list)` mentions the variable once.
+* **Leaving a dynamic extent too early.** A closure over a `dynamic-extent` value dangles (untested).
+
+## 14.16 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `call-with-dynamic-bindings`, `free-variables`, `alpha-rename`, `bound-variables`, `clo-eval`, `make-counter`, `make-counter-pair` | **Functions.** |
+| a `with-dynamic-bindings` macro around `progv` | **Not warranted.** `progv` is already the construct: it takes the symbols and values as *forms*, so a macro would only rename it. The function `call-with-dynamic-bindings` takes a thunk, which is the call-with style this book recommends where a body is passed (Chapters 16 and 17). |
+| `my-let*` (Exercise 2) | **A teaching macro, not for use.** It shows recursive expansion (`let*` as nested `let`s); the standard `let*` already exists. |
+| `defvar` / `defparameter` | **Standard macros that matter**: they proclaim at compile time (a function could not), which is exactly the global effect §14.7 warns about. |
+
+## 14.17 Exercises
+
+1. **(Beginner)** Predict, then check, the values of the two scope-contrast programs of §14.3, of a `let` and a `let*` that shadow `x`, and of `closures-from-dolist`.
+2. **(Beginner)** Define `my-let*` as a macro that expands into nested `let`s. Test it against `let*`, including the order of effects, and look at its `macroexpand-1`.
+3. **(Intermediate)** Write `make-bank`, returning three closures (deposit, withdraw, balance) over one balance; withdrawing more than the balance is an error that leaves the balance unchanged.
+4. **(Intermediate)** Write `occurs-free-p`, and test the *semantic* property on random bodies: if `y` is not free in a body, changing the binding of `y` cannot change the outcome.
+5. **(Intermediate)** Write `make-once`, which takes a thunk and returns a closure that runs it at most once and caches the value.
+6. **(Advanced)** Add `letrec` to `clo-eval` (by rewriting into `let` plus `setq`), and check factorial and a pair of mutually recursive functions. Explain why the plain `let` version cannot work.
+7. **(Advanced)** Write capture-avoiding `substitute-variable` for the language of this chapter, by renaming first. Test the capture case, quote, function position, and the substitution lemma on random forms.
+8. **(Advanced)** Compute factorial and Fibonacci in `clo-eval` using the Z combinator, with no `letrec`, `labels`, or `setq`.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 14.18 Further reading
+
+* *Common Lisp HyperSpec*, section 3.1.1 (Evaluation Model: environments), section 3.1.2.1.1 (symbols as forms), the entries for `let`, `let*`, `progv`, `defvar`, `defparameter`, `declare` (`special`, `dynamic-extent`), `dotimes`, `do`, and `dolist`.
+* Landin, "The mechanical evaluation of expressions," *The Computer Journal* 6(4), 1964 (the closure).
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §3.2 (the environment model) and §4.1.
+* Barendregt, *The Lambda Calculus: Its Syntax and Semantics*, North-Holland, 1984 (alpha-equivalence, substitution).
+* Pierce, *Types and Programming Languages*, MIT Press, 2002, chapters 5 and 6 (substitution and name-free terms).
+* Steele, *Common Lisp the Language*, 2nd edition, chapter 3.
+
+## 14.19 Chapter summary
+
+* A variable is a binding, a cell in an environment. Lexical scope is read from the text; dynamic scope from the call history. Only variables proclaimed special (by `defvar`, `defparameter`, or a `special` declaration) are dynamic.
+* `let` evaluates every initial form in the outer scope, `let*` one at a time in the growing scope; the innermost binding shadows, and the outer one is unharmed.
+* A closure is code plus the bindings it refers to. The bindings are shared, not copied; each call of a function makes new ones; and the closure keeps them alive.
+* In SBCL, `dotimes`, `do`, and `loop` share one loop binding, and `dolist` rebinds; the standard permits either, so code that creates closures in a loop needs an explicit `let`.
+* The free variables of a form are defined by structural recursion, and the value of a form depends only on them. Renaming bound variables to fresh symbols preserves meaning, and makes substitution safe.
+* A scope-correct evaluator with first-class closures and mutable cells is forty lines, and is tested against the real one.
+
+---
+
+# Chapter 15: Functions and Higher-Order Programming
+
+## 15.1 Learning objectives
+
+* read and write every part of a **lambda list** (`&optional`, `&rest`, `&key`, `&aux`, supplied-p variables, defaults) and predict what a call binds, when each default is evaluated, and which calls are errors;
+* use **multiple values** correctly, and say exactly where the secondary values are kept and where they are silently dropped;
+* treat functions as objects: pass, return, store, name, and redefine them, and know what `#'`, `symbol-function`, and `fdefinition` return;
+* use the mapping and reducing functions with confidence, including the order in which `reduce` calls its function and the trap in `mapcan`;
+* build **composition, partial application, currying, and `juxt`**, and test their algebraic laws;
+* write **memoization** that works, and explain why wrapping a recursive function from outside sometimes does not;
+* implement **promises and lazy streams**, and justify the macro that creates them;
+* say what the standard guarantees about **tail calls**, and what SBCL does.
+
+## 15.2 Motivation
+
+A function is the unit of abstraction in every program, and in Lisp it is also a value. That has two consequences that fill this chapter. First, a function's *interface* is richer than "positional parameters": the lambda list is a small language of optional, keyword, and rest arguments, and a function can return several values at once. Second, because functions are values, whole families of programs (map, filter, reduce, composition, caching, delayed evaluation) are themselves ordinary functions, whose behavior can be stated as laws and tested. The same machinery that Chapters 16 and 17 will use to build macros (taking functions apart and putting them together) is introduced here at run time.
+
+## 15.3 Intuitive explanation
+
+A **lambda list** is a contract between caller and function: which arguments must be given, which may be omitted (and what they default to), and which are named. Defaults are *code*, evaluated at the call, in order, so a later default can use an earlier parameter.
+
+**Multiple values** are a second, quieter channel from callee to caller. `(floor 7 2)` returns `3` and `1`; a caller that wants only the first just uses the call as a value, and the second is discarded without any ceremony. That convenience is also the source of every bug in this area: any construct that rebuilds a result (a wrapper, `setf`, `prog1`, a non-final `or` form) hands on only the first.
+
+**Higher-order functions** take or return functions. Three ideas recur: *composition* (build a function by chaining), *partial application* (fix some arguments now), and *delay* (package a computation so that it runs later, or only if needed).
+
+```mermaid
+flowchart LR
+    CALL["(memo 20)"] --> LOOKUP{"in the cache?"}
+    LOOKUP -- yes --> RET["return the stored value"]
+    LOOKUP -- no --> STEP["(step memo 20)"]
+    STEP -- "(funcall self 19), (funcall self 18)" --> CALL
+    STEP --> STORE["store the result, return it"]
+```
+
+## 15.4 Formal definition
+
+A **lambda list** is a sequence `r1 ... rm [&optional o1 ...] [&rest r | &key k1 ... [&allow-other-keys]] [&aux a1 ...]`, in that order, where an optional or keyword parameter is `name` or `(name default [supplied-p])`, and a keyword parameter may be `((:keyword name) default [supplied-p])`. A call **binds** the required parameters to the first *m* arguments (fewer or more is an error unless `&rest`/`&key` absorbs the extra), then the optionals left to right (a default form is evaluated *at that moment* if its argument is absent), then the rest list, then each keyword by searching the remaining arguments in pairs (the **first** occurrence of a repeated keyword wins), then the `&aux` variables.
+
+A **function** (a closure, Chapter 14) is a lambda list, a body, and an environment. `apply f a1 ... an list` calls `f` on `a1 ... an` followed by the elements of `list`. A form may produce *k* **values** for any `k ≥ 0`; used as an ordinary argument or in `let`, it yields its first, or `nil` when `k = 0`.
+
+`reduce f (x1 ... xn)` is the left fold `f(f(...f(x1,x2)...,x_{n-1}),xn)`; with `:from-end t` it is the right fold `f(x1,f(x2,...f(x_{n-1},xn)))`; with `:initial-value v` the value `v` is the first (or, from the end, the last) element. For `n = 1` and no initial value the result is `x1` and `f` is **not called**; for `n = 0` it is `f()` called with no arguments.
+
+## 15.5 Mathematical foundations
+
+* **Composition is a monoid.** `(f ∘ g)(x) = f(g(x))` is associative, and `identity` is its unit on both sides. These are the laws tested in §15.11. Because `(compose)` is the identity function, a list of functions of any length, including none, has a composition.
+* **Currying.** Functions of two arguments `A × B → C` correspond one-to-one to functions `A → (B → C)`; `curry` and `curry-n` are the two directions made concrete, and Exercise 7 tests that every way of splitting the arguments of a call gives the same result.
+* **Folds.** `reduce` from the left and from the right agree when the function is associative with the initial value as unit (tested for `+`), and differ otherwise (tested with a function that records its arguments). The left fold is the loop `acc ← f(acc, x)`; the right fold is structural recursion on the list.
+* **Memoization is correct only for pure functions.** If `f(x)` depends on anything but `x`, a cache returns a stale answer. The cache is a finite partial function from argument lists to results, extended on each miss.
+* **Open recursion and fixed points.** A recursive function `f` is a **fixed point** of the functional `step`, where `step(self)(n)` is the body with `self` standing for the recursive call. `memoize-open` builds the function `self` with `self(n) = cached(step(self)(n))`; because `self` itself (the caching function) is what `step` receives, every recursive call is cached, whatever the compiler does with self-calls. This is the idea behind the Z combinator of Chapter 14, with a cache added.
+* **Call by need.** Lazy evaluation is call by name (evaluate the argument when it is used) plus *sharing* (remember the value after the first use). A promise is exactly that pair: a thunk and a cell.
+
+## 15.6 How it works: pseudocode
+
+```text
+BIND(lambda-list, arguments):
+    for each required parameter: take the next argument, or signal an error if none is left
+    for each optional parameter:
+        if an argument is left: bind it (supplied-p ← true)
+        else:                   bind EVAL(default) in the scope of the parameters so far (supplied-p ← false)
+    if there is &rest: bind the remaining arguments as a list
+    if there is &key:
+        if the remaining count is odd: error
+        for each keyword parameter: the value of the FIRST pair with that key, else EVAL(default)
+        unless &allow-other-keys or :allow-other-keys true: any other key is an error
+    elif arguments remain: error
+    for each &aux: bind EVAL(initial form), in order
+
+REDUCE(f, list, initial?, from-end?):
+    if from-end: reverse the roles: fold from the right
+    items ← list (preceded by initial, if given)
+    if items is empty: return f()            if one item: return it
+    acc ← first(items);  for x in rest(items): acc ← f(acc, x);  return acc
+
+MEMOIZE-OPEN(step):
+    cache ← empty;   memo(args) := if args in cache: cache[args]
+                                   else cache[args] ← step(memo, args)
+    return memo
+
+FORCE(p):  if not p.done: p.value ← p.thunk();  p.done ← true;  p.thunk ← nothing
+           return p.value
+```
+
+## 15.7 Common Lisp implementation: lambda lists
+
+The demonstration functions exercise every feature once. `counted-default` counts how often its default form is evaluated; `call-with-list` calls a function with an argument list built at run time, so that the *deliberately wrong calls* of the error tests cannot be seen (and warned about) by the compiler at compile time.
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(in-package :cs)
+(defvar *default-evaluations* 0
+  "Counts how many times the default form of COUNTED-DEFAULT has been evaluated.")
+
+(defun optional-demo (a &optional (b (* a 10)) (c (+ a b) c-supplied-p))
+  "B defaults to 10*A; C defaults to A+B (it can see the earlier parameters)."
+  (list a b c c-supplied-p))
+
+(defun key-demo (&key (x 1) (y (* x 2) y-supplied-p) ((:zed z) 3))
+  "Keyword parameters: Y's default uses X; the variable Z is read from the keyword :ZED."
+  (list x y y-supplied-p z))
+
+(defun rest-key-demo (&rest arguments &key a &allow-other-keys)
+  (list a arguments))
+
+(defun aux-demo (n &aux (square (* n n)) (cube (* n square)))
+  (list square cube))
+
+(defun counted-default (&optional (x (incf *default-evaluations*)))
+  x)
+
+(defun call-with-list (function &rest arguments)
+  "APPLY with an argument list built at run time, so that the compiler cannot see (and warn
+about) a deliberately wrong call."
+  (apply function (copy-list arguments)))
+```
+
+The tests show: a default form is evaluated *per call*, not once, and not at all when the argument is supplied; a supplied-p variable distinguishes "passed `nil`" from "not passed" (a difference no default can express); a repeated keyword is read from its **first** occurrence; and keyword order is free.
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(deftest test-lambda-lists
+  ;; &optional: defaults are evaluated at CALL time, left to right, and see earlier parameters
+  (check (equal (optional-demo 1) '(1 10 11 nil)))
+  (check (equal (optional-demo 1 2) '(1 2 3 nil)))
+  (check (equal (optional-demo 1 2 3) '(1 2 3 t)))
+  (check (equal (optional-demo 1 2 nil) '(1 2 nil t)))          ; SUPPLIED-P distinguishes NIL from absent
+  (setf *default-evaluations* 0)
+  (counted-default) (counted-default)
+  (check (= *default-evaluations* 2))                           ; evaluated per call, not once
+  (check (eql (counted-default 99) 99))
+  (check (= *default-evaluations* 2))                           ; not evaluated when supplied
+  ;; &key
+  (check (equal (key-demo) '(1 2 nil 3)))
+  (check (equal (key-demo :x 5) '(5 10 nil 3)))
+  (check (equal (key-demo :y 7) '(1 7 t 3)))
+  (check (equal (key-demo :zed 9) '(1 2 nil 9)))
+  (check (equal (key-demo :y nil) '(1 nil t 3)))
+  (check (equal (key-demo :x 1 :x 2) '(1 2 nil 3)))             ; the FIRST of a repeated key wins
+  (check (equal (key-demo :y 1 :x 5) '(5 1 t 3)))               ; order of keys is free
+  ;; &rest and &key together: the list keeps the keywords
+  (check (equal (rest-key-demo :a 1 :b 2) '(1 (:a 1 :b 2))))
+  (check (equal (rest-key-demo) '(nil nil)))
+  ;; &aux: local variables with initial forms, left to right
+  (check (equal (aux-demo 3) '(9 27))))
+
+(deftest test-argument-count-errors
+  (flet ((signals-program-error (function &rest arguments)
+           (handler-case (progn (apply #'call-with-list function arguments) nil)
+             (program-error () t))))
+    (check (signals-program-error #'optional-demo))                       ; too few
+    (check (signals-program-error #'optional-demo 1 2 3 4))               ; too many
+    (check (signals-program-error #'key-demo :x))                         ; odd keyword list
+    (check (signals-program-error #'key-demo :bogus 1))                   ; unknown key
+    (check (not (signals-program-error #'key-demo :bogus 1 :allow-other-keys t)))
+    (check (not (signals-program-error #'rest-key-demo :anything 1)))     ; &allow-other-keys
+    (check (signals-program-error #'aux-demo))                            ; &aux takes no argument
+    (check (signals-program-error #'aux-demo 1 2))))
+```
+
+The errors are all `program-error`s: too few or too many arguments, an odd keyword list, an unknown keyword (unless `&allow-other-keys` in the lambda list or `:allow-other-keys t` in the call), and arguments given to a function whose only extra variables are `&aux`.
+
+## 15.8 Multiple values
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defun naive-wrapper (function log)
+  "Wraps FUNCTION and logs, but returns only the FIRST value."
+  (lambda (&rest arguments)
+    (let ((result (apply function arguments)))
+      (funcall log arguments (list result))
+      result)))
+
+(defun value-preserving-wrapper (function log)
+  "Wraps FUNCTION and logs the argument list and ALL the values, and returns all of them."
+  (lambda (&rest arguments)
+    (let ((results (multiple-value-list (apply function arguments))))
+      (funcall log arguments results)
+      (values-list results))))
+(deftest test-multiple-values
+  (check (equal (multiple-value-list (values 1 2 3)) '(1 2 3)))
+  (check (equal (multiple-value-list (values)) '()))
+  (check (equal (multiple-value-list (floor 7 2)) '(3 1)))
+  ;; MULTIPLE-VALUE-BIND: missing values are NIL, extra values are dropped
+  (check (equal (multiple-value-bind (a b c) (values 1 2) (list a b c)) '(1 2 nil)))
+  (check (equal (multiple-value-bind (a) (values 1 2 3) (list a)) '(1)))
+  (check (eql (nth-value 1 (floor 7 2)) 1))
+  (check (null (nth-value 5 (floor 7 2))))
+  ;; where only the first value survives
+  (check (equal (list (floor 7 2)) '(3)))
+  (check (eql (let ((x (floor 7 2))) x) 3))
+  (check (equal (multiple-value-list (prog1 (values 1 2) 3)) '(1)))      ; PROG1 returns one value
+  (check (equal (multiple-value-list (multiple-value-prog1 (values 1 2) 3)) '(1 2)))
+  (check (equal (multiple-value-list (or (values 1 2) 3)) '(1)))         ; a non-last form of OR
+  (check (equal (multiple-value-list (or nil (values 1 2))) '(1 2)))     ; the LAST form passes all
+  (check (equal (multiple-value-list (if t (values 1 2) 3)) '(1 2)))
+  (check (equal (multiple-value-list (progn 0 (values 1 2))) '(1 2)))
+  (check (equal (multiple-value-list (funcall #'floor 7 2)) '(3 1)))
+  (check (equal (multiple-value-call #'list (values 1 2) (values 3 4)) '(1 2 3 4)))
+  ;; the limits are implementation-dependent but have standard minimums
+  (check (>= multiple-values-limit 20))
+  (check (>= call-arguments-limit 50))
+  ;; a wrapper that forgets the secondary values breaks callers; the other one does not
+  (let ((log '()))
+    (flet ((record (arguments results) (push (list arguments results) log)))
+      (let ((naive (naive-wrapper #'floor #'record))
+            (good (value-preserving-wrapper #'floor #'record)))
+        (check (equal (multiple-value-list (funcall naive 7 2)) '(3)))
+        (check (equal (multiple-value-list (funcall good 7 2)) '(3 1)))
+        (check (equal (multiple-value-list (funcall (value-preserving-wrapper #'values #'record)))
+                      '()))                                              ; zero values survive too
+        (check (equal (first (reverse log)) '((7 2) (3))))
+        (check (equal (second (reverse log)) '((7 2) (3 1))))))))
+```
+
+The wrapper pair is the lesson. `naive-wrapper` stores the result in a `let` variable, which keeps only the first value; the caller of the wrapped function silently loses the others. `value-preserving-wrapper` captures *all* values with `multiple-value-list` and returns them with `values-list`, and it keeps even *zero* values. The same loss occurs in `prog1` (use `multiple-value-prog1`), in every non-final form of `or`, in `setf` of a place, and in the argument position of a function call; the tests check each. The standard guarantees at least 20 values per call and 50 arguments per call; SBCL allows far more.
+
+## 15.9 Functions as objects
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(deftest test-functions-are-objects
+  (check (functionp #'car))
+  (check (functionp (lambda (x) x)))
+  (check (not (functionp 'car)))                       ; a SYMBOL is not a function...
+  (check (eql (funcall 'car '(1 2)) 1))                ; ...but FUNCALL accepts one
+  (check (eq (symbol-function 'car) #'car))
+  (check (eq (fdefinition 'car) #'car))
+  (check (functionp (fdefinition '(setf car))))        ; SETF functions have names too
+  (check (eq #'car #'car))
+  (check (not (eq (lambda (x) x) (lambda (x) x))))     ; two separate closures
+  (check (equal (mapcar #'funcall (list #'1+ #'1- #'abs) '(1 1 -5)) '(2 0 5)))
+  ;; changing a global function changes the callers that go through its name
+  (with-scratch-package (p)
+    (let ((name (intern "F" p)))
+      (setf (fdefinition name) (lambda () :old))
+      (let ((caller (compile nil `(lambda () (,name)))))
+        (check (eq (funcall caller) :old))
+        (setf (fdefinition name) (lambda () :new))
+        (check (eq (funcall caller) :new))
+        (fmakunbound name)
+        (check (handler-case (progn (funcall caller) nil) (undefined-function () t)))))))
+```
+
+A *symbol* is not a function, although `funcall` and `apply` accept one and use its function cell (Chapter 12). `symbol-function` and `fdefinition` return the function object; `fdefinition` also accepts `(setf name)` names. The last test shows that a caller compiled earlier reaches a function **through its name**, so replacing the definition changes what the caller does, and removing it makes the call an `undefined-function` error. The exceptions are calls the compiler has inlined, and (see §15.12) some self-calls.
+
+## 15.10 The mapping and reducing functions
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defun call-counting (function)
+  "Returns (values WRAPPED COUNTER): WRAPPED calls FUNCTION; (funcall COUNTER) says how often."
+  (let ((count 0))
+    (values (lambda (&rest arguments) (incf count) (apply function arguments))
+            (lambda () count))))
+
+(defun fold-left (function initial list)
+  "A model of REDUCE: ((initial f x1) f x2) ... written as a loop."
+  (let ((accumulator initial))
+    (dolist (x list accumulator)
+      (setf accumulator (funcall function accumulator x)))))
+
+(defun fold-right (function initial list)
+  "A model of REDUCE :FROM-END T: x1 f (x2 f (... (xn f initial)))."
+  (if (null list)
+      initial
+      (funcall function (first list) (fold-right function initial (rest list)))))
+(deftest test-the-mapping-and-reducing-functions
+  ;; the shortest list decides
+  (check (equal (mapcar #'+ '(1 2 3) '(10 20)) '(11 22)))
+  (check (equal (mapcar #'list '(1 2) '(a b) '(x y)) '((1 a x) (2 b y))))
+  ;; MAPC returns its FIRST list argument; MAPLIST walks the conses
+  (check (let ((seen '())) (equal (mapc (lambda (x) (push x seen)) '(1 2)) '(1 2))))
+  (check (equal (maplist #'length '(a b c)) '(3 2 1)))
+  ;; MAPCAN splices the results with NCONC, so it DESTROYS the lists the function returns
+  (let ((a (list 1)) (b (list 2)))
+    (check (equal (mapcan (lambda (x) (if (eq x :a) a b)) '(:a :b)) '(1 2)))
+    (check (equal a '(1 2))))                          ; A was modified
+  (check (equal (mapcan (lambda (x) (list x x)) '(1 2)) '(1 1 2 2)))   ; fresh lists are fine
+  ;; REDUCE: what is called, and in which order
+  (check (equal (reduce #'list '(1 2 3)) '((1 2) 3)))
+  (check (equal (reduce #'list '(1 2 3) :from-end t) '(1 (2 3))))
+  (check (equal (reduce #'list '(1 2 3) :initial-value 0) '(((0 1) 2) 3)))
+  (check (equal (reduce #'list '(1 2 3) :initial-value 0 :from-end t) '(1 (2 (3 0)))))
+  (check (eql (reduce #'list '(7)) 7))                 ; ONE element: the function is NOT called
+  (check (eql (reduce #'+ nil) 0))                     ; EMPTY: called with no arguments
+  (check (handler-case (progn (call-with-list #'reduce #'- nil) nil) (error () t)))   ; (-) is an error
+  (check (eql (reduce #'+ '((1) (2) (3)) :key #'car) 6))
+  ;; the short-circuiting predicates stop at the first decisive element
+  (multiple-value-bind (counted counter) (call-counting #'evenp)
+    (check (some counted '(1 3 4 5 6 7)))
+    (check (= (funcall counter) 3)))
+  (multiple-value-bind (counted counter) (call-counting #'oddp)
+    (check (not (every counted '(1 3 4 5 7))))
+    (check (= (funcall counter) 3)))
+  (check (eq (every #'evenp nil) t))
+  (check (null (some #'evenp nil))))
+
+(deftest test-sequence-functions-against-models
+  (check (for-all ((l (lambda (rng) (random-int-list rng 9 9))))
+           (and (equal (mapcar #'1+ l) (loop for x in l collect (1+ x)))
+                (equal (remove-if #'evenp l) (loop for x in l unless (evenp x) collect x))
+                (equal (remove-if-not #'evenp l) (loop for x in l when (evenp x) collect x))
+                (eql (count-if #'evenp l) (loop for x in l count (evenp x)))
+                (eql (find-if #'evenp l) (loop for x in l when (evenp x) return x))
+                (eql (position-if #'evenp l) (loop for x in l for i from 0 when (evenp x) return i))
+                (eq (and (some #'evenp l) t) (and (loop for x in l thereis (evenp x)) t))
+                (eq (every #'evenp l) (loop for x in l always (evenp x)))
+                (eql (reduce #'+ l) (loop for x in l sum x)))))
+  ;; REDUCE against the two models, with a function that is NOT associative
+  (check (for-all ((l (lambda (rng) (random-int-list rng 7 9)))
+                    (init (gen-integer 0 9)))
+           (let ((f (lambda (a b) (list a b))))
+             (and (equal (reduce f l :initial-value init) (fold-left f init l))
+                  (equal (reduce f l :initial-value init :from-end t) (fold-right f init l))
+                  (or (null l) (equal (reduce f l) (fold-left f (first l) (rest l))))
+                  (or (null l) (equal (reduce f l :from-end t)
+                                      (let ((r (reverse l)))
+                                        (fold-right f (first r) (reverse (rest r))))))))))
+  ;; with an associative function the direction does not matter
+  (check (for-all ((l (lambda (rng) (random-int-list rng 9 9))))
+           (equal (reduce #'+ l) (reduce #'+ l :from-end t))))
+  ;; mapcar and mapc visit the same elements in the same order
+  (check (for-all ((l (lambda (rng) (random-int-list rng))))
+           (let ((a '()) (b '()))
+             (mapcar (lambda (x) (push x a) x) l)
+             (mapc (lambda (x) (push x b)) l)
+             (equal a b)))))
+```
+
+The first test records the facts that are not obvious from the names. The shortest list decides how many times `mapcar` calls its function. `mapc` returns its *first list argument*. `maplist` gives the function the successive *tails*. **`mapcan` splices the results with `nconc`**, so if the function returns a list it did not just create, that list is destroyed (here `a` becomes `(1 2)`); never return a constant or a shared list from a `mapcan` function. (An experiment in which the function returned the *same* list for two elements did not finish in SBCL within the time limit, so no test of it is included; I did not investigate the cause and rely on the general rule above.) `reduce` calls its function with *no arguments* on an empty list and not at all on a one-element list, which is why `(reduce #'- nil)` is an error and `(reduce #'+ nil)` is `0`.
+
+The second test checks each function against a model written as a loop, and `reduce` against two hand-written folds (`fold-left`, `fold-right`) using a function that records its arguments, so that the *order and grouping* of the calls is tested, not just the final sum.
+
+## 15.11 Composition and partial application
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defun compose (&rest functions)
+  "A function applying FUNCTIONS right to left: (compose f g) is x -> f(g(x)). The rightmost
+function may take any arguments; every other function receives the one value before it.
+(compose) is the identity function."
+  (if (null functions)
+      #'identity
+      (let ((reversed (reverse functions)))
+        (lambda (&rest arguments)
+          (let ((result (apply (first reversed) arguments)))
+            (dolist (function (rest reversed) result)
+              (setf result (funcall function result))))))))
+
+(defun curry (function &rest leading)
+  "Fix the first arguments of FUNCTION."
+  (lambda (&rest more) (apply function (append leading more))))
+
+(defun rcurry (function &rest trailing)
+  "Fix the last arguments of FUNCTION."
+  (lambda (&rest more) (apply function (append more trailing))))
+
+(defun flip (function)
+  "Swap the two arguments of a binary FUNCTION."
+  (lambda (a b) (funcall function b a)))
+
+(defun juxt (&rest functions)
+  "A function returning the list of every function's result on the same arguments."
+  (lambda (&rest arguments)
+    (mapcar (lambda (function) (apply function arguments)) functions)))
+
+(defparameter *unary-pool*
+  (list #'1+ #'1- #'abs (lambda (x) (* 2 x)) (lambda (x) (- x)) (lambda (x) (mod x 7)) #'identity)
+  "Total unary functions on integers, for law tests.")
+
+(defun gen-unary-function ()
+  (lambda (rng) (nth (random-below rng (length *unary-pool*)) *unary-pool*)))
+(deftest test-composition-and-partial-application
+  (check (eql (funcall (compose #'1+ #'abs) -5) 6))               ; right to left
+  (check (eql (funcall (compose #'abs #'1+) -5) 4))
+  (check (eql (funcall (compose) 7) 7))
+  (check (eql (funcall (compose #'1+ #'+) 1 2 3) 7))              ; the rightmost takes all arguments
+  (check (eql (funcall (curry #'+ 10) 5) 15))
+  (check (eql (funcall (curry #'- 10) 3) 7))
+  (check (eql (funcall (rcurry #'- 10) 3) -7))
+  (check (eql (funcall (flip #'-) 1 10) 9))
+  (check (equal (funcall (juxt #'1+ #'1- #'list) 5) '(6 4 (5))))
+  (check (equal (funcall (curry #'list 1 2)) '(1 2)))
+  ;; the laws, on random functions and inputs
+  (check (for-all ((f (gen-unary-function)) (g (gen-unary-function)) (h (gen-unary-function))
+                   (x (gen-integer -20 20)))
+           (and (eql (funcall (compose f (compose g h)) x)
+                     (funcall (compose (compose f g) h) x))        ; associativity
+                (eql (funcall (compose f #'identity) x) (funcall f x))   ; right identity
+                (eql (funcall (compose #'identity f) x) (funcall f x))   ; left identity
+                (eql (funcall (compose f g h) x) (funcall f (funcall g (funcall h x))))
+                (eql (funcall (compose f) x) (funcall f x)))))
+  (check (for-all ((a (gen-integer -9 9)) (b (gen-integer -9 9)) (c (gen-integer -9 9)))
+           (and (eql (funcall (curry #'- a) b) (- a b))
+                (eql (funcall (rcurry #'- a) b) (- b a))
+                (eql (funcall (flip (flip #'-)) a b) (- a b))      ; flip is an involution
+                (eql (funcall (flip #'-) a b) (- b a))
+                (equal (funcall (curry #'list a b) c) (list a b c))
+                (equal (funcall (juxt #'+ #'-) a b) (list (+ a b) (- a b)))))))
+```
+
+The laws are properties over random functions chosen from a pool of seven total unary functions on integers and random inputs: associativity, both identities, the equation `(compose f g h) = f(g(h x))`, `flip` as an involution, and the defining equations of `curry`, `rcurry`, and `juxt`. Note what `compose` does *not* preserve: it passes a single value from one function to the next, so a function that returns several values loses all but the first as soon as it is composed (Exercise 4 fixes the leftmost one).
+
+## 15.12 Memoization
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defvar *fib-calls* 0)
+
+(defun naive-fib (n)
+  (incf *fib-calls*)
+  (if (< n 2) n (+ (naive-fib (- n 1)) (naive-fib (- n 2)))))
+
+(defun memoize (function &key (test 'equal))
+  "A caching version of FUNCTION, keyed on the argument list. Valid only for functions
+whose result depends on nothing but their arguments; only the FIRST value is cached."
+  (let ((cache (make-hash-table :test test)))
+    (lambda (&rest arguments)
+      (multiple-value-bind (value found) (gethash arguments cache)
+        (if found
+            value
+            (setf (gethash arguments cache) (apply function arguments)))))))
+
+(defun memoize-open (step &key (test 'equal))
+  "Memoize a function written in OPEN-RECURSION style: STEP takes the function to recurse
+through as its FIRST argument. The recursive calls go through the cache because the memoized
+function is what is passed in, whatever the compiler does with self-calls."
+  (let ((cache (make-hash-table :test test)) (memoized nil))
+    (setf memoized
+          (lambda (&rest arguments)
+            (multiple-value-bind (value found) (gethash arguments cache)
+              (if found
+                  value
+                  (setf (gethash arguments cache)
+                        (apply step memoized arguments))))))
+    memoized))
+
+(defun fib-step (self n)
+  (incf *fib-calls*)
+  (if (< n 2) n (+ (funcall self (- n 1)) (funcall self (- n 2)))))
+```
+
+`memoize` stores results in a hash table keyed by the argument *list*, compared with `equal`. The tests establish several points that are easy to get wrong.
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(deftest test-memoization
+  ;; the plain wrapper caches repeated calls
+  (let* ((calls 0) (f (memoize (lambda (x) (incf calls) (* x x)))))
+    (funcall f 9) (funcall f 9) (funcall f 3)
+    (check (= calls 2)))
+  ;; the unmemoized recursion makes 21891 calls for fib(20): calls(n) = 2*fib(n+1) - 1
+  (setf *fib-calls* 0)
+  (check (= (naive-fib 20) 6765))
+  (check (= *fib-calls* 21891))
+  ;; a recursive function that is LOCAL (LABELS) cannot be memoized from outside: the inner
+  ;; calls refer to the local function, never to the wrapper. This is guaranteed.
+  (let ((calls 0))
+    (labels ((fib (n) (incf calls) (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2))))))
+      (let ((wrapped (memoize #'fib)))
+        (check (= (funcall wrapped 20) 6765))
+        (check (= calls 21891)))))
+  ;; Replacing a GLOBAL function's definition does reach the inner calls on SBCL, because
+  ;; SBCL compiles a self-call in DEFUN as a call through the name. The standard allows a
+  ;; compiler to optimize such self-calls (HyperSpec 3.2.2.3), so this is SBCL's behavior.
+  (let ((original (fdefinition 'naive-fib)))
+    (unwind-protect
+         (progn (setf *fib-calls* 0)
+                (setf (fdefinition 'naive-fib) (memoize original))
+                (check (= (naive-fib 20) 6765))
+                (check (= *fib-calls* 21)))              ; each of fib(0)..fib(20) once
+      (setf (fdefinition 'naive-fib) original)))
+  ;; the open-recursion style does not depend on the compiler at all
+  (let ((memo (memoize-open #'fib-step)))
+    (setf *fib-calls* 0)
+    (check (= (funcall memo 20) 6765))
+    (check (= *fib-calls* 21))
+    (check (= (funcall memo 80) 23416728348467685))
+    (check (= *fib-calls* 81))                           ; 21 + 60 new values
+    (check (= (funcall memo 20) 6765))
+    (check (= *fib-calls* 81)))                          ; a cache hit
+  ;; keys: EQUAL compares strings by content, EQL does not; EQUALP also ignores case
+  (let ((counter 0))
+    (let ((by-equal (memoize (lambda (s) (incf counter) (length s))))
+          (by-eql (memoize (lambda (s) (incf counter) (length s)) :test 'eql))
+          (by-equalp (memoize (lambda (s) (incf counter) (length s)) :test 'equalp)))
+      (funcall by-equal (copy-seq "ab")) (funcall by-equal (copy-seq "ab"))
+      (check (= counter 1))
+      (setf counter 0)
+      (funcall by-eql (copy-seq "ab")) (funcall by-eql (copy-seq "ab"))
+      (check (= counter 2))                                ; (list "ab") is a new object each time
+      (setf counter 0)
+      (funcall by-equalp (copy-seq "Ab")) (funcall by-equalp (copy-seq "aB"))
+      (check (= counter 1))))
+  ;; only the first value survives, even on the call that computes it: SETF returns one value
+  (let ((f (memoize #'floor)))
+    (check (equal (multiple-value-list (funcall f 7 2)) '(3)))
+    (check (equal (multiple-value-list (funcall f 7 2)) '(3)))
+    (check (equal (multiple-value-list (floor 7 2)) '(3 1)))))        ; the original has both
+```
+
+1. The unmemoized recursion makes **21,891** calls for `fib(20)`, which is `2·fib(21) − 1`; with a cache each of the 21 values is computed once.
+2. A *local* recursive function (`labels`) cannot be memoized from outside: its recursive calls refer to the local function and never to the wrapper, so the wrapped version still makes 21,891 calls. The standard guarantees this.
+3. Replacing a *global* function's definition with its memoized version **does** speed up the recursion in SBCL, because a self-call in a `defun` goes through the function's name (21 calls). The standard permits a compiler to optimize such self-calls so that this would not work (HyperSpec 3.2.2.3); the test records SBCL's behavior, and passes in both `load` and `compile-file` modes.
+4. The portable method is **open recursion**: write the function so that it receives the function to recurse through (`fib-step`), and let `memoize-open` pass it the memoized function. The call counts (21 for `fib(20)`, then 81 in total after `fib(80)`, then no change for a repeat) do not depend on the compiler.
+5. The cache key matters: `equal` compares strings by content, `eql` does not, and `equalp` also ignores case.
+6. The cached function returns **only the first value**, *even on the call that computes it*, because the `setf` that stores the result returns one value. The first version of this test expected both values on the first call and failed.
+
+## 15.13 Promises and lazy streams
+
+A promise delays a computation until it is needed and remembers the result. `delay` has to be a macro: a function would evaluate its argument before it was called. The last check of the first test shows exactly that, with an eager function and the macro side by side. Everything else is an ordinary function on a structure.
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defstruct (promise (:constructor make-promise (thunk)))
+  "A delayed computation: THUNK until it has run, then its VALUE."
+  thunk (value nil) (done nil))
+
+(defmacro delay (&body body)
+  "A promise for BODY. BODY is not evaluated now; it is evaluated by FORCE, at most once."
+  `(make-promise (lambda () ,@body)))
+
+(defun force (promise)
+  "The value of PROMISE: evaluate its body on the first call, remember the result."
+  (unless (promise-done promise)
+    (let ((value (funcall (promise-thunk promise))))
+      (setf (promise-value promise) value
+            (promise-done promise) t
+            (promise-thunk promise) nil)))          ; let go of the captured environment
+  (promise-value promise))
+
+(defmacro lazy-cons (head tail)
+  "A stream cell: HEAD now, TAIL delayed."
+  `(cons ,head (delay ,tail)))
+
+(defun lazy-car (stream) (car stream))
+(defun lazy-cdr (stream) (force (cdr stream)))
+
+(defun lazy-from (n)
+  "The infinite stream N, N+1, N+2, ..."
+  (lazy-cons n (lazy-from (1+ n))))
+
+(defun lazy-take (n stream)
+  "The first N elements of STREAM. The tail is forced only when another element is still needed."
+  (loop for i from 1 to n
+        while stream
+        collect (lazy-car stream)
+        do (when (< i n)
+             (setf stream (lazy-cdr stream)))))
+
+(defun lazy-map (function stream)
+  (when stream
+    (lazy-cons (funcall function (lazy-car stream))
+               (lazy-map function (lazy-cdr stream)))))
+
+(defun lazy-filter (predicate stream)
+  (loop while (and stream (not (funcall predicate (lazy-car stream))))
+        do (setf stream (lazy-cdr stream)))
+  (when stream
+    (lazy-cons (lazy-car stream)
+               (lazy-filter predicate (lazy-cdr stream)))))
+
+(defun lazy-sieve (stream)
+  "The Sieve of Eratosthenes on a stream of integers starting with a prime."
+  (let ((prime (lazy-car stream)))
+    (lazy-cons prime
+               (lazy-sieve (lazy-filter (lambda (n) (plusp (mod n prime)))
+                                        (lazy-cdr stream))))))
+(deftest test-promises
+  (let* ((evaluations 0) (p (delay (incf evaluations) :result)))
+    (check (= evaluations 0))                          ; nothing yet
+    (check (eq (force p) :result))
+    (check (eq (force p) :result))
+    (check (= evaluations 1)))                         ; exactly once
+  ;; after the first FORCE the thunk (and the environment it captured) is released
+  (let ((p (delay :v)))
+    (force p)
+    (check (null (promise-thunk p))))
+  ;; the body can be forced for its value even if it is NIL, and runs once
+  (let* ((n 0) (p (delay (incf n) nil)))
+    (force p) (force p)
+    (check (= n 1)))
+  ;; an ERROR inside is not cached: nothing was stored, so the next FORCE tries again
+  (let* ((attempts 0) (p (delay (incf attempts) (error "no"))))
+    (check (handler-case (progn (force p) nil) (error () t)))
+    (check (handler-case (progn (force p) nil) (error () t)))
+    (check (= attempts 2)))
+  ;; why DELAY must be a macro: a function would evaluate its argument first
+  (let ((evaluated nil))
+    (flet ((eager-delay (value) (lambda () value)))
+      (eager-delay (setf evaluated t)))
+    (check evaluated)
+    (setf evaluated nil)
+    (delay (setf evaluated t))
+    (check (not evaluated))))
+
+(deftest test-lazy-streams
+  (check (equal (lazy-take 5 (lazy-from 1)) '(1 2 3 4 5)))
+  (check (equal (lazy-take 0 (lazy-from 1)) '()))
+  (check (equal (lazy-take 5 (lazy-filter #'evenp (lazy-map (lambda (x) (* x x)) (lazy-from 1))))
+                '(4 16 36 64 100)))
+  (check (equal (lazy-take 10 (lazy-sieve (lazy-from 2))) '(2 3 5 7 11 13 17 19 23 29)))
+  ;; laziness: exactly the demanded prefix is computed
+  (let ((computed 0))
+    (lazy-take 3 (lazy-map (lambda (x) (incf computed) x) (lazy-from 1)))
+    (check (= computed 3)))
+  ;; the cells are shared: asking again does not recompute
+  (let* ((computed 0)
+         (stream (lazy-map (lambda (x) (incf computed) x) (lazy-from 1))))
+    (lazy-take 4 stream)
+    (lazy-take 4 stream)
+    (check (= computed 4)))
+  ;; against a model: the first N of f(k), f(k+1), ...
+  (check (for-all ((k (gen-integer 0 9)) (n (gen-integer 0 12)))
+           (equal (lazy-take n (lazy-map (lambda (x) (* 3 x)) (lazy-from k)))
+                  (loop for i from k repeat n collect (* 3 i)))))
+  (check (for-all ((n (gen-integer 0 12)))
+           (equal (lazy-take n (lazy-filter #'oddp (lazy-from 0)))
+                  (loop for i from 1 by 2 repeat n collect i)))))
+```
+
+The tests establish exactly-once evaluation (including when the value is `nil`), that an *error* inside a promise is not cached (the next `force` tries again), that the demanded prefix is exactly what is computed, that asking again does not recompute (the cells are shared), the Sieve of Eratosthenes as a stream of primes, and, against loop models on random sizes, `lazy-map` and `lazy-filter`.
+
+## 15.14 Tail calls
+
+A **tail call** is a call whose result is returned unchanged by the caller. The standard does **not** require an implementation to run tail calls in constant stack space. SBCL does, in compiled code, at the default policy and any policy with `debug` below 3. The test runs two recursions three and two million calls deep, which would exhaust the default control stack if each call kept a frame; both finish. I did not test other optimization policies, nor any other implementation, and I did not include a test that *exhausts* the stack (it would print diagnostics from the runtime). For code that must work everywhere, use a loop or a trampoline (Exercise 8).
+
+```lisp
+;;; [tested] lisp/ch15-functions.lisp
+(defun count-down (n)
+  "A self tail call: the recursive call is the last thing the function does."
+  (if (zerop n) :done (count-down (1- n))))
+
+(defun sum-to-accumulating (n accumulator)
+  (if (zerop n) accumulator (sum-to-accumulating (1- n) (+ accumulator n))))
+
+(deftest test-tail-calls-in-sbcl
+  ;; The standard does NOT require tail-call elimination. SBCL performs it for calls in tail
+  ;; position when debug is below 3 (the default is 1), so these deep recursions run in constant
+  ;; stack. In an implementation without it they would exhaust the stack; the expectation
+  ;; here is SBCL's.
+  (check (eq (count-down 3000000) :done))
+  (check (= (sum-to-accumulating 2000000 0) (/ (* 2000000 2000001) 2))))
+```
+
+## 15.15 Correctness
+
+* **Lambda lists and multiple values:** each rule in §15.4 is a test of one call with a hand-computed result, and the error cases are `program-error`s signalled through an apply the compiler cannot inspect.
+* **Mapping and reducing:** loops written independently of the standard functions serve as models for 400 random lists each; `reduce` is checked against both folds with a function that is not associative.
+* **Composition and currying:** the monoid laws are properties over random functions and inputs.
+* **Memoization:** the counts of calls are exact (21,891, 21, 81), and the SBCL-specific one is labeled and tested in both build modes.
+* **Promises and streams:** laziness is tested by counting evaluations, not by looking at results.
+* **Not covered:** `ftype` and `type` declarations of function types (SBCL checks them at `safety 1`, but I did not test it); `declaim inline` semantics; `&environment`; `defgeneric` lambda lists (Chapter 19); `compiler-macro` (a later chapter); thread safety of the cache and of `force`, both unsynchronized; and every behavior of other implementations.
+
+## 15.16 Complexity
+
+| Operation | Cost |
+|---|---|
+| calling a function with *n* arguments, binding keywords | O(n) for required and optional; O(k·m) for *k* keywords searched in *m* argument pairs |
+| `mapcar`, `reduce`, `remove-if` on a list of *n* | O(n) calls of the function; O(n) new cells for `mapcar` and `remove-if` |
+| `some`, `every` | O(position of the first decisive element) |
+| `compose` of *k* functions | O(k) per call |
+| `memoize`, per call | O(size of the argument list) for the hash plus the lookup; O(1) amortized |
+| memoized `fib(n)` | O(n) calls, O(n) space; the unmemoized version makes 2·fib(n+1) − 1 calls, which is exponential |
+| `lazy-take n` | O(n) forced cells |
+| `lazy-sieve`, the *n*th prime | each candidate passes through the filters of all smaller primes found so far: well above linear, and not an efficient prime generator |
+
+Stated from the algorithms and not measured, except the exact call counts of `fib`, which are tested.
+
+## 15.17 Practical applications
+
+Keyword arguments are the usual way to give a library function options. Multiple values return a result together with a status (`gethash` returns the value and whether it was found; `floor` the quotient and remainder; `parse-integer` the number and the position). Mapping and reducing replace most hand-written loops over lists. Composition and partial application build pipelines and callbacks (later chapters). Memoization turns exponential recursion into linear time for dynamic programming (Part VI). Promises and streams model infinite or expensive sequences and are the basis of lazy evaluation in languages such as Haskell.
+
+## 15.18 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| a few optional settings | `&key` | self-documenting at the call site |
+| one or two common optionals | `&optional` | positional; easy to confuse |
+| a result plus a status | multiple values | no allocation; invisible to wrappers that forget them |
+| the same, as one object | a list or structure | allocates; survives any wrapper |
+| a loop over a list | `dolist`, `loop`, or `mapc` | `mapcar` and `reduce` when the result is the point |
+| combining results of unknown order | `reduce` with an associative function | direction then does not matter |
+| caching a pure function | `memoize`, `memoize-open` | hash table; unbounded unless limited (Exercise 5) |
+| deferred computation, once | promise | not thread-safe as written |
+| unbounded recursion depth | loop or trampoline | portable; tail-call elimination is not guaranteed |
+
+## 15.19 Common mistakes
+
+* **Expecting defaults to be evaluated when the function is defined.** They are evaluated at each call that omits the argument (tested).
+* **Using `nil` as "not supplied".** Only a supplied-p variable can tell them apart (tested).
+* **Repeating a keyword and expecting the last to win.** The first wins (tested).
+* **Passing an odd number of keyword arguments, or an unknown keyword** (tested).
+* **Losing values in a wrapper, a `prog1`, a non-final `or` form, or a `setf`** (all tested); use `multiple-value-list`, `multiple-value-prog1`, and `values-list`.
+* **Memoizing a function that returns several values**: only the first is returned, even on the first call (tested).
+* **Memoizing an impure function**: the cache returns what *was* true.
+* **Returning a constant or shared list from a `mapcan` function** (tested for the shared case).
+* **Calling `reduce` on a possibly empty list without `:initial-value`**: the function is called with no arguments.
+* **Wrapping a `labels` function and expecting its inner calls to be cached** (tested).
+* **Depending on SBCL's treatment of self-calls** for memoization, or on tail-call elimination, in code meant for other implementations (labeled).
+* **Passing `#'name` where the name is later redefined and expecting the old definition**: `#'car` is the object at that moment; a caller that uses the *name* sees redefinitions (tested).
+* **Forgetting that `delay` must be a macro.** A function evaluates its argument first (tested).
+* **Thinking `force` caches a failure.** It does not (tested).
+
+## 15.20 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `compose`, `curry`, `rcurry`, `flip`, `juxt`, `memoize`, `memoize-open`, `force`, `lazy-take`, `lazy-map`, `lazy-filter`, `lazy-sieve`, the wrappers | **Functions.** They take their arguments as values; a macro would gain nothing, and would not be usable with `mapcar` or `apply`. |
+| `delay` | **Macro earns its keep.** It must *not* evaluate its argument: the one thing a function cannot do (shown by the test with an eager function). The substance is the closure and the structure; the macro only wraps the body in a `lambda`. |
+| `lazy-cons` | **Thin macro, justified by the same reason.** Its second argument must not be evaluated. |
+| a `defmemo` macro | **Not warranted here.** `memoize-open` with a plain function does the job and works for any function, including local ones; a macro would hide the one design decision (open recursion) that makes memoization reliable. |
+
+## 15.21 Exercises
+
+1. **(Beginner)** Predict the results of `(optional-demo 5)`, `(key-demo :y 0)`, `(key-demo :zed 4 :x 2)`, `(rest-key-demo :a 1)`, `(aux-demo 2)`, and `(floor -7 2)`; then check.
+2. **(Beginner)** Write `min-max`, returning the minimum and the maximum of a list of numbers in one pass (and two `nil`s for an empty list). Show that `(list (min-max ...))` keeps only the first value.
+3. **(Intermediate)** Write `safe-mapcan`, which behaves like `mapcan` on fresh lists but does not destroy the lists the function returns.
+4. **(Intermediate)** Write `compose-values`, which returns *all* the values of the leftmost function, and compare with `compose` on `floor`.
+5. **(Intermediate)** Write `memoize-bounded`, a memoizer that keeps at most *n* results and evicts the oldest; test that it never exceeds the limit and recomputes an evicted entry.
+6. **(Advanced)** Add `lazy-zip-with` and `lazy-iterate`, and define the Fibonacci numbers as a stream defined in terms of itself.
+7. **(Advanced)** Write `curry-n`, which gathers arguments, any number per call, until a given arity is reached; test every way of splitting the arguments.
+8. **(Advanced)** Write a **trampoline** so that mutually recursive functions run a million steps deep without relying on tail-call elimination.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 15.22 Further reading
+
+* *Common Lisp HyperSpec*, sections 3.4 (Lambda Lists), 3.2.2.3 (semantic constraints on calls within the same file), 5.3 (multiple values), and the entries for `reduce`, `mapcan`, `apply`, `funcall`, `multiple-value-call`, and `fdefinition`.
+* Steele, *Common Lisp the Language*, 2nd edition, chapters 5 and 7.
+* Hughes, "Why Functional Programming Matters," *The Computer Journal* 32(2), 1989 (composition, laziness, and modularity).
+* Michie, "'Memo' functions and machine learning," *Nature* 218, 1968 (the origin of memoization).
+* Abelson and Sussman, *Structure and Interpretation of Computer Programs*, §3.5 (streams) and §1.2.1 (tail recursion).
+* Friedman and Wise, "CONS should not evaluate its arguments," in *Automata, Languages and Programming*, 1976 (lazy `cons`).
+
+## 15.23 Chapter summary
+
+* A lambda list binds required, optional, rest, keyword, and auxiliary parameters in a fixed order; defaults are evaluated at each call that omits the argument, and the first of a repeated keyword wins.
+* Multiple values are a separate channel: they are dropped by `let`, `prog1`, non-final `or`, `setf`, and every wrapper that stores a result in a variable. Use `multiple-value-list` to carry them.
+* `reduce` is a left or right fold; it calls its function with no arguments on an empty list and not at all on a one-element list. `mapcan` destroys the lists its function returns.
+* Composition is a monoid with `identity` as unit; currying and `flip` obey simple laws, all tested.
+* Memoization needs a pure function, and a design in which recursive calls reach the cache; open recursion is the portable way, and wrapping a local function from outside cannot work.
+* A promise is a thunk plus a cell; `delay` is a macro because its argument must not be evaluated; streams are cells with delayed tails.
+* The standard does not guarantee tail-call elimination; SBCL does it at the default policy, and a trampoline is the portable alternative.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 106   files generated: 27   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 126   files generated: 31   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 154 tests, 7853 checks, 0 failures
-mode compile : 154 tests, 7853 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 192 tests, 8162 checks, 0 failures
+mode compile : 192 tests, 8162 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -8235,8 +9633,21 @@ Notes, for honesty:
   3. **A measurement.** Consing a 200,000-cell list grows SBCL's allocation counter by 15.93 bytes per cell (a 16-byte cell, with a slightly coarse counter), so the test accepts 15 to 17 and is labeled SBCL on x86-64. At 1,000 cells the counter is far too coarse (32.5), which is why the size is large.
 * **Mutation testing of chapter 13.** **27 mutants** (22 of the chapter code, 5 of the solutions; 3 of the chapter mutants are deliberately wrong *expectations*, used as controls). First run: **3 survived**. (a) *A generator that always looped a cycle back to the first cell*: a real gap, since the oracle comparison agrees with any structure; the test now requires more than twenty cycles with μ > 0 and more than twenty with λ > 1. (b) *`common-tail` returning `a` unconditionally*: **an equivalent mutant**, because when the aligned lists never become `eq` they reach `nil` together, so the `if` was redundant; I simplified the code. (c) *`deletef` built on `remove` instead of `delete`*: a real gap, since both give the same value; a test of cell reuse (SBCL) now tells them apart. After the fixes all three are detected, and every control failed as intended. **Weaker evidence**, stated plainly: four mutants (the hare moving one step, a shifted meeting test, no circular check in `map-conses`, and two solution mutants that remove the cycle or sharing guard) were detected only by a **timeout** (an infinite loop), and one by heap exhaustion in the oracle; these show the tests do not pass, not that a named check failed.
 * **What is and is not established in chapter 13.** (a) Floyd's algorithm is proved on paper (§13.5) and tested against a brute-force oracle on 500 random shapes, with the generator checked to reach cycles with a tail and cycles longer than one cell. (b) Statements about what happens to the *old variable* after `delete`, `nreverse`, and `nconc` are SBCL's behavior, not the standard's, and are labeled where they are tested. (c) The garbage-collection paragraph is an explanation and has **no test**, deliberately. (d) The complexity table is stated, not measured, apart from the one allocation measurement above.
+* **Installment 11 (chapter 14: bindings, scope, and closures).** Environment as before. Code and tests were first written in a scratch file (11 tests, 88 checks), the solutions separately (8 tests, 39 checks), then spliced into the book.
+  1. **A fact found by running.** SBCL 2.2.9 shares one binding in `dotimes`, `do` and `loop` (closures made in the body all return the final value, `(3 3 3)`) and makes a fresh binding per iteration in `dolist` (`(a b c)`). The standard permits either; the chapter states the results as SBCL's and tests the portable fix, which the standard does guarantee.
+  2. **Mistakes of mine caught by running.** One `alpha-rename` check compared two results built with *different* gensyms and could never hold (removed); a `sublis` no-op was left in a test (removed). The first spliced build already passed, but its `compile-file` pass printed one compiler warning, from a test that deliberately `eval`s a form with an unbound variable; that test now goes through `safe-eval-outcome` and the log contains no warning, note or error (searched for "caught").
+  3. **Properties tested on random programs.** Alpha-renaming preserves the outcome of 400 random closed forms, their free variables, and leaves only uninterned bound names; `clo-eval` agrees with `eval` on 300 random closed forms and four closure programs; the capture-avoiding substitution satisfies the substitution lemma on 300 forms, and the semantic meaning of "free" is tested on 400 bodies, with a counter that requires more than thirty bodies in which the variable really was not free (so the property cannot pass vacuously).
+* **Mutation testing of chapter 14.** **30 mutants** (23 of the chapter code, 7 of the solutions; 3 are deliberately wrong *expectations or removed fixes* used as controls, and all failed their tests). First run: **2 survived**, both real gaps. (a) `alpha-rename` not renaming the variable of a `setq`: the random generator contains no `setq`, so only a dedicated test can see it; added. (b) `clo-eval` without the arity check: a call with too *few* arguments fails anyway (the missing parameter is unbound), so the existing test could not see the missing check; a too-*many*-arguments test was added. Both are now detected. **Every** mutant in this chapter was detected by a named failing check (none only by a timeout), and no equivalent mutants were found.
+* **What is and is not established in chapter 14.** (a) The free-variable and renaming functions are tested for the language of `spec-eval` plus `lambda`, `setq` and `funcall`; they are not claimed for full Common Lisp (no `flet`, `labels`, `let*`, `function`, `block`, declarations, or macros). (b) The loop-variable results are SBCL's. (c) The statements about threads and `dynamic-extent` are explanations and have **no tests**, on purpose. (d) The complexity table is stated, not measured.
+* **Installment 12 (chapter 15: functions and higher-order programming).** Environment as before. Code and tests were first written in a scratch file (11 tests, 138 checks), the solutions separately (8 tests, 40 checks), then spliced into the book. The first spliced build passed in `load` mode with 0 failures and in `compile-file` mode with 0 failures, but its log contained **two compiler warnings**, described below.
+  1. **Facts found by running that I had not predicted.** (a) `memoize` returns **only the first value even on the call that computes it**, because the `setf` that stores the result returns one value; my first test expected both values on the first call and failed. (b) Replacing a global function's definition with its memoized version *does* reach the recursive calls in SBCL, in both load and compile-file modes (21 calls for `fib(20)`, against 21,891 unmemoized); I had expected the compiler to turn the self-calls into local calls. The standard allows it to, so the test is labeled SBCL's, and the portable alternative (open recursion) and the guaranteed failure for a local `labels` function are tested alongside. (c) `(multiple-value-call #'list ...)` returns a *list* and so one value; my first test wrapped it in `multiple-value-list` and failed.
+  2. **An experiment that did not finish.** A first experiment in which a `mapcan` function returned the *same* list for two elements ran past a five-minute limit in SBCL. I did not investigate the cause, I did not include a test of it, and the text says so; the safe `mapcan` demonstration (two distinct lists, the first destroyed) is tested instead.
+  3. **A compile-mode warning.** A solution defined a stream in terms of its own variable, `(defparameter *fibonacci-stream* ... *fibonacci-stream* ...)`; under `compile-file` SBCL warned that the variable was undefined inside its own initial form (the compiler has not processed the proclamation yet). A `declaim special` before the definition fixes it, and the log now contains no warning, note or error.
+  4. **Mistakes of mine in expectations.** `compose-values` applied to `abs`, `1+`, `floor` on -7 gives `(8 0)`, not `(7 0)`: I had skipped one step.
+* **Mutation testing of chapter 15.** **24 mutants** (17 of the chapter code including one deliberate wrong expectation as a control, 7 of the solutions). **None survived**; two patterns did not apply on the first try (the text had changed since I wrote them) and were rerun and detected. One new test was added *before* the run, after I noticed that releasing the thunk in `force` was observable only through the structure accessor. Detection quality: 20 mutants were detected by a named failing check; **one** (`memoize-open` not storing results) only by a **timeout**, because without a cache the recursion is exponential; and **one** (an eager `delay`) only by an unhandled error that stopped the run. Those two show that the tests fail, not which check failed, and I rate them as weaker evidence.
+* **What is and is not established in chapter 15.** (a) The lambda-list rules, multiple-value behaviors, and mapping/reducing facts are tested on hand-computed cases, and the sequence functions and folds on 400 random lists against independent models. (b) The tail-call result is SBCL at the default policy only; I did not test other policies and did not include a stack-exhaustion test. (c) The SBCL self-call behavior of §15.12 is SBCL's. (d) `ftype` declarations, `inline`, `&environment`, and thread safety of `memoize` and `force` are **not covered**. (e) The complexity table is stated, and measured only for the call counts of `fib`.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 10. Next: Chapter 14 (bindings, scope, closures).*
+*End of installment 12. Next: Chapter 16 (macros: expansion and backquote).*

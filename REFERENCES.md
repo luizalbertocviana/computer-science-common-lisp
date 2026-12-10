@@ -53,3 +53,9 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Knuth, D. E. *The Art of Computer Programming*, vol. 2: *Seminumerical Algorithms*, 3rd ed. Addison-Wesley, 1997 (cycle finding, exercises 3.1-6 and 3.1-7).
 * Brent, R. P. "An improved Monte Carlo factorization algorithm." *BIT* 20, 1980.
 * Okasaki, C. *Purely Functional Data Structures.* Cambridge University Press, 1998.
+* Landin, P. J. "The mechanical evaluation of expressions." *The Computer Journal* 6(4), 1964.
+* Barendregt, H. P. *The Lambda Calculus: Its Syntax and Semantics.* North-Holland, 1984.
+* Pierce, B. C. *Types and Programming Languages.* MIT Press, 2002.
+* Hughes, J. "Why functional programming matters." *The Computer Journal* 32(2), 1989.
+* Michie, D. "'Memo' functions and machine learning." *Nature* 218, 1968.
+* Friedman, D. P., and Wise, D. S. "CONS should not evaluate its arguments." In *Automata, Languages and Programming*, 1976.

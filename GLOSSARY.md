@@ -104,3 +104,24 @@
 **Persistent update.** An update that builds a new structure sharing the unchanged part with the old, leaving the old valid (Ch. 13).
 **Proper list.** A chain of cells ending in `nil` (Ch. 13).
 **Structure sharing.** Two structures containing the very same cell (`eq`); safe as long as no one mutates it (Ch. 13).
+**Alpha-equivalence.** Two forms that differ only in the names of their bound variables; they have the same meaning (Ch. 14).
+**Binding.** An association between a name and a cell holding a value, visible in some scope (Ch. 14).
+**Capture (of a variable).** A binder accidentally giving a new meaning to a free variable of an inserted expression (Ch. 14).
+**Closure.** A function together with the environment (the bindings) in which it was created; the bindings are shared, not copied (Ch. 14).
+**Dynamic extent.** The period during which a form is running; a special binding exists for exactly that period (Ch. 14).
+**Environment.** A map from names to cells; extended by `let` and by function application (Ch. 12, 14).
+**Free variable.** A variable that a form refers to but does not itself bind (Ch. 14).
+**Indefinite extent.** A lexical binding lives as long as anything refers to it, which is what lets closures outlive their creator (Ch. 14).
+**Lexical scope.** A variable means what it meant where it was written (Ch. 14).
+**Special variable.** A variable proclaimed dynamic by `defvar`, `defparameter`, or a `special` declaration (Ch. 14).
+**Call by need.** Lazy evaluation: an argument is evaluated when first used, and the value is remembered (Ch. 15).
+**Curry / partial application.** Fixing some arguments of a function to obtain a function of the rest (Ch. 15).
+**Fold.** Combining the elements of a sequence with a binary function, from the left or from the right; `reduce` (Ch. 15).
+**Lambda list.** The parameter list of a function: required, `&optional`, `&rest`, `&key`, `&aux` (Ch. 15).
+**Memoization.** Caching a pure function's results by argument (Ch. 15).
+**Multiple values.** The several results a form can return; dropped by any construct that expects one (Ch. 15).
+**Open recursion.** Writing a recursive function so that it receives the function to recurse through, which lets a wrapper such as a cache intercept every recursive call (Ch. 15).
+**Promise.** A thunk with a cell: a delayed computation evaluated at most once (Ch. 15).
+**Supplied-p variable.** A variable that says whether an optional or keyword argument was passed (Ch. 15).
+**Tail call.** A call whose result the caller returns unchanged; the standard does not require it to use no stack (Ch. 15).
+**Trampoline.** A loop that runs thunks returned by functions, so deep recursion needs no stack (Ch. 15).

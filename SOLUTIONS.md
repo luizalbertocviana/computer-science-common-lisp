@@ -1496,3 +1496,396 @@ tortoise jumps to the hare's position whenever the number of steps taken is a po
 **13.7 (stability)** `merge-lists` takes from the *second* list only when its head is strictly smaller than the first's, so on ties the first list's element goes first, which is stability. The test compares with `stable-sort` on separate copies, and checks that the result consists of the same cells as the input.
 
 **13.8 (why a modify macro)** `define-modify-macro` expands into code that binds the place's subforms once and then reads, computes, and writes; the test shows that `(incf i)` in the index of `aref` ran exactly once, which a naive `(setf p (delete x p))` macro would not guarantee.
+
+## Chapter 14
+
+**14.1** `1` (lexical: the `x` written next to `peek`), `:b` (dynamic: the binding in force at the call), `1` (`let` evaluates `(y x)` in the outer scope), `2` (`let*` sees the new `x`), and `(a b c)` for `dolist` (SBCL).
+
+**14.2** The expansion peels one binding per step, which is why `let*` is *sequential*: the second initial form is inside the first `let`. The test checks the order of effects and the expansion.
+
+**14.3, 14.4, 14.5, 14.6, 14.7, 14.8**
+
+```lisp
+;;; [tested] solutions/ch14.lisp
+(in-package :cs)
+
+;; 14.1
+(deftest test-solution-14-1
+  (check (eql (let ((x 1)) (flet ((f () x)) (let ((x 2)) (declare (ignorable x)) (f)))) 1))
+  (check (eq (let ((*ch14-level* :a)) (flet ((f () *ch14-level*)) (let ((*ch14-level* :b)) (f)))) :b))
+  (check (eql (let ((x 1)) (let ((x 2) (y x)) (declare (ignorable x)) y)) 1))
+  (check (eql (let ((x 1)) (let* ((x 2) (y x)) (declare (ignorable x)) y)) 2))
+  (check (equal (closures-from-dolist) '(a b c))))
+
+;; 14.2: LET* defined as a macro, by nesting LETs
+(defmacro my-let* (bindings &body body)
+  (if (null bindings)
+      `(let () ,@body)
+      `(let (,(first bindings))
+         (my-let* ,(rest bindings) ,@body))))
+
+(deftest test-solution-14-2
+  (check (eql (my-let* () 5) 5))
+  (check (eql (my-let* ((a 3) (b (* a a))) b) 9))
+  (check (eql (let ((x 1)) (my-let* ((x 2) (y x)) (declare (ignorable x)) y)) 2))
+  (let ((trace '()))
+    (check (equal (my-let* ((a (progn (push :a trace) 1)) (b (progn (push :b trace) (+ a 1)))) (list a b))
+                  '(1 2)))
+    (check (equal (reverse trace) '(:a :b))))
+  (check (equal (macroexpand-1 '(my-let* ((a 1) (b 2)) a))
+                '(let ((a 1)) (my-let* ((b 2)) a)))))
+
+;; 14.3: closures sharing one balance
+(defun make-bank (initial)
+  "Three closures over one balance: (values deposit withdraw balance)."
+  (let ((balance initial))
+    (values (lambda (amount) (incf balance amount))
+            (lambda (amount)
+              (when (> amount balance) (error "Insufficient funds"))
+              (decf balance amount))
+            (lambda () balance))))
+
+(deftest test-solution-14-3
+  (multiple-value-bind (deposit withdraw balance) (make-bank 100)
+    (funcall deposit 50)
+    (check (eql (funcall withdraw 30) 120))
+    (check (eql (funcall balance) 120))
+    (check (handler-case (progn (funcall withdraw 500) nil) (error () t)))
+    (check (eql (funcall balance) 120)))
+  (multiple-value-bind (deposit withdraw balance) (make-bank 0)
+    (declare (ignore withdraw))
+    (check (eql (funcall balance) 0))
+    (funcall deposit 1)
+    (check (eql (funcall balance) 1))))
+
+;; 14.4: a variable that is not free cannot influence the value
+(defun occurs-free-p (variable form)
+  (and (member variable (free-variables form)) t))
+
+(deftest test-solution-14-4
+  (check (occurs-free-p 'y '(+ x y)))
+  (check (not (occurs-free-p 'x '(let ((x 1)) x))))
+  ;; the semantic property, on random bodies: if Y is not free, its binding is irrelevant
+  (let ((*property-trials* 400) (irrelevant 0))
+    (check (for-all ((form (gen-closed-form 4)))
+             (let* ((body (third form))                             ; (let ((x ..) (y ..)) BODY)
+                    (low (list (cons 'x 1) (cons 'y 2)))
+                    (high (list (cons 'x 1) (cons 'y 99))))
+               (if (occurs-free-p 'y body)
+                   t
+                   (progn (incf irrelevant)
+                          (equal (safe-eval-outcome (lambda () (spec-eval body low)))
+                                 (safe-eval-outcome (lambda () (spec-eval body high)))))))))
+    (check (> irrelevant 30))))                                       ; the property was exercised
+
+;; 14.5: a computation done at most once
+(defun make-once (thunk)
+  (let ((done nil) (value nil))
+    (lambda ()
+      (unless done
+        (setf value (funcall thunk) done t))
+      value)))
+
+(deftest test-solution-14-5
+  (let* ((calls 0) (once (make-once (lambda () (incf calls) :result))))
+    (check (= calls 0))
+    (check (eq (funcall once) :result))
+    (check (eq (funcall once) :result))
+    (check (= calls 1)))
+  ;; two onces are independent
+  (let* ((calls 0) (a (make-once (lambda () (incf calls)))) (b (make-once (lambda () (incf calls)))))
+    (funcall a) (funcall b) (funcall a)
+    (check (= calls 2))))
+
+;; 14.6: LETREC for CLO-EVAL, by rewriting into LET + SETQ
+(defun rewrite-letrec (form)
+  (cond ((atom form) form)
+        ((eq (car form) 'quote) form)
+        ((eq (car form) 'letrec)
+         (destructuring-bind (bindings &rest body) (cdr form)
+           `(let ,(mapcar (lambda (b) (list (first b) nil)) bindings)
+              (progn ,@(mapcar (lambda (b) `(setq ,(first b) ,(rewrite-letrec (second b)))) bindings)
+                     ,@(mapcar #'rewrite-letrec body)))))
+        (t (mapcar #'rewrite-letrec form))))
+
+(defun clo-eval-letrec (form)
+  (clo-eval (rewrite-letrec form)))
+
+(deftest test-solution-14-6
+  (check (eql (clo-eval-letrec
+               '(letrec ((fact (lambda (n) (if (< n 2) 1 (* n (funcall fact (- n 1)))))))
+                  (funcall fact 5)))
+              120))
+  ;; mutual recursion: both closures see both bindings, because the cells exist before the lambdas run
+  (let ((program '(letrec ((even (lambda (n) (if (= n 0) t (funcall odd (- n 1)))))
+                           (odd (lambda (n) (if (= n 0) nil (funcall even (- n 1))))))
+                   (list (funcall even 10) (funcall odd 7) (funcall even 7)))))
+    (check (equal (clo-eval-letrec program) '(t t nil)))
+    ;; the real evaluator, with LABELS
+    (check (equal (labels ((even-p (n) (if (= n 0) t (odd-p (- n 1))))
+                           (odd-p (n) (if (= n 0) nil (even-p (- n 1)))))
+                    (list (even-p 10) (odd-p 7) (even-p 7)))
+                  '(t t nil))))
+  ;; without LETREC the lambda cannot see its own name
+  (check (handler-case (progn (clo-eval '(let ((f (lambda (n) (funcall f n)))) (funcall f 1))) nil)
+           (error () t))))
+
+;; 14.7: capture-avoiding substitution, by renaming first
+(defun substitute-variable (form variable replacement)
+  "FORM with every FREE occurrence of VARIABLE replaced by REPLACEMENT, without capture:
+every bound variable is first renamed to a fresh symbol, so no binder can capture a free
+variable of REPLACEMENT."
+  (labels ((walk (f)
+             (cond ((eq f variable) replacement)
+                   ((atom f) f)
+                   ((eq (car f) 'quote) f)
+                   (t (cons (if (symbolp (car f)) (car f) (walk (car f)))   ; keep function names
+                            (mapcar #'walk (cdr f)))))))
+    (walk (alpha-rename form))))
+
+(deftest test-solution-14-7
+  ;; plain substitution
+  (check (equal (substitute-variable '(+ x 1) 'x 5) '(+ 5 1)))
+  ;; quote and function position are left alone
+  (check (equal (substitute-variable '(list x (quote x)) 'x 5) '(list 5 (quote x))))
+  (check (equal (substitute-variable '(x x) 'x 5) '(x 5)))
+  ;; the capture case: substituting (+ y 10) for x under a binder of y
+  (let* ((form '(let ((y 1)) (+ x y)))
+         (result (substitute-variable form 'x '(+ y 10))))
+    ;; the free Y of the replacement is NOT captured by the inner binder:
+    (check (eql (spec-eval result '((y . 100))) 111))      ; (100 + 10) + inner 1
+    ;; naive replacement would capture it, and give (1 + 10) + 1:
+    (check (eql (spec-eval (sublis '((x . (+ y 10))) form) '((y . 100))) 12)))
+  ;; the substitution lemma on random closed forms: binding X to a closed constant
+  ;; equals substituting the constant
+  (let ((*property-trials* 300))
+    (check (for-all ((form (gen-closed-form 3)))
+             (let* ((body (third form))
+                    (direct (safe-eval-outcome (lambda () (spec-eval body '((x . 4) (y . 7))))))
+                    (substituted (substitute-variable (substitute-variable body 'x 4) 'y 7)))
+               (equal direct (safe-eval-outcome (lambda () (spec-eval substituted)))))))))
+
+;; 14.8: recursion with no named binding at all: the Z combinator
+(defparameter *z-combinator*
+  '(lambda (f)
+    ((lambda (x) (funcall f (lambda (v) (funcall (funcall x x) v))))
+     (lambda (x) (funcall f (lambda (v) (funcall (funcall x x) v)))))))
+
+(deftest test-solution-14-8
+  (let ((factorial `(let ((z ,*z-combinator*))
+                      (funcall (funcall z (lambda (self)
+                                            (lambda (n)
+                                              (if (< n 2) 1 (* n (funcall self (- n 1)))))))
+                               6))))
+    (check (eql (clo-eval factorial) 720)))
+  (let ((fibonacci `(let ((z ,*z-combinator*))
+                      (funcall (funcall z (lambda (self)
+                                            (lambda (n)
+                                              (if (< n 2) n (+ (funcall self (- n 1))
+                                                               (funcall self (- n 2)))))))
+                               10))))
+    (check (eql (clo-eval fibonacci) 55)))
+  (check (equal (free-variables *z-combinator*) '())))
+```
+
+**14.3 (why the failed withdrawal is safe)** The test is checked *before* the `decf`, so the error leaves the balance unchanged, and the third closure shows it.
+
+**14.4 (what the property says)** When `y` does not occur free in the body, its binding is irrelevant: the two environments differ only in `y`, and the outcomes (value or error) are equal. The test counts how many generated bodies had no free `y` (more than thirty are required), so that the property cannot pass by never being exercised.
+
+**14.5 (state in a closure)** `done` and `value` are two captured bindings; the second call finds `done` true and returns the cached value. Two `make-once` calls have independent bindings.
+
+**14.6 (why plain `let` fails)** In `(let ((f (lambda ... f ...))) ...)` the initial form is evaluated in the *outer* scope, where `f` is not yet bound, so the closure captures an environment without `f`. The rewriting first creates the cells (`(let ((f nil)) ...)`), then assigns the closures, so every closure's environment already contains every cell: that is `letrec`.
+
+**14.7 (renaming first)** After `alpha-rename`, no binder has the name of any free variable, so the replacement can be inserted anywhere without capture. The test shows the two answers (111 with renaming; 12 with the naive replacement, in which the replacement's `y` is captured by the inner `let`). Function names (the first element of a call) and quoted data are left alone.
+
+**14.8 (what the combinator does)** `z` takes a function `f` of "the recursive function" and returns a function that, when it needs to recurse, calls itself through `(funcall x x)`, a self-application that needs no name. The evaluator has no recursive binding at all; this shows that closures alone give recursion, as the lambda calculus does (Chapter 112).
+
+## Chapter 15
+
+**15.1** `(5 50 55 nil)`: `b` defaults to `10 * a`, `c` to `a + b`, and `c` was not supplied. `(1 0 t 3)`: `:y 0` is supplied (so `y-supplied-p` is true, even though `0` is a perfectly good value). `(2 4 nil 4)`: the keyword `:zed` binds the variable `z`; `x` is 2 and `y` is not supplied. `(1 (:a 1))`. `(4 8)`. `floor -7 2` is `-4` and `1`: `floor` rounds toward minus infinity and the remainder has the sign of the divisor.
+
+**15.2 to 15.8**
+
+```lisp
+;;; [tested] solutions/ch15.lisp
+(in-package :cs)
+
+;; 15.1
+(deftest test-solution-15-1
+  (check (equal (optional-demo 5) '(5 50 55 nil)))
+  (check (equal (key-demo :y 0) '(1 0 t 3)))
+  (check (equal (key-demo :zed 4 :x 2) '(2 4 nil 4)))
+  (check (equal (rest-key-demo :a 1) '(1 (:a 1))))
+  (check (equal (aux-demo 2) '(4 8)))
+  (check (equal (multiple-value-list (floor -7 2)) '(-4 1))))
+
+;; 15.2: two results from one pass
+(defun min-max (list)
+  "(values minimum maximum) of a list of numbers, in one pass; (values nil nil) for NIL."
+  (if (null list)
+      (values nil nil)
+      (let ((low (first list)) (high (first list)))
+        (dolist (x (rest list) (values low high))
+          (cond ((< x low) (setf low x))
+                ((> x high) (setf high x)))))))
+
+(deftest test-solution-15-2
+  (check (equal (multiple-value-list (min-max nil)) '(nil nil)))
+  (check (equal (multiple-value-list (min-max '(3))) '(3 3)))
+  (check (equal (multiple-value-list (min-max '(3 1 4 1 5))) '(1 5)))
+  (check (equal (list (min-max '(3 1 4))) '(1)))                ; LIST keeps only the first value
+  (check (for-all ((l (lambda (rng) (random-int-list rng 9 9))))
+           (or (null l)
+               (multiple-value-bind (low high) (min-max l)
+                 (and (= low (reduce #'min l)) (= high (reduce #'max l)) (member low l) (member high l)))))))
+
+;; 15.3: a safe MAPCAN
+(defun safe-mapcan (function list)
+  "Like MAPCAN, but the lists FUNCTION returns are copied, not destroyed."
+  (apply #'append (mapcar function list)))
+
+(deftest test-solution-15-3
+  (let ((a (list 1)) (b (list 2)))
+    (check (equal (safe-mapcan (lambda (x) (if (eq x :a) a b)) '(:a :b)) '(1 2)))
+    (check (equal a '(1))))                                     ; A is intact
+  (check (for-all ((l (lambda (rng) (random-int-list rng))))
+           (equal (safe-mapcan (lambda (x) (list x (* 2 x))) l)
+                  (mapcan (lambda (x) (list x (* 2 x))) l)))))
+
+;; 15.4: a COMPOSE that keeps all the values of the leftmost function
+(defun compose-values (&rest functions)
+  (if (null functions)
+      #'values
+      (reduce (lambda (f g)
+                (lambda (&rest arguments)
+                  (funcall f (apply g arguments))))        ; the call to F is in tail position
+              functions)))
+
+(deftest test-solution-15-4
+  (check (equal (multiple-value-list (funcall (compose #'floor #'1+) 6)) '(7)))          ; the chapter's
+  (check (equal (multiple-value-list (funcall (compose-values #'floor #'1+) 6)) '(7 0)))
+  (check (equal (multiple-value-list (funcall (compose-values #'floor #'1+ #'abs) -7)) '(8 0)))
+  (check (equal (multiple-value-list (funcall (compose-values) 1 2)) '(1 2)))
+  (check (for-all ((f (gen-unary-function)) (g (gen-unary-function)) (x (gen-integer -20 20)))
+           (eql (funcall (compose-values f g) x) (funcall (compose f g) x)))))
+
+;; 15.5: a cache with a size limit
+(defun memoize-bounded (function limit &key (test 'equal))
+  "Memoize FUNCTION, keeping at most LIMIT results; the oldest entry is evicted first.
+Returns (values MEMOIZED SIZE-FUNCTION)."
+  (let ((cache (make-hash-table :test test)) (order '()) (size 0))
+    (values (lambda (&rest arguments)
+              (multiple-value-bind (value found) (gethash arguments cache)
+                (if found
+                    value
+                    (let ((result (apply function arguments)))
+                      (when (>= size limit)
+                        (let ((oldest (car (last order))))
+                          (remhash oldest cache)
+                          (setf order (butlast order))
+                          (decf size)))
+                      (setf (gethash arguments cache) result)
+                      (push arguments order)
+                      (incf size)
+                      result))))
+            (lambda () size))))
+
+(deftest test-solution-15-5
+  (let ((calls 0))
+    (multiple-value-bind (f size) (memoize-bounded (lambda (x) (incf calls) (* x x)) 2)
+      (funcall f 1) (funcall f 2)
+      (check (= calls 2))
+      (funcall f 1)                                     ; a hit
+      (check (= calls 2))
+      (funcall f 3)                                     ; evicts 1, the oldest
+      (check (= (funcall size) 2))
+      (funcall f 1)                                     ; recomputed
+      (check (= calls 4))))
+  (check (for-all ((l (lambda (rng) (random-int-list rng 12 5))))
+           (multiple-value-bind (f size) (memoize-bounded (lambda (x) (* 10 x)) 3)
+             (and (equal (mapcar f l) (mapcar (lambda (x) (* 10 x)) l))
+                  (<= (funcall size) 3))))))
+
+;; 15.6: more streams
+(defun lazy-zip-with (function a b)
+  (when (and a b)
+    (lazy-cons (funcall function (lazy-car a) (lazy-car b))
+               (lazy-zip-with function (lazy-cdr a) (lazy-cdr b)))))
+
+(defun lazy-iterate (function seed)
+  "SEED, F(SEED), F(F(SEED)), ..."
+  (lazy-cons seed (lazy-iterate function (funcall function seed))))
+
+(declaim (special *fibonacci-stream*))   ; so the compiler knows the name inside its own definition
+(defparameter *fibonacci-stream*
+  (lazy-cons 0 (lazy-cons 1 (lazy-zip-with #'+ *fibonacci-stream* (lazy-cdr *fibonacci-stream*))))
+  "Defined in terms of ITSELF: the delayed tail refers to the variable when it is forced.")
+
+(deftest test-solution-15-6
+  (check (equal (lazy-take 12 *fibonacci-stream*) '(0 1 1 2 3 5 8 13 21 34 55 89)))
+  (check (equal (lazy-take 6 (lazy-iterate (lambda (x) (* 2 x)) 1)) '(1 2 4 8 16 32)))
+  (check (equal (lazy-take 3 (lazy-zip-with #'list (lazy-from 1) (lazy-from 10))) '((1 10) (2 11) (3 12))))
+  (check (for-all ((n (gen-integer 0 20)))
+           (let ((fibs (loop with a = 0 and b = 1 repeat n collect a do (psetf a b b (+ a b)))))
+             (equal (lazy-take n *fibonacci-stream*) fibs)))))
+
+;; 15.7: automatic currying
+(defun curry-n (function arity &rest collected)
+  "A function that gathers arguments, any number at a time, until ARITY have arrived, then calls
+FUNCTION once with all of them."
+  (lambda (&rest arguments)
+    (let ((all (append collected arguments)))
+      (if (>= (length all) arity)
+          (apply function all)
+          (apply #'curry-n function arity all)))))
+
+(deftest test-solution-15-7
+  (let ((add3 (curry-n #'+ 3)) (list3 (curry-n #'list 3)))
+    (check (eql (funcall add3 1 2 3) 6))
+    (check (eql (funcall (funcall (funcall add3 1) 2) 3) 6))
+    (check (eql (funcall (funcall add3 1 2) 3) 6))
+    (check (eql (funcall (funcall add3 1) 2 3) 6))
+    (check (equal (funcall (funcall (funcall list3 :a) :b) :c) '(:a :b :c))))
+  ;; every way of splitting three arguments into calls gives the same result
+  (check (for-all ((a (gen-integer -9 9)) (b (gen-integer -9 9)) (c (gen-integer -9 9)))
+           (let ((f (curry-n #'list 3)))
+             (and (equal (funcall f a b c) (list a b c))
+                  (equal (funcall (funcall f a) b c) (list a b c))
+                  (equal (funcall (funcall f a b) c) (list a b c))
+                  (equal (funcall (funcall (funcall f a) b) c) (list a b c)))))))
+
+;; 15.8: a trampoline
+(defstruct (bounce (:constructor bounce (thunk))) thunk)
+
+(defun trampoline (result)
+  "Keep calling the thunks of BOUNCE results until a non-bounce value comes back."
+  (loop while (bounce-p result)
+        do (setf result (funcall (bounce-thunk result))))
+  result)
+
+(defun even-t (n) (if (zerop n) t (bounce (lambda () (odd-t (1- n))))))
+(defun odd-t (n) (if (zerop n) nil (bounce (lambda () (even-t (1- n))))))
+
+(deftest test-solution-15-8
+  (check (eq (trampoline (even-t 10)) t))
+  (check (eq (trampoline (even-t 7)) nil))
+  (check (eq (trampoline (odd-t 7)) t))
+  ;; a depth that would exhaust the stack if the calls nested: here each step returns first
+  (check (eq (trampoline (even-t 1000000)) t))
+  (check (eq (trampoline (odd-t 999999)) t))
+  (check (eql (trampoline 5) 5)))
+```
+
+**15.2 (why `list` loses a value)** `(list (min-max ...))` is a function call whose argument is a form in an argument position; only that form's first value is used. Use `multiple-value-list` to get both.
+
+**15.3 (what is copied)** `append` copies every list but the last, so the lists the function returns are not modified; the cost is the copying, which `mapcan` avoids by destroying them. Use `mapcan` only when the function conses a fresh list on each call, and the extra copy otherwise.
+
+**15.4 (why the simple definition works)** `(funcall f (apply g arguments))` passes *one* value to `f`, but because the call to `f` is the last thing the lambda does, **all** of `f`'s values are returned. The chapter's `compose` stores each result in a variable, which keeps one value. The test shows `(floor 6+1)` giving `(7 0)` with `compose-values` and `(7)` with `compose`.
+
+**15.5 (what the cache holds)** `order` lists the keys, newest first, so the oldest is the *last* one; each miss over the limit removes it from the table and from `order`. The property test also checks the values are right and the size never exceeds the limit. The eviction is `O(n)` because of `last` and `butlast`; a queue would make it `O(1)`.
+
+**15.6 (a stream defined by itself)** `*fibonacci-stream*` refers to the variable inside the delayed tail, so the reference is evaluated only when the stream is forced, by which time the variable has a value. The stream's cells are shared, so each Fibonacci number is computed once. The `declaim special` before the definition is needed under `compile-file`: without it the compiler, which has not yet processed the `defparameter`, warns that the variable inside its own initial form is undefined (found by the compile-mode build).
+
+**15.7 (the shape of the recursion)** If fewer than `arity` arguments have arrived, `curry-n` returns *another* `curry-n` holding everything collected so far; otherwise it calls the function. The property test checks four ways of splitting three arguments.
+
+**15.8 (why it works)** Each step returns a `bounce` *instead of calling* the next function, so the stack never grows; `trampoline` is a loop that keeps calling the thunks. It needs no help from the compiler, which is why it is the portable answer when tail-call elimination is not guaranteed. A `bounce` structure rather than a bare function is used, so that a function that *returns* a function as its real result is not mistaken for a bounce.
