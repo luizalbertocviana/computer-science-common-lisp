@@ -9573,15 +9573,678 @@ Keyword arguments are the usual way to give a library function options. Multiple
 
 ---
 
+# Chapter 16: Macros I: Expansion and Backquote
+
+## 16.1 Learning objectives
+
+* explain a macro as an ordinary function from **forms to forms**, run **before** the program, and read the expansion of any macro call with `macroexpand-1`;
+* say exactly what a macro receives (unevaluated forms, plus the whole form and an environment), and what it cannot know (run-time values);
+* write templates with backquote, comma, and comma-at, and predict the result, including which cells may be shared;
+* use `&body`, `&whole`, nested (destructuring) lambda lists, and `&environment`;
+* state **what runs at which time** (read, compile, load, run) for `compile-file`, for `load` of a source file, and for an `eval-when` form, and show it by running a real file;
+* write recursive macros, argue that their expansion terminates, and test them against the standard macros they imitate;
+* recognize the first macro bug (variable capture) and test it.
+
+## 16.2 Motivation
+
+Chapter 12 listed the rules of evaluation, and one entry in that list was "a macro is rewritten into another form, and that form is evaluated instead". This chapter is about that entry. Everything the earlier chapters could do with *functions* (abstract a computation, name it, pass it around) cannot abstract the one thing a function call always does: evaluate its arguments before the function runs. A macro is the tool for the cases where that is wrong: control constructs (`when`, `or`, loops), binding constructs, and notations. The standard library is full of them (`when`, `unless`, `and`, `or`, `cond`, `case`, `dolist`, `loop`, `defun`, `setf`), and writing a few of them by hand, with tests that compare them to the originals, is the best way to understand both the macros and the language.
+
+## 16.3 Intuitive explanation
+
+A function receives *values*. A macro receives *the text of its arguments, already read into data*, and returns *new text*; the compiler then compiles that text in place of the call.
+
+```text
+ (my-when (> x 0) (print x) (incf x))        <- what you wrote: a call of a macro
+          |
+          |  the MACRO FUNCTION runs now, at compile time,
+          |  on the list  (my-when (> x 0) (print x) (incf x))
+          v
+ (if (> x 0) (progn (print x) (incf x)))     <- the expansion: ordinary code
+          |
+          |  compiled; runs when the program runs
+          v
+ ... a value
+```
+
+```mermaid
+flowchart LR
+    SRC["source text"] -- "READ (reader macros)" --> FORMS["forms (data)"]
+    FORMS -- "MACROEXPAND (macro functions run here)" --> EXP["expanded forms"]
+    EXP -- "COMPILE" --> CODE["compiled code"]
+    CODE -- "LOAD (top-level forms run)" --> LOADED["loaded program"]
+    LOADED -- "CALL" --> RESULT["run time"]
+```
+
+So there are always **two programs**: the one that runs the macro (the compiler, working on code as data), and the one the macro produces. Nearly all confusion about macros is confusion about which one a given expression belongs to.
+
+## 16.4 Formal definition
+
+A **macro** is a name associated with a **macro function** of two arguments: the entire macro form, and an environment. It returns a form, the **expansion**. `(defmacro name lambda-list . body)` defines it, with the lambda list matched against the *cdr* of the macro form by **destructuring**, which may nest and may contain `&optional`, `&key`, `&rest`/`&body`, `&whole`, and `&environment`.
+
+`macroexpand-1` calls the macro function once and returns the expansion and `t`, or the form and `nil` if its head is not a macro. `macroexpand` repeats until the head is not a macro. **Neither expands subforms.**
+
+A **backquote template** is read as a form that, evaluated, builds a list: everything is literal except `,x` (insert the value of `x`) and `,@x` (insert the elements of the list `x`). The standard says only that the result must be `equal` to the one built by the obvious `list`, `cons`, and `append` calls; the exact code the reader produces is implementation-specific.
+
+The **times** at which Lisp code can run are: **read time** (reader macros), **macroexpansion time**, **compile time** (everything `compile-file` evaluates: macro bodies, `eval-when (:compile-toplevel)`), **load time** (top-level forms when a fasl or source file is loaded), and **run time**.
+
+## 16.5 Mathematical foundations
+
+* **A macro is a partial function on forms.** Its domain is the set of forms with the macro's name at the head and matching structure; outside it the macro signals an error *at expansion time*. Expansion is a rewrite rule of a term-rewriting system whose terms are S-expressions.
+* **Termination.** The full expansion of a form terminates if the rewriting has no infinite chain. For a recursive macro the usual argument is a **measure**: each expansion step calls the macro on a *shorter* argument list (`my-or` on `(rest forms)`), and the base cases (an empty or one-element list) produce no further macro calls. Tests check the finite fully expanded tree.
+* **Evaluation order is preserved by construction.** A macro that places the argument forms in the expansion in their written order, each once, preserves left-to-right evaluation; moving or duplicating a form changes the order or the number of evaluations (the bugs of Chapter 17).
+* **Backquote as a homomorphism.** A template denotes `append` of the pieces: a literal contributes a one-element list, `,x` contributes `(list x)`, and `,@x` contributes `x` itself, which is why the *last* spliced list can be shared rather than copied (tested).
+* **Compile time is a different process from run time.** Values computed by a macro body exist only in the compiler, and cannot refer to run-time variables. The only information that crosses is the expansion, which is a form.
+
+## 16.6 How it works: pseudocode
+
+```text
+EXPAND-ONCE(form, env):
+    if form is not a cons or its first element is not a macro name in env: return (form, false)
+    macro-function ← the macro function of that name in env
+    return (CALL(macro-function, form, env), true)
+
+EXPAND(form, env):       -- what MACROEXPAND does
+    repeat: (form, expanded?) ← EXPAND-ONCE(form, env)  until not expanded?
+    return form
+
+COMPILE-FORM(form):      -- what the compiler does for a macro call
+    form ← EXPAND(form)
+    if form is a special form or a function call: compile it, calling COMPILE-FORM on each subform
+
+MY-OR(forms):            -- a recursive macro
+    if no forms:    return nil
+    if one form:    return that form
+    v ← fresh symbol
+    return (let ((v FIRST)) (if v v (my-or REST...)))
+```
+
+## 16.7 Common Lisp implementation: first macros
+
+`my-when` and `my-unless` are the first macros anyone writes; `&body` is `&rest` with the extra meaning "these are forms to execute", which editors use for indentation. `form-symbol-p`, `local-macro-p`, `whole-form`, and `destructure-demo` are demonstrations: each exhibits one thing a macro receives.
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(in-package :cs)
+(defmacro my-when (test &body body)
+  "Evaluate BODY if TEST is true; return its last value, or NIL."
+  `(if ,test (progn ,@body)))
+
+(defmacro my-unless (test &body body)
+  "Evaluate BODY unless TEST is true."
+  `(if ,test nil (progn ,@body)))
+
+(defmacro form-symbol-p (form)
+  "Expands to T if the FORM written as the argument is a symbol, else NIL. A demonstration
+that a macro receives forms, not values: it can look at the text of its argument."
+  (symbolp form))
+
+(defmacro local-macro-p (name &environment environment)
+  "Expands to T if NAME is a macro in the lexical environment of the call, else NIL."
+  (and (macro-function name environment) t))
+
+(defmacro whole-form (&whole form &rest arguments)
+  "Expands to the quoted form of the call itself."
+  (declare (ignore arguments))
+  `',form)
+
+(defmacro destructure-demo ((first &optional (second 0)) (&key (key :none)) &body body)
+  "Nested lambda lists in a macro: the macro call's STRUCTURE is the syntax."
+  `(list ',first ',second ',key ',body))
+```
+
+The first test shows that the expansion is data (compared with `equal`), the two values of `macroexpand-1`, that a macro function takes the whole form and an environment, that `macroexpand` does not look inside subforms, and that the arguments are *not* evaluated (a body that would signal an error is never run).
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(deftest test-a-macro-is-a-function-from-forms-to-forms
+  ;; the expansion is data, and equal to what we wrote in the backquote
+  (check (equal (macroexpand-1 '(my-when a b c)) '(if a (progn b c))))
+  (check (equal (macroexpand-1 '(my-unless a b)) '(if a nil (progn b))))
+  ;; MACROEXPAND-1 returns a second value: was it a macro form?
+  (check (equal (multiple-value-list (macroexpand-1 '(my-when a b))) '((if a (progn b)) t)))
+  (check (equal (multiple-value-list (macroexpand-1 '(+ 1 2))) '((+ 1 2) nil)))
+  (check (equal (multiple-value-list (macroexpand-1 'x)) '(x nil)))
+  ;; a macro function takes the whole FORM and an environment, and returns the expansion
+  (let ((expander (macro-function 'my-when)))
+    (check (functionp expander))
+    (check (equal (funcall expander '(my-when test body) nil) '(if test (progn body)))))
+  (check (null (macro-function 'car)))                       ; a function
+  (check (null (macro-function 'if)))                        ; a special operator
+  ;; MACROEXPAND repeats until the head is not a macro; MACROEXPAND-1 does one step
+  (check (equal (macroexpand '(my-unless a b)) '(if a nil (progn b))))
+  (check (equal (macroexpand-1 '(my-unless a b)) '(if a nil (progn b))))
+  ;; neither looks inside subforms: a macro call nested in a function call is not expanded
+  (check (equal (macroexpand '(list (my-when a b))) '(list (my-when a b))))
+  ;; the arguments are NOT evaluated: a body that would signal an error is never run
+  (check (null (my-when nil (error "never evaluated"))))
+  (check (eq (my-unless nil :ran) :ran))
+  (check (eql (my-when t 1 2 3) 3))
+  (check (null (my-when nil 1))))
+
+(deftest test-macros-see-forms-not-values
+  (let ((y 1))
+    (declare (ignorable y))
+    (check (eq (form-symbol-p y) t))                          ; the form Y is a symbol
+    (check (eq (form-symbol-p 5) nil))
+    (check (eq (form-symbol-p (+ 1 2)) nil))                  ; a list, though its value is 3
+    (check (eq (form-symbol-p 'y) nil)))                      ; (quote y) is a list
+  ;; the call has been replaced by the macro's answer, before the program runs
+  (check (eq (macroexpand-1 '(form-symbol-p y)) t))
+  (check (equal (whole-form a (b c) :d) '(whole-form a (b c) :d)))
+  (check (equal (destructure-demo (a b) (:key k) x y) '(a b k (x y))))
+  (check (equal (destructure-demo (a) () x) '(a 0 :none (x))))
+  ;; a call that does not match the lambda list is an error at EXPANSION time
+  (check (handler-case (progn (macroexpand-1 '(destructure-demo a () x)) nil) (error () t)))
+  (check (handler-case (progn (macroexpand-1 '(destructure-demo (a b c) () x)) nil) (error () t))))
+
+(deftest test-the-environment-argument
+  (check (eq (local-macro-p anything) nil))                   ; not a macro anywhere
+  (check (eq (local-macro-p when) t))                         ; a global macro
+  (check (eq (macrolet ((local-one () 1)) (local-macro-p local-one)) t))
+  (check (eq (macrolet ((local-one () 1)) (local-macro-p other)) nil))
+  ;; SBCL's package lock refuses to define a local macro named like a COMMON-LISP macro
+  (check (eq (first (safe-eval-outcome (lambda () (eval '(macrolet ((when () 1)) 1))))) :error)))
+```
+
+The second test is the central fact of the chapter. `(form-symbol-p y)` is `t` because the macro sees the *form* `y`, a symbol, even though the variable has a value; `(form-symbol-p (+ 1 2))` is `nil` because the form is a list, even though its value is a number. A macro *cannot* ask what `y` is bound to: that does not exist until the program runs. The call is *replaced* by the macro's answer, so `(macroexpand-1 '(form-symbol-p y))` is the constant `t`. A call whose arguments do not match the macro's lambda list is an error at *expansion* time, before the program runs.
+
+The third test uses `&environment`. A macro that expands subforms or asks about names must pass the environment it was given, because **local** macros (`macrolet`) exist only in it: `(local-macro-p local-one)` is true inside the `macrolet` that defines it and false outside. SBCL's package lock refuses to define a local macro named like a standard macro (the last check; the *standard* says it is undefined).
+
+## 16.8 Backquote
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(deftest test-backquote
+  (let ((x 1) (xs (list 2 3)) (y 'sym))
+    ;; a template is quoted except for what is marked
+    (check (equal `(a b c) '(a b c)))
+    (check (equal `(a ,x b) '(a 1 b)))                        ; , inserts a VALUE
+    (check (equal `(a ,xs b) '(a (2 3) b)))                   ; as ONE element
+    (check (equal `(a ,@xs b) '(a 2 3 b)))                    ; ,@ splices the ELEMENTS
+    (check (equal `(,@xs) '(2 3)))
+    (check (equal `(,@xs ,@xs) '(2 3 2 3)))
+    (check (equal `(a (b ,x) (c (d ,y))) '(a (b 1) (c (d sym)))))   ; nesting
+    (check (equal `(a . ,x) '(a . 1)))                        ; in the cdr position
+    (check (equal `(a ,@xs . ,x) '(a 2 3 . 1)))
+    (check (equal `,x 1))
+    (check (equal `(,x ,(+ x 1) ,(list x)) '(1 2 (1))))       ; any expression after a comma
+    ;; the template is just a way to write LIST, CONS and APPEND calls
+    (check (equal `(a ,x ,@xs) (append (list 'a x) xs)))
+    (check (equal `(a ,x ,@xs b) (append (list 'a x) xs (list 'b)))))
+  ;; ,@ needs a LIST; splicing NIL adds nothing
+  (check (equal `(a ,@nil b) '(a b)))
+  ;; (through SAFE-EVAL-OUTCOME: the compiler warns about the splice of a non-list)
+  (check (eq (first (safe-eval-outcome (lambda () (eval '(let ((n 5)) `(a ,@n b)))))) :error))
+  ;; the last ,@ may SHARE its list with the result (the standard permits it; SBCL does it)
+  (let ((tail (list 8 9)))
+    (check (eq (cdr `(a ,@tail)) tail))
+    (check (not (eq (cdr `(a ,@tail b)) tail))))
+  ;; ,. is the destructive splice: it may reuse the cells of a list nobody else holds
+  (let ((fresh (list 1 2)))
+    (check (equal `(a ,.fresh b) '(a 1 2 b))))
+  ;; a COMMA outside a backquote is a reader error
+  (check (handler-case (read-from-string "(a ,b)") (error () t))))
+```
+
+Three points are worth restating. `,x` inserts a value as **one** element and `,@x` inserts the **elements** of a list; confusing them is the commonest template bug (a `progn` whose body is a nested list tries to call the first form as a function). A template may have a dotted tail (`(a . ,x)`). And `,@` shares its list with the result when it is the last element of a template: `` `(a ,@tail) `` has `tail` itself as its cdr (the standard permits this, and SBCL does it; the test labels it), so a **destructive** operation on the result would change `tail`. `,.` is the destructive splice, allowed to reuse the cells of a list no one else holds.
+
+Nested backquotes (a backquote inside a backquote, used when a macro writes another macro) are not covered here; the reference list at the end has the standard's section.
+
+## 16.9 Comparing expansions: gensyms
+
+Macros that need a temporary variable create one with `gensym`, which makes a fresh **uninterned** symbol (Chapter 12), so that no user symbol can be the same. Its name differs on every expansion, so `equal` cannot compare two expansions. `equal-modulo-gensyms` treats two forms as equal if they differ only in a consistent one-to-one renaming of uninterned symbols. The tests include the failures it must report: a name used inconsistently, two names for one, one name for two, and an interned symbol where an uninterned one was expected.
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(defun equal-modulo-gensyms (a b)
+  "True if forms A and B are EQUAL once their uninterned symbols are matched one to one: the
+right comparison for the expansion of a macro that uses GENSYM, whose names differ per call."
+  (let ((mapping '()))
+    (labels ((same (x y)
+               (cond ((and (consp x) (consp y))
+                      (and (same (car x) (car y)) (same (cdr x) (cdr y))))
+                     ((and (symbolp x) (symbolp y) (null (symbol-package x)) (null (symbol-package y)))
+                      (let ((pair (assoc x mapping)))
+                        (cond (pair (eq (cdr pair) y))
+                              ((rassoc y mapping) nil)               ; Y already stands for another
+                              (t (push (cons x y) mapping) t))))
+                     (t (equal x y)))))
+      (same a b))))
+(deftest test-equal-modulo-gensyms
+  (let ((g1 (gensym)) (g2 (gensym)) (g3 (gensym)))
+    (check (equal-modulo-gensyms `(let ((,g1 1)) ,g1) `(let ((,g2 1)) ,g2)))
+    (check (equal-modulo-gensyms '(a b (c d)) '(a b (c d))))
+    (check (not (equal-modulo-gensyms `(let ((,g1 1)) ,g1) `(let ((,g2 1)) ,g3))))   ; not consistent
+    (check (not (equal-modulo-gensyms `(,g1 ,g2) `(,g3 ,g3))))                      ; two names, one
+    (check (not (equal-modulo-gensyms `(,g1 ,g1) `(,g2 ,g3))))                      ; one name, two
+    (check (not (equal-modulo-gensyms `(let ((,g1 1)) ,g1) '(let ((x 1)) x))))      ; interned vs not
+    (check (not (equal-modulo-gensyms '(a b) '(a c))))
+    (check (not (equal-modulo-gensyms '(a b) '(a b c))))
+    (check (equal-modulo-gensyms nil nil))))
+```
+
+## 16.10 Control macros and recursive expansion
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(defmacro while (test &body body)
+  "Repeat BODY while TEST is true; return NIL. (RETURN) leaves the loop."
+  `(loop (unless ,test (return))
+         ,@body))
+
+(defmacro until (test &body body)
+  "Repeat BODY until TEST is true; return NIL. TEST is checked before each pass."
+  `(loop (when ,test (return))
+         ,@body))
+
+(defmacro my-or (&rest forms)
+  "Return the first non-NIL value among FORMS, evaluating each at most once and stopping at the
+first success. The last form is returned as it is (its values and tail position are kept)."
+  (cond ((null forms) nil)
+        ((null (rest forms)) (first forms))
+        (t (let ((value (gensym "VALUE")))
+             `(let ((,value ,(first forms)))
+                (if ,value ,value (my-or ,@(rest forms))))))))
+
+(defmacro my-and (&rest forms)
+  (cond ((null forms) t)
+        ((null (rest forms)) (first forms))
+        (t `(if ,(first forms) (my-and ,@(rest forms)) nil))))
+
+(defmacro my-cond (&rest clauses)
+  (if (null clauses)
+      nil
+      (destructuring-bind ((test &rest body) &rest more) clauses
+        (if body
+            `(if ,test (progn ,@body) (my-cond ,@more))
+            (let ((value (gensym "VALUE")))                      ; (test) alone returns TEST's value
+              `(let ((,value ,test))
+                 (if ,value ,value (my-cond ,@more))))))))
+
+(defmacro naive-swap (a b)
+  "WRONG: introduces a variable named TMP into the caller's code. Kept to be tested."
+  `(let ((tmp ,a))
+     (setf ,a ,b
+           ,b tmp)))
+
+(defmacro my-swap (a b)
+  "Swap two VARIABLES. (For general places use ROTATEF: Chapter 23.)"
+  (let ((tmp (gensym "TMP")))
+    `(let ((,tmp ,a))
+       (setf ,a ,b
+             ,b ,tmp))))
+```
+
+`while` and `until` need to be macros because their test and body are evaluated *repeatedly*, which a function could do only if the caller wrapped both in `lambda`s. They expand into `loop`, which establishes a `nil` block, so a `(return)` in the body leaves the loop. `my-or`, `my-and`, and `my-cond` need to be macros because they must *not* evaluate their later arguments. `my-or` is the instructive one: it must test the value of a form **and** return it, without evaluating the form twice, so it binds the value to a gensym. Its expansion contains another call of `my-or` on the remaining forms, which the compiler expands in turn.
+
+`naive-swap` is wrong on purpose. It introduces a variable called `tmp` into the caller's code, and if the caller has a variable of that name the macro captures it; `my-swap` uses a gensym. Chapter 17 treats capture, multiple evaluation, and `once-only` fully (and shows why neither is right for general places, for which the answer is `rotatef`).
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(defvar *ch16-trace* '())
+
+(defun trace-form (tag value)
+  "A form that records TAG when evaluated and then yields VALUE."
+  `(progn (push ,tag *ch16-trace*) ,value))
+
+(deftest test-while-and-until
+  (let ((n 0) (seen '()))
+    (while (< n 3) (push n seen) (incf n))
+    (check (equal seen '(2 1 0)))
+    (check (null (while nil (error "not run")))))
+  (let ((n 0))
+    (until (>= n 3) (incf n))
+    (check (= n 3)))
+  (let ((n 0))
+    (check (null (until t (incf n))))
+    (check (= n 0)))                                             ; the test is first
+  ;; (RETURN) works because the expansion is a LOOP, which establishes a NIL block
+  (let ((n 0))
+    (while t (incf n) (when (= n 5) (return)))
+    (check (= n 5)))
+  ;; the test form is evaluated again on every pass, not once
+  (let ((tests 0) (n 0))
+    (while (progn (incf tests) (< n 4)) (incf n))
+    (check (= tests 5)))
+  (check (equal-modulo-gensyms (macroexpand-1 '(while a b c)) '(loop (unless a (return)) b c))))
+
+(deftest test-recursive-macros
+  ;; the expansions
+  (check (null (macroexpand-1 '(my-or))))
+  (check (eq (macroexpand-1 '(my-or a)) 'a))
+  (check (equal-modulo-gensyms (macroexpand-1 '(my-or a b c))
+                               (let ((g (gensym)))
+                                 `(let ((,g a)) (if ,g ,g (my-or b c))))))
+  (check (eq (macroexpand-1 '(my-and)) t))
+  (check (equal (macroexpand-1 '(my-and a b c)) '(if a (my-and b c) nil)))
+  (check (null (macroexpand-1 '(my-cond))))
+  (check (equal (macroexpand-1 '(my-cond (a b) (c d))) '(if a (progn b) (my-cond (c d)))))
+  ;; the full expansion is a finite tree: the recursion stops at the base case
+  (check (equal (macroexpand '(my-and a)) 'a))
+  ;; behavior: values, short-circuiting, and single evaluation
+  (check (eq (my-or nil nil :c) :c))
+  (check (null (my-or)))
+  (check (eql (my-or nil 7) 7))
+  (check (eq (my-and) t))
+  (check (eql (my-and 1 2 3) 3))
+  (check (null (my-and 1 nil 3)))
+  (check (eq (my-cond ((= 1 2) :a) (nil) (t :c)) :c))
+  (check (eql (my-cond ((+ 1 2))) 3))                          ; a clause with only a test
+  (check (null (my-cond (nil 1))))
+  (let ((count 0))
+    (my-or nil (progn (incf count) nil) (progn (incf count) :x) (progn (incf count) :y))
+    (check (= count 2)))                                       ; the third form is never evaluated
+  ;; the last form keeps its multiple values (tail position)
+  (check (equal (multiple-value-list (my-or nil (values 1 2))) '(1 2)))
+  (check (equal (multiple-value-list (my-and t (values 1 2))) '(1 2)))
+  ;; an inner temporary does not capture a user variable named like it (it is a gensym)
+  (check (eql (let ((value 5)) (my-or nil value)) 5)))
+
+(deftest test-recursive-macros-against-the-standard-ones
+  ;; the same random forms through MY-OR/OR, MY-AND/AND, MY-COND/COND: same value, same trace
+  (let ((*property-trials* 300))
+    (flet ((run (operator forms)
+             (setf *ch16-trace* '())
+             (let ((value (eval `(,operator ,@forms))))
+               (list value (reverse *ch16-trace*)))))
+      (check (for-all ((spec (lambda (rng)
+                               (loop for i below (random-below rng 6)
+                                     collect (list i (nth (random-below rng 4) '(nil 1 2 :k)))))))
+               (let ((forms (mapcar (lambda (s) (trace-form (first s) (second s))) spec)))
+                 (and (equal (run 'my-or forms) (run 'or forms))
+                      (equal (run 'my-and forms) (run 'and forms))))))
+      (check (for-all ((spec (lambda (rng)
+                               (loop for i below (random-below rng 5)
+                                     collect (list i (nth (random-below rng 3) '(nil 1 2))
+                                                   (random-below rng 2))))))
+               (let ((clauses (mapcar (lambda (s)
+                                        (list (trace-form (first s) (second s))
+                                              (if (zerop (third s)) :body `(quote ,(first s)))))
+                                      spec)))
+                 (equal (run 'my-cond clauses) (run 'cond clauses))))))))
+
+(deftest test-variable-capture-and-the-fix
+  ;; the naive swap introduces TMP into the user's code; a user variable called TMP is captured
+  (check (equal (let ((tmp 1) (other 2)) (naive-swap tmp other) (list tmp other)) '(1 2)))   ; NOT swapped
+  (check (equal (let ((a 1) (b 2)) (naive-swap a b) (list a b)) '(2 1)))                      ; works until then
+  ;; the gensym version has no such problem
+  (check (equal (let ((tmp 1) (other 2)) (my-swap tmp other) (list tmp other)) '(2 1)))
+  (check (equal-modulo-gensyms (macroexpand-1 '(my-swap a b))
+                               (let ((g (gensym))) `(let ((,g a)) (setf a b b ,g)))))
+  ;; two expansions use two different temporaries
+  (let ((e1 (macroexpand-1 '(my-swap a b))) (e2 (macroexpand-1 '(my-swap a b))))
+    (check (not (eq (first (first (second e1))) (first (first (second e2))))))))
+```
+
+The tests check, for each macro: the shape of the expansion (with `equal-modulo-gensyms` where a gensym occurs); termination (the fully expanded form is finite); the values; short-circuiting and single evaluation (a counter); that the last form keeps its multiple values (tail position); and that a user variable named `value` is not captured. Then comes the strongest test: on 300 random lists of forms, each of which records a trace when evaluated, `my-or`, `my-and`, and `my-cond` are compared with the standard `or`, `and`, and `cond`, requiring the same **value** and the same **trace** (so the same forms evaluated in the same order, and no others).
+
+## 16.11 What runs when: a test with real files
+
+The claims of §16.4 about times are tested by writing a Lisp file to a temporary location, compiling it, loading the fasl, and observing a log that the file's own forms write. The file contains a form for each time, a macro that records when it is expanded, and a function that uses the macro.
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(defvar *phase-log* '()
+  "Records, in order, what ran at which time in the files of the phase tests.")
+
+(defvar *temporary-counter* 0)
+
+(defun call-with-temporary-source (source function)
+  "Write SOURCE (a string) to a temporary file and call FUNCTION with its pathname and the
+pathname of a fasl beside it. Both files are deleted afterwards."
+  (let* ((stem (format nil "/tmp/cs-ch16-~D-~D" (get-universal-time) (incf *temporary-counter*)))
+         (source-file (concatenate 'string stem ".lisp"))
+         (fasl-file (concatenate 'string stem ".fasl")))
+    (with-open-file (out source-file :direction :output :if-exists :supersede)
+      (write-string source out))
+    (unwind-protect (funcall function source-file fasl-file)
+      (ignore-errors (delete-file source-file))
+      (ignore-errors (delete-file fasl-file)))))
+
+(defun compile-file-quietly (source-file fasl-file)
+  "COMPILE-FILE with all output discarded. Returns (values FAILURE-P WARNINGS-P)."
+  (let ((*standard-output* (make-broadcast-stream))
+        (*error-output* (make-broadcast-stream)))
+    (multiple-value-bind (output warnings-p failure-p)
+        (compile-file source-file :output-file fasl-file)
+      (declare (ignore output))
+      (values failure-p warnings-p))))
+
+(defun load-quietly (file)
+  (let ((*standard-output* (make-broadcast-stream))
+        (*error-output* (make-broadcast-stream)))
+    (load file)))
+
+(defparameter *phase-source*
+  "(in-package :cs)
+(eval-when (:compile-toplevel) (push :compile-time-form *phase-log*))
+(eval-when (:load-toplevel) (push :load-time-form *phase-log*))
+(eval-when (:execute) (push :execute-form *phase-log*))
+(defmacro ch16-phase-macro () (push :macro-expanded *phase-log*) 42)
+(defun ch16-phase-function () (ch16-phase-macro))
+(push :plain-toplevel *phase-log*)
+"
+  "A file whose forms run at different times, and say so.")
+
+(defun forget-phase-definitions ()
+  (dolist (name '(ch16-phase-macro ch16-phase-function))
+    (fmakunbound name)))
+```
+
+```lisp
+;;; [tested] lisp/ch16-macros.lisp
+(deftest test-what-runs-when
+  ;; COMPILE-FILE, then LOAD the fasl
+  (forget-phase-definitions)
+  (call-with-temporary-source
+   *phase-source*
+   (lambda (source fasl)
+     (setf *phase-log* '())
+     (multiple-value-bind (failure-p warnings-p) (compile-file-quietly source fasl)
+       (check (not failure-p))
+       (check (not warnings-p)))
+     ;; compiling ran the :compile-toplevel form and EXPANDED the macro (inside the DEFUN);
+     ;; it ran nothing else
+     (check (equal (reverse *phase-log*) '(:compile-time-form :macro-expanded)))
+     (setf *phase-log* '())
+     (load-quietly fasl)
+     ;; loading the fasl ran the :load-toplevel form and the plain top-level form; the macro
+     ;; is NOT expanded again, because its expansion is already in the compiled code
+     (check (equal (reverse *phase-log*) '(:load-time-form :plain-toplevel)))
+     (check (eql (funcall 'ch16-phase-function) 42))
+     (check (equal (reverse *phase-log*) '(:load-time-form :plain-toplevel))))) ; running: no expansion
+  ;; LOAD of the SOURCE file: forms are evaluated one by one
+  (forget-phase-definitions)
+  (call-with-temporary-source
+   *phase-source*
+   (lambda (source fasl)
+     (declare (ignore fasl))
+     (setf *phase-log* '())
+     (load-quietly source)
+     (check (equal (reverse *phase-log*) '(:execute-form :macro-expanded :plain-toplevel)))
+     (check (eql (funcall 'ch16-phase-function) 42))))
+  (forget-phase-definitions))
+
+(deftest test-temporary-files-are-removed
+  (let ((paths nil))
+    (call-with-temporary-source
+     "(in-package :cs)"
+     (lambda (source fasl)
+       (compile-file-quietly source fasl)
+       (setf paths (list source fasl))
+       (check (probe-file source))
+       (check (probe-file fasl))))
+    (check (null (probe-file (first paths))))
+    (check (null (probe-file (second paths)))))
+  ;; also when the function signals an error
+  (let ((path nil))
+    (ignore-errors
+     (call-with-temporary-source "x" (lambda (source fasl) (declare (ignore fasl))
+                                       (setf path source) (error "boom"))))
+    (check (and path (null (probe-file path))))))
+
+(deftest test-a-helper-needs-eval-when-for-the-file-compiler
+  (let ((without "(in-package :cs)
+(defun ch16-helper (x) (list 'quote x))
+(defmacro ch16-uses-helper (x) (ch16-helper x))
+(defun ch16-caller () (ch16-uses-helper 5))
+")
+        (with "(in-package :cs)
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun ch16-helper (x) (list 'quote x)))
+(defmacro ch16-uses-helper (x) (ch16-helper x))
+(defun ch16-caller () (ch16-uses-helper 5))
+"))
+    (flet ((forget () (dolist (name '(ch16-helper ch16-uses-helper ch16-caller)) (fmakunbound name))))
+      ;; WITHOUT eval-when: loading the SOURCE works (each form is evaluated in turn) ...
+      (forget)
+      (call-with-temporary-source
+       without (lambda (source fasl)
+                 (declare (ignore fasl))
+                 (load-quietly source)
+                 (check (eql (funcall 'ch16-caller) 5))))
+      ;; ... but COMPILE-FILE fails: the helper does not exist at compile time, so the macro
+      ;; cannot expand, and the call is replaced by a run-time error
+      (forget)
+      (call-with-temporary-source
+       without (lambda (source fasl)
+                 (check (compile-file-quietly source fasl))             ; failure-p is true
+                 (load-quietly fasl)
+                 (check (eq (first (safe-eval-outcome (lambda () (funcall 'ch16-caller)))) :error))))
+      ;; WITH eval-when the file compiles cleanly and the fasl works
+      (forget)
+      (call-with-temporary-source
+       with (lambda (source fasl)
+              (check (not (compile-file-quietly source fasl)))
+              (load-quietly fasl)
+              (check (eql (funcall 'ch16-caller) 5))))
+      (forget))))
+
+(deftest test-a-macro-must-be-defined-before-its-use
+  (let ((late "(in-package :cs)
+(defun ch16-early () (ch16-late 1))
+(defmacro ch16-late (x) `(+ ,x 100))
+(defun ch16-after () (ch16-late 1))
+"))
+    (dolist (name '(ch16-early ch16-late ch16-after)) (fmakunbound name))
+    (call-with-temporary-source
+     late (lambda (source fasl)
+            ;; the call to an undefined function is only a STYLE warning: SBCL counts it as
+            ;; neither a failure nor a warning in the two values of COMPILE-FILE
+            (multiple-value-bind (failure-p warnings-p) (compile-file-quietly source fasl)
+              (check (not failure-p))
+              (check (not warnings-p)))
+            (load-quietly fasl)
+            ;; the first function was compiled before the macro existed: a call to a function
+            ;; that does not exist (the macro is not a function)
+            (check (handler-case (progn (funcall 'ch16-early) nil) (undefined-function () t)))
+            ;; the second was compiled after: the macro was expanded
+            (check (eql (funcall 'ch16-after) 101))))
+    (dolist (name '(ch16-early ch16-late ch16-after)) (fmakunbound name))))
+```
+
+The first test establishes: **compiling** the file ran the `:compile-toplevel` form and *expanded the macro* (when it compiled the function that uses it) and ran nothing else; **loading the fasl** ran the `:load-toplevel` form and the plain top-level form, and did **not** expand the macro again, because the expansion is already part of the compiled code; **calling the function** did not expand it either. Loading the *source* file instead runs the `:execute` form, expands the macro when the `defun` is evaluated, and runs the plain form, in file order.
+
+The second test is the classic failure. A macro whose expansion function calls a helper defined by a plain `defun` works when the *source* is loaded (each form is evaluated in turn, so the helper exists), but **fails under `compile-file`**, because compiling does not run the `defun`, so at the moment the macro is expanded the helper does not exist: the compiler reports a failure and replaces the call with a run-time error. Wrapping the helper in `(eval-when (:compile-toplevel :load-toplevel :execute) ...)` fixes it. A macro that appears to work at the REPL and fails in a build is nearly always this.
+
+The third test: a macro must be **defined before the first use is compiled**. A function compiled earlier treats the call as a call of a *function* with that name, and fails with `undefined-function` when run, even after the macro has been defined.
+
+## 16.12 Correctness
+
+* **Expansions** are tested by `equal` or `equal-modulo-gensyms`, so each macro's shape is pinned. **Behavior** is tested separately, by running the macros; the two kinds of test fail on different mutations (§ the Verification Record).
+* **The standard macros imitated** (`or`, `and`, `cond`) are the oracle for 300 random trace-recording programs each.
+* **Times** are tested with real files and `compile-file`, not by reasoning, in a way that depends on the file compiler's documented behavior and so runs the same in both build modes of this book.
+* **Backquote:** each rule has a hand-computed result; the equivalence with `append`/`list` is checked on examples. Sharing is SBCL's and labeled.
+* **Not covered:** nested backquote; reader macros (Chapter 11 and later); `macrolet` more than as an environment; compiler macros and `define-compiler-macro`; `&whole` inside a destructuring list; `declare` placement in macro bodies; symbol macros; and other implementations.
+
+## 16.13 Complexity
+
+A macro call costs, at compile time, the cost of running its macro function plus compiling its expansion; at run time it costs nothing of its own (the expansion is the program). `my-or` over *n* forms makes *n* expansions, each O(1), giving an expansion of size O(n); the nesting depth is also O(n). `equal-modulo-gensyms` is O(size of the forms × number of distinct gensyms), because of the association list. These are stated from the code and not measured.
+
+## 16.14 Practical applications
+
+Every `with-...`, `do...`, `define...` form in a library; control constructs; compile-time checks of arguments; notations for domain languages (Part XI); generation of repetitive definitions; and the standard's own `defun`, `setf`, and `loop`. The discipline of this chapter (macro for control and binding, function for computation) is the one the next chapter turns into a checklist.
+
+## 16.15 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| a computation on values | function | usable with `mapcar` and `apply` |
+| delay or skip evaluation of arguments | macro | a function would need `lambda`s at every call |
+| a body run in a new dynamic context | function taking a thunk, plus a thin macro | the `call-with-` pattern |
+| an optimization for a function's calls | compiler macro (later) | does not change the function's semantics |
+| new syntax read from text | reader macro (Chapter 11) | happens before macros |
+| a one-off rewrite while debugging | `macrolet` | local, no global name |
+| keystroke savings only | nothing | the standard `loop`, `do`, and `case` exist |
+
+## 16.16 Common mistakes
+
+* **Treating a macro argument as a value.** The macro sees the form (tested with `form-symbol-p`).
+* **Forgetting `,@`**, so that the body is a nested list instead of spliced forms (tested).
+* **Calling `macroexpand` and expecting subforms to be expanded** (tested: it does not look inside).
+* **A helper function without `eval-when`**: works at the REPL, fails in `compile-file` (tested with a real file).
+* **Using a macro before it is defined in the file** (tested).
+* **Evaluating an argument form twice** or in the wrong order by writing it twice in the expansion (Chapter 17).
+* **Capturing a user variable** with a fixed name like `tmp` (tested; use `gensym`).
+* **Comparing expansions containing gensyms with `equal`.** They never match; use `equal-modulo-gensyms` (tested).
+* **Expecting `defmacro` to take effect for already compiled callers.** A caller compiled earlier keeps its old expansion until recompiled.
+* **Defining a macro whose name is a function that is also called with `funcall`.** A macro is not a function object: `(funcall 'my-when ...)` is an error, and `#'my-when` does not exist.
+* **Redefining a standard macro locally.** SBCL's package lock refuses (tested); the standard calls it undefined.
+* **Putting run-time work in a macro body** that should be in the expansion: it runs once, in the compiler, not each time the program runs (tested by the phase log).
+
+## 16.17 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `my-when`, `my-unless` | **Macros earn their keep**: they must not evaluate the body unless the test allows it. (The standard `when` and `unless` exist; these are for understanding.) |
+| `while`, `until` | **Marginal.** They need a macro to re-evaluate a form, but `loop`'s `while`/`until` clauses and `do` already do this; justified here by teaching and by the simple `(return)` contract. |
+| `my-or`, `my-and`, `my-cond` | **Macros necessary** (short-circuit); written for understanding, tested against the standard ones. |
+| `form-symbol-p`, `local-macro-p`, `whole-form`, `destructure-demo` | **Demonstrations**, not for use: each shows one thing the macro receives. |
+| `naive-swap` / `my-swap` | **`rotatef` is the right answer.** `naive-swap` is a kept bug; `my-swap` is correct only for variables, because it evaluates place subforms twice (Chapter 17 and 23). |
+| `equal-modulo-gensyms`, `call-with-temporary-source` | **Functions.** |
+
+## 16.18 Exercises
+
+1. **(Beginner)** Predict, then check with `macroexpand-1`: `(my-unless a b)`, `(my-and)`, `(my-or a)`, `(form-symbol-p x)`, and the expansion shape of `(my-cond (a))`.
+2. **(Beginner)** Write `my-if-not (test then &optional else)`, and test its expansion and behavior.
+3. **(Intermediate)** Write `repeat (count &body body)` that evaluates `count` once, is not confused by a user variable named `i` or `n`, and lets `(return)` leave it.
+4. **(Intermediate)** Write `bind1 (variable value &body body)` that signals an error *at expansion time* when `variable` is not a bindable symbol.
+5. **(Intermediate)** Write `macro-expands-to-p (form expected)`, a test helper using `equal-modulo-gensyms`; test that it rejects a wrong expectation.
+6. **(Advanced)** Write `my-case` by recursion (keys, key lists, `t` and `otherwise`), evaluating its key once; compare with `case` on random keys.
+7. **(Advanced)** Write `compile-time-fib`, a macro that computes a Fibonacci number at compile time, using a helper correctly placed in `eval-when`, and rejects a non-literal argument at expansion.
+8. **(Advanced)** Write `expand-all`, which expands macros in all subforms for a small language, and explain what `lambda` being a macro does to it.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 16.19 Further reading
+
+* *Common Lisp HyperSpec*, section 3.1.2.1.2.2 (macro forms), 3.2 (compilation, including 3.2.2.3 and `eval-when` in 3.2.3.1), 2.4.6 (backquote) and the entries for `defmacro`, `macroexpand`, `macro-function`, `eval-when`, and `gensym`.
+* Steele, *Common Lisp the Language*, 2nd edition, chapters 7 and 8.
+* Graham, *On Lisp*, Prentice Hall, 1993, chapters 7 to 10.
+* Seibel, *Practical Common Lisp*, Apress, 2005, chapters 8 and 10 (macros).
+* Kohlbecker, Friedman, Felleisen, and Duba, "Hygienic macro expansion," *LFP 1986* (the problem that `gensym` solves by hand).
+
+## 16.20 Chapter summary
+
+* A macro is a function from the *forms* of its call to a new form, run at compile time; the expansion replaces the call, and nothing of the macro remains at run time.
+* A macro sees forms, never values: `(form-symbol-p (+ 1 2))` is `nil` although the value is a number.
+* `macroexpand-1` is the debugging tool: expand a real call and read the result. It does not look inside subforms.
+* Backquote builds the expansion: `,` inserts a value, `,@` splices elements; the last spliced list may be shared with the result.
+* A helper called by a macro at expansion time must exist at compile time: use `eval-when`. A macro must be defined before the first use is compiled. Both are tested with real files.
+* Recursive macros terminate because each expansion consumes part of its input; they are tested against the standard macros on random traces.
+* A fixed temporary name in an expansion captures a user variable of the same name; a gensym does not.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 126   files generated: 31   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 135   files generated: 33   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 192 tests, 8162 checks, 0 failures
-mode compile : 192 tests, 8162 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 213 tests, 8319 checks, 0 failures
+mode compile : 213 tests, 8319 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -9646,8 +10309,15 @@ Notes, for honesty:
   4. **Mistakes of mine in expectations.** `compose-values` applied to `abs`, `1+`, `floor` on -7 gives `(8 0)`, not `(7 0)`: I had skipped one step.
 * **Mutation testing of chapter 15.** **24 mutants** (17 of the chapter code including one deliberate wrong expectation as a control, 7 of the solutions). **None survived**; two patterns did not apply on the first try (the text had changed since I wrote them) and were rerun and detected. One new test was added *before* the run, after I noticed that releasing the thunk in `force` was observable only through the structure accessor. Detection quality: 20 mutants were detected by a named failing check; **one** (`memoize-open` not storing results) only by a **timeout**, because without a cache the recursion is exponential; and **one** (an eager `delay`) only by an unhandled error that stopped the run. Those two show that the tests fail, not which check failed, and I rate them as weaker evidence.
 * **What is and is not established in chapter 15.** (a) The lambda-list rules, multiple-value behaviors, and mapping/reducing facts are tested on hand-computed cases, and the sequence functions and folds on 400 random lists against independent models. (b) The tail-call result is SBCL at the default policy only; I did not test other policies and did not include a stack-exhaustion test. (c) The SBCL self-call behavior of §15.12 is SBCL's. (d) `ftype` declarations, `inline`, `&environment`, and thread safety of `memoize` and `force` are **not covered**. (e) The complexity table is stated, and measured only for the call counts of `fib`.
+* **Installment 13 (chapter 16: macros I, expansion and backquote).** Environment as before. Code and tests were first written in a scratch file (12 tests, 110 checks), the solutions separately (8 tests, 40 checks), then spliced in. The first spliced build had **one failing test and one compiler warning**, and both were informative.
+  1. **A silent collision with an earlier chapter.** I had defined a helper `compile-quietly` taking a source file and a fasl; Chapter 11 already defines `compile-quietly` taking one form. The later definition silently replaced the earlier one, and Chapter 11's test `test-the-prefix-code-macro` failed with "invalid number of arguments". I renamed mine to `compile-file-quietly`. Because this kind of error can recur in any chapter, I added **`tools/check-duplicates.lisp`**, run by `tools/build.sh`, which fails if two different code files define the same name. Its first run also found a second collision, a `defvar` of `*fib-calls*` in both chapter 15 and the solutions of chapter 3 (harmless when it happened, since `defvar` does not reassign, but the two uses shared one counter); chapter 15's was renamed `*ch15-fib-calls*`. The checker deliberately ignores repeated names *within* one file, because tests that write temporary files contain definitions at the start of a line inside a string. It is a line-based scan, not a parser.
+  2. **A compiler warning from a deliberate error.** A test `eval`ed a template that splices a non-list (`,@n` with `n` = 5); SBCL warns at compile time. The test now goes through `safe-eval-outcome` (Chapter 12), and the log contains no warning, note or error (searched for "caught").
+  3. **Facts found by running.** (a) SBCL's package lock refuses `macrolet` of `when`: my first test of the environment argument tried it and failed with a compile-time error; it is now recorded as a test of the refusal. (b) `(eq (cdr `(a ,@tail)) tail)` is true in SBCL: the last spliced list is shared (the standard permits it); labeled. (c) `lambda` is itself a macro, so a first version of the solution `expand-all`, which treated `function` forms as opaque, left every `lambda` body unexpanded; the test caught it. (d) SBCL's `compile-file` does **not** set its second value (`warnings-p`) for a style warning such as a call to an undefined function: both values are false, so in the cases I could construct the two values coincide.
+  4. **Tests that touch the file system.** Chapter 16 writes temporary files under `/tmp`, compiles them, and loads the fasl. A test checks that both files are deleted afterwards, including when the body signals an error. The tests assume a Unix-like `/tmp` and SBCL.
+* **Mutation testing of chapter 16.** **25 mutants** (19 of the chapter code including one deliberately wrong expectation, 6 of the solutions). First run: **1 survived**, the swap of the two return values of `compile-file-quietly`; after investigating (finding 3d) I judge it **equivalent in SBCL for every case I could construct** (the two values are equal in all of them), and I recorded the finding as a test rather than force a distinction that does not exist. One *added* test came from an observation before the run: nothing checked that the temporary files were deleted, so the mutant that leaves the source file behind would have survived; the test `test-temporary-files-are-removed` was added and kills it. Everything else was detected, **22 by a named failing check**, and **three only by weaker means**: an inverted `until` by a timeout (it loops forever), a double-evaluating `my-or` by an unhandled error, and a `my-cond` that drops test-only clauses by an unhandled error. Those three show that the tests fail, not which check failed.
+* **What is and is not established in chapter 16.** (a) The expansion shapes, the behavior of the macros, and their agreement with the standard `or`, `and`, `cond` on 300 random trace-recording programs each. (b) The compile/load/execute timing is tested on real files, in SBCL; other implementations may differ in details the standard leaves open. (c) Nested backquote, reader macros, compiler macros, `&whole` inside nested lists, symbol macros, and `declare` placement are **not covered**. (d) The complexity statements are from the code and **not measured**.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 12. Next: Chapter 16 (macros: expansion and backquote).*
+*End of installment 13. Next: Chapter 17 (macros II: capture, single evaluation, once-only).*

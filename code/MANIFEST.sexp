@@ -6,9 +6,9 @@
  "foundations/ch08-combinatorics.lisp" "foundations/ch09-probability.lisp"
  "foundations/ch10-information-theory.lisp" "lisp/ch11-reader.lisp"
  "lisp/ch12-evaluation.lisp" "lisp/ch13-lists.lisp" "lisp/ch14-scope.lisp"
- "lisp/ch15-functions.lisp" "solutions/ch01.lisp" "solutions/ch02.lisp"
- "solutions/ch03.lisp" "solutions/ch04.lisp" "solutions/ch05.lisp"
- "solutions/ch06.lisp" "solutions/ch07.lisp" "solutions/ch08.lisp"
- "solutions/ch09.lisp" "solutions/ch10.lisp" "solutions/ch11.lisp"
- "solutions/ch12.lisp" "solutions/ch13.lisp" "solutions/ch14.lisp"
- "solutions/ch15.lisp")
+ "lisp/ch15-functions.lisp" "lisp/ch16-macros.lisp" "solutions/ch01.lisp"
+ "solutions/ch02.lisp" "solutions/ch03.lisp" "solutions/ch04.lisp"
+ "solutions/ch05.lisp" "solutions/ch06.lisp" "solutions/ch07.lisp"
+ "solutions/ch08.lisp" "solutions/ch09.lisp" "solutions/ch10.lisp"
+ "solutions/ch11.lisp" "solutions/ch12.lisp" "solutions/ch13.lisp"
+ "solutions/ch14.lisp" "solutions/ch15.lisp" "solutions/ch16.lisp")

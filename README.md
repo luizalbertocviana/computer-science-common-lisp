@@ -4,7 +4,7 @@ A university-level computer science textbook that uses Common Lisp, and especial
 
 * **Book:** [BOOK.md](BOOK.md) (source of truth)
 * **Plan:** [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md), with the rationale for every change from the original outline
-* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II is under way: chapters 11-15 done)
+* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II is under way: chapters 11-16 done)
 * **Solutions:** [SOLUTIONS.md](SOLUTIONS.md) · **Glossary:** [GLOSSARY.md](GLOSSARY.md) · **References:** [REFERENCES.md](REFERENCES.md)
 
 ## Reproduce
@@ -33,7 +33,7 @@ computer-science-common-lisp/
 ## Conventions
 
 * One package, `CS`, so later chapters reuse earlier definitions.
-* Names that would collide with `COMMON-LISP` symbols are never defined.
+* Names that would collide with `COMMON-LISP` symbols are never defined, and no name is defined in two different code files: `tools/build.sh` runs `tools/check-duplicates.lisp`, which fails otherwise.
 * Helpers used by macros at expansion time are wrapped in `eval-when`.
 * Every chapter has a **Macro Verdict** table.
 * Verification claims are made only for code that was run; see the Verification Record at the end of `BOOK.md`.

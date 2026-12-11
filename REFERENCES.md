@@ -59,3 +59,4 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Hughes, J. "Why functional programming matters." *The Computer Journal* 32(2), 1989.
 * Michie, D. "'Memo' functions and machine learning." *Nature* 218, 1968.
 * Friedman, D. P., and Wise, D. S. "CONS should not evaluate its arguments." In *Automata, Languages and Programming*, 1976.
+* Kohlbecker, E., Friedman, D. P., Felleisen, M., and Duba, B. "Hygienic macro expansion." *Proceedings of the 1986 ACM Conference on LISP and Functional Programming*, 1986.

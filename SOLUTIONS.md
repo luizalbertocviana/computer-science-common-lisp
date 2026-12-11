@@ -1889,3 +1889,176 @@ FUNCTION once with all of them."
 **15.7 (the shape of the recursion)** If fewer than `arity` arguments have arrived, `curry-n` returns *another* `curry-n` holding everything collected so far; otherwise it calls the function. The property test checks four ways of splitting three arguments.
 
 **15.8 (why it works)** Each step returns a `bounce` *instead of calling* the next function, so the stack never grows; `trampoline` is a loop that keeps calling the thunks. It needs no help from the compiler, which is why it is the portable answer when tail-call elimination is not guaranteed. A `bounce` structure rather than a bare function is used, so that a function that *returns* a function as its real result is not mistaken for a bounce.
+
+## Chapter 16
+
+**16.1** `(my-unless a b)` is `(if a nil (progn b))`; `(my-and)` is `t`; `(my-or a)` is just `a` (one form needs no temporary); `(form-symbol-p x)` is the constant `t`; `(my-cond (a))` has a clause with only a test, so it binds the test's value to a gensym and returns it if true: `(let ((#:value a)) (if #:value #:value (my-cond)))`.
+
+**16.2 to 16.8**
+
+```lisp
+;;; [tested] solutions/ch16.lisp
+(in-package :cs)
+
+;; 16.1
+(deftest test-solution-16-1
+  (check (equal (macroexpand-1 '(my-unless a b)) '(if a nil (progn b))))
+  (check (eq (macroexpand-1 '(my-and)) t))
+  (check (eq (macroexpand-1 '(my-or a)) 'a))
+  (check (eq (macroexpand-1 '(form-symbol-p x)) t))
+  (check (equal-modulo-gensyms (macroexpand-1 '(my-cond (a)))
+                               (let ((g (gensym))) `(let ((,g a)) (if ,g ,g (my-cond)))))))
+
+;; 16.2
+(defmacro my-if-not (test then &optional else)
+  `(if ,test ,else ,then))
+
+(deftest test-solution-16-2
+  (check (equal (macroexpand-1 '(my-if-not a b c)) '(if a c b)))
+  (check (equal (macroexpand-1 '(my-if-not a b)) '(if a nil b)))
+  (check (eq (my-if-not nil :then :else) :then))
+  (check (eq (my-if-not t :then :else) :else))
+  (check (null (my-if-not t :then))))
+
+;; 16.3
+(defmacro repeat (count &body body)
+  "Evaluate BODY COUNT times. COUNT is evaluated once."
+  (let ((n (gensym "N")) (i (gensym "I")))
+    `(let ((,n ,count))
+       (dotimes (,i ,n)
+         ,@body))))
+
+(deftest test-solution-16-3
+  (let ((evaluations 0) (runs 0))
+    (repeat (progn (incf evaluations) 3) (incf runs))
+    (check (= evaluations 1))
+    (check (= runs 3)))
+  (let ((i 100) (n 200) (seen '()))                          ; user variables named like internals
+    (declare (ignorable n))
+    (repeat 2 (push i seen))
+    (check (equal seen '(100 100))))
+  (check (eql (repeat 5 (when t (return :early))) :early))   ; DOTIMES provides the NIL block
+  (check (null (repeat 0 (error "never")))))
+
+;; 16.4
+(defmacro bind1 (variable value &body body)
+  (unless (and (symbolp variable) variable (not (keywordp variable)))
+    (error "BIND1: ~S cannot be bound as a variable" variable))
+  `(let ((,variable ,value)) ,@body))
+
+(deftest test-solution-16-4
+  (check (eql (bind1 x 3 (* x 2)) 6))
+  (check (handler-case (progn (macroexpand-1 '(bind1 5 1 2)) nil) (error () t)))
+  (check (handler-case (progn (macroexpand-1 '(bind1 :k 1 2)) nil) (error () t)))
+  (check (handler-case (progn (macroexpand-1 '(bind1 nil 1 2)) nil) (error () t))))
+
+;; 16.5
+(defun macro-expands-to-p (form expected)
+  "True if the one-step expansion of FORM equals EXPECTED, up to the names of gensyms."
+  (equal-modulo-gensyms (macroexpand-1 form) expected))
+
+(deftest test-solution-16-5
+  (check (macro-expands-to-p '(my-when a b) '(if a (progn b))))
+  (check (not (macro-expands-to-p '(my-when a b) '(if a b))))
+  (check (macro-expands-to-p '(my-swap x y) (let ((g (gensym))) `(let ((,g x)) (setf x y y ,g)))))
+  (check (not (macro-expands-to-p '(my-swap x y) '(let ((tmp x)) (setf x y y tmp))))))
+
+;; 16.6: CASE, by recursion
+(defmacro my-case (key &rest clauses)
+  (let ((value (gensym "KEY")))
+    `(let ((,value ,key))
+       (my-case-clauses ,value ,@clauses))))
+
+(defmacro my-case-clauses (value &rest clauses)
+  (if (null clauses)
+      nil
+      (destructuring-bind ((keys &rest body) &rest more) clauses
+        (cond ((member keys '(t otherwise))
+               `(progn ,@body))
+              (t `(if ,(if (listp keys)
+                           `(member ,value ',keys)
+                           `(eql ,value ',keys))
+                      (progn ,@body)
+                      (my-case-clauses ,value ,@more)))))))
+
+(deftest test-solution-16-6
+  (check (eq (my-case 2 (1 :one) ((2 3) :two-or-three) (t :other)) :two-or-three))
+  (check (eq (my-case 9 (1 :one) (t :other)) :other))
+  (check (null (my-case 9 (1 :one))))
+  (check (eq (my-case :a (:a :yes)) :yes))
+  (let ((count 0))
+    (my-case (progn (incf count) 1) (2 :no) (1 :yes))
+    (check (= count 1)))                                     ; the key is evaluated once
+  (let ((*property-trials* 300))
+    (check (for-all ((k (gen-integer 0 6)))
+             (eq (my-case k (0 :zero) ((1 2) :small) ((3 4 5) :medium) (otherwise :large))
+                 (case k (0 :zero) ((1 2) :small) ((3 4 5) :medium) (otherwise :large)))))))
+
+;; 16.7: computing at compile time
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun fib-number (n)
+    (loop with a = 0 and b = 1 repeat n do (psetf a b b (+ a b)) finally (return a))))
+
+(defmacro compile-time-fib (n)
+  (unless (integerp n)
+    (error "COMPILE-TIME-FIB: ~S is not a literal integer" n))
+  (fib-number n))
+
+(deftest test-solution-16-7
+  (check (eql (macroexpand-1 '(compile-time-fib 20)) 6765))
+  (check (eql (compile-time-fib 30) 832040))
+  ;; the rejection comes from the macro's own check, not from some later failure
+  (check (handler-case (progn (macroexpand-1 '(compile-time-fib n)) nil)
+           (simple-error (e) (and (search "not a literal integer" (princ-to-string e)) t))))
+  ;; the macro runs at compile time and never at run time: the function below contains the
+  ;; NUMBER; a variable would have been an error when the file was compiled
+  (check (eql (funcall (compile nil '(lambda () (compile-time-fib 10)))) 55)))
+
+;; 16.8: a simple macroexpand-all
+(defun expand-all-lambda (lambda-expression)
+  `(lambda ,(second lambda-expression) ,@(mapcar #'expand-all (cddr lambda-expression))))
+
+(defun expand-all (form)
+  "Expand every macro call in FORM, for forms built from function calls, QUOTE, FUNCTION,
+IF, PROGN, LET, LET* and LAMBDA. Quoted data is untouched. A teaching tool, not a code
+walker: it does not know the other special operators."
+  (let ((form (macroexpand form)))
+    (cond ((atom form) form)
+          (t (case (first form)
+               (quote form)
+               (function (if (and (consp (second form)) (eq (first (second form)) 'lambda))
+                             `(function ,(expand-all-lambda (second form)))
+                             form))
+               ((let let*)
+                `(,(first form)
+                  ,(mapcar (lambda (binding)
+                             (if (consp binding)
+                                 (list (first binding) (expand-all (second binding)))
+                                 binding))
+                           (second form))
+                  ,@(mapcar #'expand-all (cddr form))))
+               (t (cons (first form) (mapcar #'expand-all (rest form)))))))))
+
+(deftest test-solution-16-8
+  (check (equal (expand-all '(list (my-when a b))) '(list (if a (progn b)))))
+  (check (equal (expand-all ''(my-when a b)) ''(my-when a b)))          ; quoted data untouched
+  (check (equal (expand-all '(let ((x (my-unless a b))) (my-when x x)))
+                '(let ((x (if a nil (progn b)))) (if x (progn x)))))
+  (check (equal-modulo-gensyms (expand-all '(my-or a b))
+                               (let ((g (gensym))) `(let ((,g a)) (if ,g ,g b)))))
+  ;; LAMBDA is itself a macro: it expands to (FUNCTION (LAMBDA ...)), which must be handled
+  (check (equal (expand-all '(lambda (x) (my-and x 1))) '(function (lambda (x) (if x 1 nil)))))
+  (check (equal (expand-all '(function car)) '(function car)))
+  ;; what MACROEXPAND alone does not do
+  (check (equal (macroexpand '(list (my-when a b))) '(list (my-when a b)))))
+```
+
+**16.3 (what could go wrong)** With a fixed `i`, a caller's body that mentions `i` would see the macro's counter; with a fixed `n`, `(repeat n ...)` would evaluate `n` after rebinding it. Gensyms for both avoid it, and the test uses user variables named `i` and `n`. `dotimes` already provides the `nil` block that makes `(return)` work.
+
+**16.4 (why at expansion time)** The `error` is in the macro body, so it runs when the macro is expanded: the mistake is reported when the file is compiled, not when the program runs. The test calls `macroexpand-1` to trigger it.
+
+**16.6 (why two macros)** `my-case` binds the key to a gensym *once* and hands the variable to a helper macro, `my-case-clauses`, which recurses over the clauses. Doing the binding inside the recursion would rebind the key (and evaluate the form) at every clause. The property test compares with `case` on random keys.
+
+**16.7 (the `eval-when`)** `fib-number` is called when `compile-time-fib` expands, which is during compilation, so under `compile-file` it must exist then. The macro rejects a non-literal: the argument form `n` is a symbol at expansion time and has no value yet. The last test compiles a function containing the call and runs it, so the function body is the constant `55`.
+
+**16.8 (what the macro-ness of `lambda` does)** `(lambda (x) ...)` is a macro that expands to `(function (lambda (x) ...))`. `macroexpand` at the top of `expand-all` therefore turns it into a `function` form before the `case` sees it, and the *first* version of this function, which treated `function` forms as opaque, left the body of every `lambda` unexpanded (the test failed). The fix is to look inside `(function (lambda ...))`. A real code walker (a later chapter) must know every special operator for the same reason.

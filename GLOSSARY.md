@@ -125,3 +125,9 @@
 **Supplied-p variable.** A variable that says whether an optional or keyword argument was passed (Ch. 15).
 **Tail call.** A call whose result the caller returns unchanged; the standard does not require it to use no stack (Ch. 15).
 **Trampoline.** A loop that runs thunks returned by functions, so deep recursion needs no stack (Ch. 15).
+**Backquote (quasiquote).** A template in which `,x` inserts a value and `,@x` splices the elements of a list (Ch. 16).
+**Compile time.** The phase in which `compile-file` evaluates macro bodies and `eval-when (:compile-toplevel)` forms (Ch. 16).
+**Expansion.** The form a macro function returns, which replaces the macro call (Ch. 16).
+**Load time.** The phase in which the top-level forms of a fasl or source file run as it is loaded (Ch. 16).
+**Macro function.** The function of a form and an environment that implements a macro (Ch. 16).
+**Macroexpansion time.** When a macro function runs: during compilation, before the program runs (Ch. 16).
