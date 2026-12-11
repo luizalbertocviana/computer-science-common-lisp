@@ -9233,10 +9233,10 @@ The laws are properties over random functions chosen from a pool of seven total 
 
 ```lisp
 ;;; [tested] lisp/ch15-functions.lisp
-(defvar *fib-calls* 0)
+(defvar *ch15-fib-calls* 0)
 
 (defun naive-fib (n)
-  (incf *fib-calls*)
+  (incf *ch15-fib-calls*)
   (if (< n 2) n (+ (naive-fib (- n 1)) (naive-fib (- n 2)))))
 
 (defun memoize (function &key (test 'equal))
@@ -9264,7 +9264,7 @@ function is what is passed in, whatever the compiler does with self-calls."
     memoized))
 
 (defun fib-step (self n)
-  (incf *fib-calls*)
+  (incf *ch15-fib-calls*)
   (if (< n 2) n (+ (funcall self (- n 1)) (funcall self (- n 2)))))
 ```
 
@@ -9278,9 +9278,9 @@ function is what is passed in, whatever the compiler does with self-calls."
     (funcall f 9) (funcall f 9) (funcall f 3)
     (check (= calls 2)))
   ;; the unmemoized recursion makes 21891 calls for fib(20): calls(n) = 2*fib(n+1) - 1
-  (setf *fib-calls* 0)
+  (setf *ch15-fib-calls* 0)
   (check (= (naive-fib 20) 6765))
-  (check (= *fib-calls* 21891))
+  (check (= *ch15-fib-calls* 21891))
   ;; a recursive function that is LOCAL (LABELS) cannot be memoized from outside: the inner
   ;; calls refer to the local function, never to the wrapper. This is guaranteed.
   (let ((calls 0))
@@ -9293,20 +9293,20 @@ function is what is passed in, whatever the compiler does with self-calls."
   ;; compiler to optimize such self-calls (HyperSpec 3.2.2.3), so this is SBCL's behavior.
   (let ((original (fdefinition 'naive-fib)))
     (unwind-protect
-         (progn (setf *fib-calls* 0)
+         (progn (setf *ch15-fib-calls* 0)
                 (setf (fdefinition 'naive-fib) (memoize original))
                 (check (= (naive-fib 20) 6765))
-                (check (= *fib-calls* 21)))              ; each of fib(0)..fib(20) once
+                (check (= *ch15-fib-calls* 21)))              ; each of fib(0)..fib(20) once
       (setf (fdefinition 'naive-fib) original)))
   ;; the open-recursion style does not depend on the compiler at all
   (let ((memo (memoize-open #'fib-step)))
-    (setf *fib-calls* 0)
+    (setf *ch15-fib-calls* 0)
     (check (= (funcall memo 20) 6765))
-    (check (= *fib-calls* 21))
+    (check (= *ch15-fib-calls* 21))
     (check (= (funcall memo 80) 23416728348467685))
-    (check (= *fib-calls* 81))                           ; 21 + 60 new values
+    (check (= *ch15-fib-calls* 81))                           ; 21 + 60 new values
     (check (= (funcall memo 20) 6765))
-    (check (= *fib-calls* 81)))                          ; a cache hit
+    (check (= *ch15-fib-calls* 81)))                          ; a cache hit
   ;; keys: EQUAL compares strings by content, EQL does not; EQUALP also ignores case
   (let ((counter 0))
     (let ((by-equal (memoize (lambda (s) (incf counter) (length s))))
