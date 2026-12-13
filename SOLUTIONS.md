@@ -2062,3 +2062,546 @@ walker: it does not know the other special operators."
 **16.7 (the `eval-when`)** `fib-number` is called when `compile-time-fib` expands, which is during compilation, so under `compile-file` it must exist then. The macro rejects a non-literal: the argument form `n` is a symbol at expansion time and has no value yet. The last test compiles a function containing the call and runs it, so the function body is the constant `55`.
 
 **16.8 (what the macro-ness of `lambda` does)** `(lambda (x) ...)` is a macro that expands to `(function (lambda (x) ...))`. `macroexpand` at the top of `expand-all` therefore turns it into a `function` form before the `case` sees it, and the *first* version of this function, which treated `function` forms as opaque, left the body of every `lambda` unexpanded (the test failed). The fix is to look inside `(function (lambda ...))`. A real code walker (a later chapter) must know every special operator for the same reason.
+
+## Chapter 17
+
+**17.1 (four macros, four verdicts)**
+
+* `ex17-abs-diff` has **multiple evaluation**: each argument form occurs twice in the expansion (the report finds both). When `a > b`, `(incf n)` runs in the test and again in the result, so `(ex17-abs-diff (incf n) 0)` returns 2 and leaves `n` equal to 2, where one evaluation would give 1 and 1.
+* `ex17-with-counter` has **capture**: it binds `count`, so the caller's `count` is not the macro's. The report is `((count . count))`, which says that the caller's own variable already has the binder's name. At run time the caller's `(incf count)` increments *the macro's* `count`: the result is 1 and the caller's variable is still 10.
+* `ex17-clamp` has an **order bug**: `(max low (min x high))` evaluates `low`, then `x`, then `high`, but the call is written `x`, `low`, `high`. Every form is evaluated exactly once and nothing is introduced, so `hygiene-report` is clean: it cannot see order. Only the trace `(:low :x :high)` shows it.
+* `ex17-average` is **correct**: `/` receives `(+ a b)`, whose arguments are evaluated left to right, once each.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+(in-package :cs)
+;; 17.1: four macros, four verdicts
+(defmacro ex17-abs-diff (a b)
+  `(if (> ,a ,b) (- ,a ,b) (- ,b ,a)))
+
+(defmacro ex17-with-counter (&body body)
+  `(let ((count 0))
+     ,@body
+     count))
+
+(defmacro ex17-clamp (x low high)
+  `(max ,low (min ,x ,high)))
+
+(defmacro ex17-average (a b)
+  `(/ (+ ,a ,b) 2))
+
+(deftest test-solution-17-1
+  ;; ABS-DIFF: multiple evaluation. Both argument forms occur twice in the text...
+  (check (equal (length (getf (hygiene-report 'ex17-abs-diff (list 'f 'a) (list 'g 'b)) :duplicated)) 2))
+  ;; ...and at run time (incf n) runs twice when A > B, so the result is wrong too
+  (let ((n 0))
+    (check (equal (list (ex17-abs-diff (incf n) 0) n) '(2 2))))                   ; 1 would be right
+  ;; WITH-COUNTER: capture. The caller's COUNT is not the macro's, and the macro returns ITS count
+  (check (equal (getf (hygiene-report 'ex17-with-counter '(incf count)) :capture) '((count . count))))
+  (check (equal (let ((count 10)) (list (ex17-with-counter (incf count)) count)) '(1 10)))   ; the macro's COUNT moved
+  ;; CLAMP: each form once, but LOW is evaluated before X although X comes first in the call
+  (let ((report (hygiene-report 'ex17-clamp (list 'f 'a) (list 'g 'b) (list 'h 'c))))
+    (check (equal report '(:capture nil :duplicated nil))))                        ; the report cannot see order
+  (setf *ch17-trace* '())
+  (ex17-clamp (ch17-note :x 5) (ch17-note :low 0) (ch17-note :high 9))
+  (check (equal (reverse *ch17-trace*) '(:low :x :high)))                          ; the call says :x :low :high
+  ;; AVERAGE is correct: once each, left to right, nothing introduced
+  (check (equal (hygiene-report 'ex17-average (list 'f 'a) (list 'g 'b)) '(:capture nil :duplicated nil)))
+  (setf *ch17-trace* '())
+  (check (= (ex17-average (ch17-note :a 3) (ch17-note :b 5)) 4))
+  (check (equal (reverse *ch17-trace*) '(:a :b))))
+```
+
+**17.2** The names are `"G40"`, `"A41"`, `"A"`, `"G42"`, and the counter ends at 43. `gensym` uses the counter and increments it, and a string argument changes the prefix for that call only. `make-symbol` uses the name exactly and does not touch the counter, which is why the third symbol is neither numbered nor counted.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.2
+(deftest test-solution-17-2
+  (let ((*gensym-counter* 40))
+    (check (equal (list (symbol-name (gensym))
+                        (symbol-name (gensym "A"))
+                        (symbol-name (make-symbol "A"))
+                        (symbol-name (gensym)))
+                  '("G40" "A41" "A" "G42")))
+    (check (= *gensym-counter* 43))))
+```
+
+**17.3** `once-only` binds `a` and then `b` in one `let`, so each form is evaluated once, `a` first, and the test of the expansion shape pins the `let`. The tie rule is `>=`: `(max-of 1 1.0)` returns `1` (the first), and `(max-of 1.0 1)` returns `1.0`; `eql` tells them apart, which a test using `=` could not. The random test compares with the standard `max` on values only, since for integers the tie rule cannot show.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.3 and 17.4
+(defmacro max-of (a b)
+  "The larger of A and B (A when they are equal). Each form is evaluated once, A first."
+  (once-only (a b) `(if (>= ,a ,b) ,a ,b)))
+
+(defmacro alambda (parameters &body body)
+  "A LAMBDA whose body can call itself through the local function SELF."
+  `(labels ((self ,parameters ,@body))
+     #'self))
+
+(deftest test-solution-17-3
+  (let ((n 0))
+    (check (equal (list (max-of (incf n) 0) n) '(1 1))))
+  (setf *ch17-trace* '())
+  (max-of (ch17-note :a 1) (ch17-note :b 2))
+  (check (equal (reverse *ch17-trace*) '(:a :b)))
+  (let ((g (gensym)) (h (gensym)))
+    (check (equal-modulo-gensyms (macroexpand-1 '(max-of p q))
+                                 `(let ((,g p) (,h q)) (if (>= ,g ,h) ,g ,h)))))
+  (let ((a 1) (b 2))                                                               ; no capture
+    (check (= (max-of b a) 2)))
+  ;; the tie rule: A is returned when the two are equal (EQL tells 1 from 1.0)
+  (check (eql (max-of 1 1.0) 1))
+  (check (eql (max-of 1.0 1) 1.0))
+  (check (for-all ((pair (lambda (rng) (list (random-below rng 20) (random-below rng 20)))))
+           (= (eval `(max-of ,(first pair) ,(second pair))) (max (first pair) (second pair))))))
+```
+
+**17.4** `self` names a *local function* introduced by `labels`, so in a nested use the inner `self` is the inner function and the outer one is unreachable from inside, as the nested test shows. `hygiene-report` is clean here, and that is a **blind spot**, not a verdict: the checker understands `let` and `lambda`, and `labels` binds a function name that it does not look at. The capture is the contract of `alambda`, and it should be documented like that of `aif`.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+(deftest test-solution-17-4
+  (check (= (funcall (alambda (n) (if (<= n 1) 1 (* n (self (1- n))))) 5) 120))
+  ;; the inner SELF hides the outer one, as the inner IT hid the outer IT
+  (check (equal (funcall (alambda (n) (if (zerop n) (list :outer) (funcall (alambda (m) (if (zerop m) (list :inner) (self (1- m)))) n))) 3)
+                '(:inner)))
+  (check (equal (hygiene-report 'alambda '(n) '(self n)) '(:capture nil :duplicated nil))))
+```
+
+**17.5** `toggle` takes the five values of `get-setf-expansion`, binds the subforms once, computes `(not reader)` into the store variable, and runs the writer. The kept bug names the place twice: `(setf (aref flags (incf i)) (not (aref flags (incf i))))` evaluates `(incf i)` twice, writes element 0 from the negation of element 1 (which is `t`), and so leaves the vector unchanged with `i` equal to 1: nothing was toggled, and no error was signaled.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.5
+(defmacro toggle (place &environment environment)
+  "Set PLACE to the logical negation of its value, evaluating PLACE's subforms once."
+  (multiple-value-bind (vars vals stores writer reader) (get-setf-expansion place environment)
+    (unless (= (length stores) 1)
+      (error "TOGGLE: ~S has several store variables" place))
+    `(let* (,@(mapcar #'list vars vals)
+            (,(first stores) (not ,reader)))
+       ,writer)))
+
+(deftest test-solution-17-5
+  (let ((flags (vector t nil nil)) (i -1))
+    (toggle (aref flags (incf i)))
+    (check (equalp flags #(nil nil nil)))
+    (check (= i 0)))                                                              ; once
+  ;; the version that names the place twice runs (INCF I) twice: element 0 is set from the
+  ;; negation of element 1 (T), so nothing was toggled, and I ended at 1
+  (let ((flags (vector t nil nil)) (i -1))
+    (setf (aref flags (incf i)) (not (aref flags (incf i))))
+    (check (equalp flags #(t nil nil)))
+    (check (= i 1)))
+  (let ((x t)) (toggle x) (check (null x)) (toggle x) (check (eq x t)))
+  (let ((table (make-hash-table))) (setf (gethash :k table) t) (toggle (gethash :k table))
+    (check (null (gethash :k table)))))
+```
+
+**17.6** The function walks the expansion, and each time it meets a cons that is `eq` to an argument it records it (once) and does not look inside. The order of first occurrences must equal the arguments, restricted to those that occur, compared with `eq` elementwise: `equal` could not tell two arguments that look alike. `naive-between` fails because `high` occurs first; `naive-pair-reversed` fails because `b` occurs before `a`; `pair-reversed` passes because the temporaries are bound in the order of the call, even though the body mentions them in the other order. `ex17-clamp` is flagged, which the report of 17.1 could not do. **Limit:** atoms are invisible to this check (there is no way to tell an argument that is a symbol from the same symbol elsewhere), so it covers only arguments that are lists, and an order bug between two symbols is not found.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.6
+(defun first-occurrence-order (expansion arguments)
+  "The argument forms (conses, by EQ) in the order of their first occurrence in EXPANSION."
+  (let ((order '()))
+    (labels ((walk (form)
+               (cond ((not (consp form)) nil)
+                     ((member form arguments :test #'eq) (pushnew form order :test #'eq))
+                     (t (walk (car form)) (walk (cdr form))))))
+      (walk expansion))
+    (nreverse order)))
+
+(defun argument-order-preserved-p (expansion arguments)
+  "True if the argument forms that occur in EXPANSION occur in the order of the call."
+  (let* ((order (first-occurrence-order expansion arguments))
+         (expected (remove-if-not (lambda (argument) (member argument order :test #'eq)) arguments)))
+    (and (= (length order) (length expected))
+         (every #'eq order expected))))
+
+(deftest test-solution-17-6
+  (flet ((preserved-p (macro &rest arguments)
+           (argument-order-preserved-p (macroexpand-1 (cons macro arguments)) arguments)))
+    (let ((a (list 'ch17-note :low 0)) (b (list 'ch17-note :x 5)) (c (list 'ch17-note :high 10)))
+      (check (not (preserved-p 'naive-between a b c)))
+      (check (preserved-p 'between-once a b c))
+      (check (preserved-p 'ex17-average a b))
+      (check (not (preserved-p 'ex17-clamp a b c)))                               ; LOW (b) before X (a)
+      (check (not (preserved-p 'naive-pair-reversed a b)))
+      (check (preserved-p 'pair-reversed a b))
+      ;; an argument that occurs twice counts at its FIRST occurrence
+      (check (preserved-p 'naive-square a))
+      (check (preserved-p 'naive-max2 a b)))
+    ;; two arguments that look alike but are different objects: EQ tells them apart, EQUAL would not
+    (let ((a (list 'f)) (b (list 'f)))
+      (check (not (preserved-p 'naive-pair-reversed a b)))
+      (check (preserved-p 'pair-reversed a b)))))
+```
+
+**17.7** `bind-once` is the form-building half of `once-only`. A skipped form stays in place, and the rest are bound in order by one `let`. Skipping **constants** is safe: they cannot change. Skipping **variable symbols** is not: for the forms `a` and `(setq a 10)` a function call `(list a (setq a 10))` yields `(1 10)`, but with `a` left in place and only the `setq` bound, the `let` runs the `setq` first and `a` is read afterwards, so the result is `(10 10)`. The tests show all three results, and that `:skip #'constantp` gives the same answer as the function call.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.7
+(defun bind-once (forms function &key (skip #'constantp))
+  "A LET that evaluates each of FORMS once, in order, and returns (FUNCALL FUNCTION variables).
+A form for which SKIP is true is not bound: it appears itself among the VARIABLES."
+  (let* ((bindings '())
+         (variables (mapcar (lambda (form)
+                              (if (funcall skip form)
+                                  form
+                                  (let ((variable (gensym "ONCE")))
+                                    (push (list variable form) bindings)
+                                    variable)))
+                            forms)))
+    `(let ,(nreverse bindings) ,(funcall function variables))))
+
+(deftest test-solution-17-7
+  (flet ((list-body (variables) `(list ,@variables)))
+    ;; constants are never bound; everything else is, in order
+    (let ((g (gensym)))
+      (check (equal-modulo-gensyms (bind-once '(1 (f x) :k) #'list-body)
+                                   `(let ((,g (f x))) (list 1 ,g :k)))))
+    ;; by default a variable symbol IS bound
+    (let ((g (gensym)))
+      (check (equal-modulo-gensyms (bind-once '(a) #'list-body) `(let ((,g a)) (list ,g)))))
+    ;; skipping constants is safe: same result as binding everything
+    (check (equal (eval `(let ((n 0)) ,(bind-once '(1 (incf n) 3) #'list-body :skip #'constantp))) '(1 1 3)))
+    ;; skipping VARIABLES is not: A is read after (SETQ A 10) has run
+    (let ((skip-symbols (lambda (form) (symbolp form))))
+      (check (equal (eval `(let ((a 1)) ,(bind-once '(a (setq a 10)) #'list-body :skip skip-symbols)))
+                    '(10 10)))
+      (check (equal (eval `(let ((a 1)) ,(bind-once '(a (setq a 10)) #'list-body :skip #'constantp)))
+                    '(1 10)))
+      (check (equal (eval `(let ((a 1)) (list a (setq a 10)))) '(1 10))))))      ; what a call means
+```
+
+**17.8** For `my-or`, `my-and` and `while` the report is clean: the first two bind a gensym (uninterned, so nothing can collide with it) or nothing, and `while` binds no variable. The reports are right, and they are all the checker can say. The blind spot is shown by `blind-capture`: `dotimes` binds `i` around the caller's body, so a caller's `i` is replaced by the macro's (the result is `(0 1)`, not `(100 100)`), yet the report is `(:capture nil :duplicated nil)`, because the checker looks for `let` and `lambda` binders only. The lesson is the one of Chapter 16's checklist: a static checker gives *evidence*, never a clearance, and the macro's own tests must include a caller variable with each name the expansion might bind.
+
+```lisp
+;;; [tested] solutions/ch17.lisp
+;; 17.8
+(defmacro blind-capture (&body body)
+  "BUGGY: DOTIMES binds I around the caller's BODY."
+  `(dotimes (i 2) ,@body))
+
+(deftest test-solution-17-8
+  ;; the Chapter 16 macros, as the checker sees them (a binder is uninterned or absent)
+  (check (equal (hygiene-report 'my-or (list 'f 'a) (list 'g 'b)) '(:capture nil :duplicated nil)))
+  (check (equal (hygiene-report 'my-and (list 'f 'a) (list 'g 'b)) '(:capture nil :duplicated nil)))
+  (check (equal (hygiene-report 'while (list '< 'n 3) (list 'incf 'n)) '(:capture nil :duplicated nil)))
+  ;; the blind spot: DOTIMES is not a LET or a LAMBDA, so the checker reports nothing...
+  (check (equal (hygiene-report 'blind-capture '(push i seen)) '(:capture nil :duplicated nil)))
+  ;; ...but the capture is real
+  (let ((i 100) (seen '()))
+    (declare (ignorable i))
+    (blind-capture (push i seen))
+    (check (equal (reverse seen) '(0 1)))))
+```
+
+## Chapter 18
+
+**18.1** With nothing handling them: `signal` returns `NIL`; `warn` prints and returns `NIL`; `error` and `cerror` invoke the debugger, so the tests leave them through a handler. When a handler merely **returns**, it declines: `signal` and `warn` go on and return `NIL`; a declined `error` goes outward to the next handler (here a `handler-case`); `cerror` returns `NIL` once its `continue` restart has been used.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+(in-package :cs)
+;; 18.1
+(deftest test-solution-18-1
+  ;; (a) nothing handles it
+  (check (null (signal 'progress-notice :percent 0)))
+  (let ((out (make-string-output-stream)))
+    (check (null (let ((*error-output* out)) (warn "w"))))                ; prints, returns NIL
+    (check (search "w" (get-output-stream-string out))))
+  ;; ERROR and CERROR would invoke the debugger, so each is shown leaving through a handler
+  ;; (b) a handler that merely returns declines: SIGNAL and WARN go on and return NIL...
+  (check (null (handler-bind ((progress-notice (lambda (c) (declare (ignore c)) nil)))
+                 (signal 'progress-notice :percent 0))))
+  (let ((out (make-string-output-stream)))
+    (check (null (let ((*error-output* out))
+                   (handler-bind ((warning (lambda (c) (declare (ignore c)) nil))) (warn "w"))))))
+  ;; ...but a declined ERROR goes outward to the next handler
+  (check (eq (handler-case (handler-bind ((error (lambda (c) (declare (ignore c)) nil)))
+                             (error "x"))
+               (error () :outer-handler-got-it))
+             :outer-handler-got-it))
+  ;; CERROR returns NIL once its CONTINUE restart is used
+  (check (null (handler-bind ((error (lambda (c) (declare (ignore c)) (continue)))) (cerror "go on" "x")))))
+```
+
+**18.2** The slots carry the text and the reason, so a handler reads data instead of parsing a message. `parse-integer` rejects trailing junk by signaling `parse-error`, which the function converts, so `"1.5"` is "not a number" and not a truncated 1.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.2
+(define-condition bad-quantity (error)
+  ((text :initarg :text :reader bad-quantity-text)
+   (reason :initarg :reason :reader bad-quantity-reason))
+  (:report (lambda (condition stream)
+             (format stream "Bad quantity ~S: ~A"
+                     (bad-quantity-text condition) (bad-quantity-reason condition)))))
+
+(defun parse-quantity (text)
+  "A positive integer from TEXT. Signals BAD-QUANTITY otherwise, with the reason as data."
+  (let ((n (handler-case (parse-integer text) (parse-error () nil))))
+    (cond ((null n) (error 'bad-quantity :text text :reason "not a number"))
+          ((<= n 0) (error 'bad-quantity :text text :reason "not positive"))
+          (t n))))
+
+(deftest test-solution-18-2
+  (check (= (parse-quantity "12") 12))
+  (check (equal (handler-case (parse-quantity "x")
+                  (bad-quantity (c) (list (bad-quantity-text c) (bad-quantity-reason c))))
+                '("x" "not a number")))
+  (check (equal (handler-case (parse-quantity "0") (bad-quantity (c) (bad-quantity-reason c)))
+                "not positive"))
+  (check (equal (handler-case (parse-quantity "-4") (bad-quantity (c) (princ-to-string c)))
+                "Bad quantity \"-4\": not positive"))
+  (check (typep (handler-case (parse-quantity "1.5") (error (c) c)) 'bad-quantity)))
+```
+
+**18.3** The policy uses `handler-bind`, because it must invoke the library's restart `skip-row` *before* the stack is unwound, and records each row number as it goes. Nothing in `parse-rows` changes.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.3
+(defun parse-rows-collecting (lines)
+  "POLICY: skip bad rows. Returns the parsed rows and the numbers of the rows left out."
+  (let ((bad '()))
+    (let ((rows (handler-bind ((malformed-row (lambda (condition)
+                                                (push (malformed-row-number condition) bad)
+                                                (invoke-restart 'skip-row))))
+                  (parse-rows lines))))
+      (values rows (nreverse bad)))))
+
+(deftest test-solution-18-3
+  (check (equal (multiple-value-list (parse-rows-collecting '("a,b" "oops" "c,d" "x,y,z")))
+                '((("a" "b") ("c" "d")) (2 4))))
+  (check (equal (multiple-value-list (parse-rows-collecting '())) '(nil nil)))
+  (check (equal (multiple-value-list (parse-rows-collecting '("p" "q"))) '(nil (1 2)))))
+```
+
+**18.4** `return` inside a `handler-case` inside `dolist` leaves the `dolist` with **all** the values of the call (the second test checks two values). Each failure is pushed as it happens and reversed at the end, so the conditions are in the order of the functions. The `all-failed` condition carries them, so a handler can say which alternative failed how.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.4
+(define-condition all-failed (error)
+  ((conditions :initarg :conditions :reader all-failed-conditions))
+  (:report (lambda (condition stream)
+             (format stream "All ~D alternatives failed" (length (all-failed-conditions condition))))))
+
+(defun first-successful (functions)
+  "The value of the first of FUNCTIONS that does not signal an ERROR; ALL-FAILED if none."
+  (let ((failures '()))
+    (dolist (function functions (error 'all-failed :conditions (nreverse failures)))
+      (handler-case (return (funcall function))
+        (error (condition) (push condition failures))))))
+
+(deftest test-solution-18-4
+  (check (eql (first-successful (list (lambda () 1) (lambda () (error "no")))) 1))
+  (check (eq (first-successful (list (lambda () (error "no")) (lambda () :second))) :second))
+  (check (equal (multiple-value-list (first-successful (list (lambda () (values 1 2))))) '(1 2)))
+  (let ((failure (handler-case (first-successful (list (lambda () (error "a"))
+                                                       (lambda () (error 'malformed-row :row-number 1 :text ""))))
+                   (all-failed (c) c))))
+    (check (typep failure 'all-failed))
+    (check (equal (mapcar #'type-of (all-failed-conditions failure)) '(simple-error malformed-row))))
+  (check (null (all-failed-conditions (handler-case (first-successful '()) (all-failed (c) c))))))
+```
+
+**18.5** The attempt number is kept in a variable of the call (not of the closure of the function), so separate calls do not share it. The notification comes before the `invoke-restart`, so the log reads call, retry 1, call, retry 2, call, and after the last attempt there is no notification: the condition reaches the caller.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.5
+(defun call-with-notified-retries (function &key (attempts 3) (on 'error) (on-retry #'list))
+  "Like CALL-WITH-RETRIES, and ON-RETRY is called with the attempt number and the condition
+before each retry."
+  (let ((attempt 1))
+    (loop
+      (restart-case
+          (return
+            (handler-bind ((condition (lambda (condition)
+                                        (when (and (typep condition on) (< attempt attempts))
+                                          (funcall on-retry attempt condition)
+                                          (incf attempt)
+                                          (invoke-restart 'retry)))))
+              (funcall function)))
+        (retry () nil)))))
+
+(deftest test-solution-18-5
+  (let ((log '()) (calls 0))
+    (check (eq (call-with-notified-retries
+                (lambda ()
+                  (push :call log)
+                  (when (< (incf calls) 3) (error "again"))
+                  :ok)
+                :attempts 3
+                :on-retry (lambda (attempt condition)
+                            (push (list :retry attempt (type-of condition)) log)))
+               :ok))
+    (check (equal (reverse log)
+                  '(:call (:retry 1 simple-error) :call (:retry 2 simple-error) :call))))
+  ;; no notification after the last attempt: the condition reaches the caller
+  (let ((notified 0))
+    (check (eq (handler-case (call-with-notified-retries (lambda () (error "always"))
+                                                         :attempts 2
+                                                         :on-retry (lambda (a c) (declare (ignore a c)) (incf notified)))
+                 (error () :gave-up))
+               :gave-up))
+    (check (= notified 1))))
+```
+
+**18.6** The expansion is `block outer` around a `let` whose value is `block handler`, which holds a `handler-bind` that makes each type's handler return `(index . condition)` from `handler`, and whose body returns the form's values from `outer` directly. After the unwinding, a `case` on the index runs the right clause with the variable bound to the condition. The names `outer`, `handler`, `found` and `condition` are gensyms (Chapter 17), so a caller whose variables are called `found`, `handler`, `outer` or `condition` is not affected (tested). `(return-from outer form)` passes **all** the values of the form through. The clause bodies run after the unwinding, which is what makes this a `handler-case` and not a `handler-bind`. The model test substitutes this macro for `handler-case` in the 200 random handler stacks and compares with the model. `:no-error` is not supported.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.6
+(defmacro my-handler-case (form &rest clauses)
+  "HANDLER-CASE without :NO-ERROR, from BLOCK, RETURN-FROM and HANDLER-BIND. Each clause is
+(TYPE (VARIABLE) . BODY). The clause body runs after the unwinding."
+  (with-gensyms (outer handler found condition)
+    `(block ,outer
+       (let ((,found
+               (block ,handler
+                 (handler-bind ,(loop for (type) in clauses
+                                      for index from 0
+                                      collect `(,type (lambda (,condition)
+                                                        (return-from ,handler (cons ,index ,condition)))))
+                   (return-from ,outer ,form)))))
+         (case (car ,found)
+           ,@(loop for (nil (variable) . body) in clauses
+                   for index from 0
+                   collect `(,index (let ,(when variable `((,variable (cdr ,found))))
+                                      ,@(when variable `((declare (ignorable ,variable))))
+                                      ,@body))))))))
+
+(deftest test-solution-18-6
+  (check (eq (my-handler-case (error "x") (error () :caught)) :caught))
+  (check (eql (my-handler-case 5 (error () :caught)) 5))
+  (check (equal (multiple-value-list (my-handler-case (values 1 2) (error () nil))) '(1 2)))
+  (check (equal (my-handler-case (error 'malformed-row :row-number 3 :text "t")
+                  (malformed-row (c) (malformed-row-number c)))
+                3))
+  ;; the first applicable clause, as for HANDLER-CASE
+  (check (eq (my-handler-case (error 'malformed-row :row-number 1 :text "")
+               (error () :general) (malformed-row () :specific))
+             :general))
+  ;; no capture of the caller's variables, whatever their names
+  (check (equal (let ((found 1) (handler 2) (outer 3) (condition 4))
+                  (my-handler-case (error "x") (error () (list found handler outer condition))))
+                '(1 2 3 4)))
+  ;; the form is evaluated once
+  (let ((n 0))
+    (my-handler-case (incf n) (error () nil))
+    (check (= n 1)))
+  ;; against the model: the random handler stacks of Section 18.19, with MY-HANDLER-CASE in place
+  ;; of HANDLER-CASE, give the traces the model predicts
+  (check (for-all ((case-data (lambda (rng)
+                                (list (random-handler-stack rng)
+                                      (nth (random-below rng 4)
+                                           '(ch18-base ch18-mid ch18-leaf ch18-other))))))
+           (destructuring-bind (stack signaled) case-data
+             (setf *ch17-trace* '())
+             (safe-eval-outcome (lambda ()
+                                  (eval (subst 'my-handler-case 'handler-case
+                                               (handler-stack-form stack signaled)))))
+             (equal (reverse *ch17-trace*) (model-handler-trace stack signaled))))))
+```
+
+**18.7** The observer is a handler that declines, so nothing changes. What it sees depends only on **where it is**: a handler nearer to the signal than the observer, and that transfers control (a `handler-case` clause, or a `handler-bind` handler that does a `return-from`), takes the condition first and the search never reaches the observer; a handler that declines does not hide anything. A `handler-case` *outside* the observer does not hide the condition from it, because the observer is nearer.
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.7
+(defun call-with-condition-observer (function observer)
+  "Call FUNCTION. OBSERVER is called on every condition signaled during the call and then
+declines, so nothing that would have happened is changed."
+  (handler-bind ((condition (lambda (condition) (funcall observer condition))))
+    (funcall function)))
+
+(deftest test-solution-18-7
+  (flet ((observed (thunk-maker)
+           (let ((seen '()))
+             (funcall thunk-maker (lambda (c) (push (type-of c) seen)))
+             (reverse seen))))
+    ;; the observer sees a condition that nobody handles
+    (check (equal (observed (lambda (observer)
+                              (call-with-condition-observer
+                               (lambda () (signal 'progress-notice :percent 1)) observer)))
+                  '(progress-notice)))
+    ;; OUTSIDE a HANDLER-CASE that handles the error: not seen (the clause took control first)
+    (check (equal (observed (lambda (observer)
+                              (call-with-condition-observer
+                               (lambda () (handler-case (error "x") (error () :recovered)))
+                               observer)))
+                  '()))
+    ;; INSIDE the HANDLER-CASE: seen, because the observer is nearer to the signal
+    (check (equal (observed (lambda (observer)
+                              (handler-case (call-with-condition-observer
+                                             (lambda () (error "x")) observer)
+                                (error () :recovered))))
+                  '(simple-error)))
+    ;; an inner HANDLER-BIND that declines does not hide the condition from the observer...
+    (check (equal (observed (lambda (observer)
+                              (handler-case
+                                  (call-with-condition-observer
+                                   (lambda ()
+                                     (handler-bind ((error (lambda (c) (declare (ignore c)) nil)))
+                                       (error "x")))
+                                   observer)
+                                (error () :recovered))))
+                  '(simple-error)))
+    ;; ...but one that transfers control does: it never lets the search reach the observer
+    (check (equal (observed (lambda (observer)
+                              (block escape
+                                (call-with-condition-observer
+                                 (lambda ()
+                                   (handler-bind ((error (lambda (c)
+                                                           (declare (ignore c))
+                                                           (return-from escape :left))))
+                                     (error "x")))
+                                 observer))))
+                  '()))))
+```
+
+**18.8** `in-context` binds `*context*` around each row, so at the moment a row fails the handler sees `((:row 2))`, the binding that is still in force because the handler runs on top of the failing code. A `handler-case` clause runs after the unwinding, when the binding has been undone, so it sees `NIL`. If a `handler-case` is to report the context, the signaler must have copied it into the condition (here the row number is a slot, and it is available). The rule: **`handler-bind` for what the program was doing, slots for what the handler is told.**
+
+```lisp
+;;; [tested] solutions/ch18.lisp
+;; 18.8
+(defun parse-rows-in-context (lines)
+  "PARSE-ROWS with the row number in *CONTEXT* while each row is parsed."
+  (loop for line in lines
+        for number from 1
+        for row = (restart-case (in-context (list :row number) (parse-row line number))
+                    (skip-row () :skip))
+        unless (eq row :skip)
+          collect row))
+
+(defun parse-rows-reporting-contexts (lines)
+  "POLICY with HANDLER-BIND: skip bad rows, and report the context at the moment each one failed."
+  (let ((contexts '()))
+    (let ((rows (handler-bind ((malformed-row (lambda (condition)
+                                                (declare (ignore condition))
+                                                (push *context* contexts)
+                                                (invoke-restart 'skip-row))))
+                  (parse-rows-in-context lines))))
+      (values rows (nreverse contexts)))))
+
+(deftest test-solution-18-8
+  (check (equal (multiple-value-list (parse-rows-reporting-contexts '("a,b" "bad" "c,d" "worse")))
+                '((("a" "b") ("c" "d")) (((:row 2)) ((:row 4))))))
+  ;; the HANDLER-CASE version runs after the unwinding: the binding of *CONTEXT* is gone
+  (check (null (handler-case (parse-rows-in-context '("a,b" "bad"))
+                 (malformed-row () *context*))))
+  ;; so it must be told by the condition, whose slots the signaler filled in
+  (check (eql (handler-case (parse-rows-in-context '("a,b" "bad"))
+                (malformed-row (condition) (malformed-row-number condition)))
+              2)))
+```

@@ -10236,15 +10236,1765 @@ Every `with-...`, `do...`, `define...` form in a library; control constructs; co
 
 ---
 
+# Chapter 17: Macros II: Capture, Single Evaluation, and Hygiene
+
+## 17.1 Learning objectives
+
+* name the **three classic macro bugs** (variable capture, multiple evaluation, wrong evaluation order), write a small test that exposes each one, and say which of them a static check can find;
+* explain capture in **both directions**: a macro's binder hiding a caller's variable, and a caller's `flet` or `macrolet` changing what a macro's expansion calls;
+* distinguish `gensym`, `make-symbol` and `gentemp` by what each interns, what each counts, and how each prints and reads back;
+* write `once-only` **from scratch**, say at which of three times each part of it runs, and prove that its expansion evaluates every argument once, in order, without capture;
+* write macros for **places** with `get-setf-expansion`, and explain why `my-swap` of Chapter 16 fails for them;
+* use **anaphoric** macros deliberately, state their cost, and show what happens to an anaphor across packages;
+* intern the symbols a macro generates in a package chosen on purpose;
+* read a nested backquote, and write a macro that writes a macro;
+* use a small **hygiene checker** that finds capture and duplicated arguments without running the macro, and state what it cannot see.
+
+## 17.2 Motivation
+
+Chapter 16 ended with a macro that worked and a macro that did not. `naive-swap` named its temporary `tmp`, and a caller who also had a `tmp` got a silent wrong answer. `my-swap` fixed that with a `gensym`, and the chapter admitted in one sentence that it is still wrong for most *places*, because it writes the place twice. Those two facts are the whole subject of this chapter, and they are not rare. Almost every macro bug that reaches production is one of three kinds:
+
+1. the macro **captures** a variable (or a function name) that belongs to the caller;
+2. the macro **evaluates an argument form more than once**, so a side effect happens twice and a value is computed twice;
+3. the macro **evaluates the argument forms in a different order** from the one the call is written in.
+
+A function can never have any of these three bugs, because the language evaluates its arguments exactly once, left to right, in the caller's scope, before the function runs. A macro takes over all three jobs from the compiler. That is the price of the power described in Chapter 16, and this chapter is about paying it correctly. It also introduces the one macro every serious library contains, `once-only`, and a small program that checks two of the three properties without running the macro.
+
+## 17.3 Intuitive explanation
+
+A macro call is replaced by its expansion, and the expansion is read *in the caller's scope*. The macro writer writes the expansion in the macro's own scope, and nothing in the language separates the two. Think of a form letter: the letter is written by one person and filled in by another, and the second person's names appear in the middle of the first person's sentences. If the letter contains the word "me", it will not mean the person who fills it in.
+
+```mermaid
+flowchart TD
+    A["caller: (let ((tmp 1) (other 2)) (naive-swap tmp other))"] --> B["the macro is expanded"]
+    B --> C["(let ((tmp tmp)) (setf tmp other other tmp))"]
+    C --> D["the macro's TMP now hides the caller's TMP"]
+    D --> E["the caller's two variables are unchanged"]
+```
+
+The three bugs are three ways in which the filled-in letter says something other than the writer meant:
+
+| Bug | What the writer meant | What the expansion does |
+|---|---|---|
+| capture | "my temporary" | the caller's variable of the same name is hidden (or, the other way round, the caller's local function replaces the one the expansion calls) |
+| multiple evaluation | "the value of this form" | the form is written twice, so it runs twice |
+| wrong order | "evaluate the arguments as written" | the expansion mentions them in another order |
+
+The remedies are as mechanical as the bugs. **Names** the macro introduces must be fresh, so that they cannot be the caller's: that is `gensym`. **Values** the macro needs more than once must be computed once and kept in a fresh variable, in the order of the call: that is `once-only`. And the few names that are *meant* to be visible to the caller must be documented and exported, because then the capture is the interface.
+
+## 17.4 Formal definition
+
+Let a **macro** be a function *E* from a list of argument forms *A = (a₁ … aₙ)* to a form *E(A)* (Chapter 16). Write *FV(f)* for the set of free variables of a form *f*, and *σ* for an injective renaming of variables. Let *α* denote equality of forms up to renaming of the variables that a `let` or `lambda` binds (alpha-equivalence, Chapter 14), and *σ(f)* the capture-avoiding renaming of the *free* occurrences of variables in *f*.
+
+**Definition 1 (capture-freedom).** *E* is *capture-free on A* when, for every renaming *σ* of variables of *FV(a₁) ∪ … ∪ FV(aₙ)* to any other names,
+
+> E(σ(a₁), …, σ(aₙ)) ≡α σ(E(a₁, …, aₙ)).
+
+In words: it must not matter what the caller calls its variables. If a binder in the expansion has a fixed name *b*, take *σ* to be a renaming of some variable of the caller to *b*; the left side then has *b* bound over a use that was meant to be the caller's, and the right side (renamed with avoidance of capture) does not. The two sides differ, and that is exactly the bug. This is a *necessary* condition for the usual meaning of hygiene, and it is the one Section 17.15 tests. It does not hold, by design, for macros that look at the *names* of symbols (`form-symbol-p`, or a macro that interns `get-` plus a name), nor for anaphoric macros, whose capture is the specification (the second is tested in Section 17.15).
+
+**Definition 2 (single evaluation).** *E* evaluates *aᵢ* **at most once** when, in every run of every program containing the call, the form *aᵢ* is evaluated at most once; and **exactly once** when the macro's contract says that *aᵢ* is always evaluated. (`my-or` evaluates each form at most once; `between-once` evaluates each exactly once.)
+
+**Definition 3 (order).** *E* **preserves order** when, whenever it evaluates both *aᵢ* and *aⱼ* with *i < j*, it evaluates *aᵢ* first. A macro may document another order, but then the order is part of its contract.
+
+**Definition 4 (fresh symbol).** A symbol *g* is *fresh for a form f* when *g* is not `eq` to any symbol that occurs in *f*.
+
+`gensym` and `make-symbol` return an *uninterned* symbol: a newly allocated object that is not in any package. Everything the reader has produced from the caller's source existed before the macro ran, so such a symbol is fresh for every argument form. That is the whole argument for why uninterned symbols cannot be captured; Section 17.9 shows the one way to break it (printing and reading back).
+
+## 17.5 Mathematical foundations
+
+Two small facts carry the chapter.
+
+**Evaluation order in `let`.** The standard says that `let` first evaluates all its init-forms, in order from left to right, and only then binds the variables (HyperSpec, `let`). Each init-form is evaluated in the environment *outside* the `let`, so one init-form cannot see the variables bound by another. These two properties are what make `once-only` simple: a single `let` evaluates every argument once, in order, in the caller's scope, and no temporary can be seen by any argument.
+
+**Identity of symbols.** `eq` on symbols is identity of objects. A gensym is a fresh object, so it is `eq` only to itself. Two `make-symbol` calls with the same name give two symbols with the same name and no identity: `eq` is false and `string=` of their names is true. Alpha-equivalence of forms (Chapter 14) is how we compare *forms* that differ only in which fresh symbol names which variable, and `equal-modulo-gensyms` (Chapter 16) implements it for uninterned symbols.
+
+A counting argument gives the cost of the remedy. A macro that needs its argument's value *k* times and does not bind it evaluates the form *k* times; with `once-only` it evaluates it once and reads a variable *k* times. If the form costs *c* and a variable reference costs *r*, the macro saves (*k − 1*)(*c − r*) per run, and, more important, it makes the *number of side effects* independent of *k*.
+
+## 17.6 How it works: pseudocode
+
+**The three remedies**
+
+```text
+fresh-names:   for every variable the expansion introduces
+                   name := a symbol no caller form can contain        ; gensym
+once:          for every argument form F needed more than once
+                   temp := fresh name
+                   bind temp to the value of F                        ; in the order of the call
+                   use temp wherever the expansion needs F's value
+```
+
+**`once-only(names, body)`, the macro that automates `once`**
+
+```text
+once-only(names, body):                          ; runs when the USER's macro is expanded
+    for each name in names:
+        temp[name] := fresh symbol                ; the variable the final program will use
+    expansion := evaluate body with each name bound to temp[name]
+                                                  ; (the body builds a template that mentions temp, not the form)
+    return ( let ( (temp[name1] FORM-OF-name1) ... (temp[namek] FORM-OF-namek) )
+               expansion )
+```
+
+**The checker** (Section 17.15)
+
+```text
+capture-violations(E, A):
+    binders   := names the expansion E(A) binds that the arguments do not bind
+    variables := free variables of the arguments
+    for each binder b, for each variable v:
+        if v = b: new := a fresh symbol else new := b
+        if  rename(E(A), v -> new)  differs from  E(rename(A, v -> new)) , up to bound-variable names:
+            report (v . b)
+```
+
+`once-only` has three levels of time, which is why it is the hardest macro in this book so far. Keep the diagram next to the code.
+
+```mermaid
+flowchart LR
+    D["compile defmacro square-once"] -->|"ONCE-ONLY expands here"| F["the macro function of square-once"]
+    C["compile a call (square-once (incf n))"] -->|"the macro function runs: it makes a gensym G"| E["expansion: (let ((G (incf n))) (* G G))"]
+    E -->|"the program runs"| R["INCF runs once"]
+```
+
+| When | What runs | In `(square-once (incf n))` |
+|---|---|---|
+| compile time of the `defmacro` | `once-only` itself, expanding into code | the macro function of `square-once` is built |
+| compile time of each *call* | that macro function: it calls `gensym` and builds a form | a new symbol `G`, and the `let` form |
+| run time of the program | the `let` form | `(incf n)` once; `G` read twice |
+
+## 17.7 Common Lisp implementation: the three bugs, kept on purpose
+
+Each buggy macro is kept in the code base, with the test that exposes it, so that the bug is demonstrated and not merely described. `ch17-note` records a tag whenever a form is evaluated, which turns "was this evaluated, how often, and when?" into a list that a test can compare.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(in-package :cs)
+(defvar *ch17-trace* '() "Tags recorded by CH17-NOTE, most recent first.")
+
+(defun ch17-note (tag value)
+  "Record TAG in *CH17-TRACE* and return VALUE. Used as an argument form, it shows when
+(and how often) the argument was evaluated."
+  (push tag *ch17-trace*)
+  value)
+
+(defmacro naive-repeat (count &body body)
+  "BUGGY (capture): introduces N and I into the caller's code."
+  `(let ((n ,count))
+     (dotimes (i n) ,@body)))
+
+(defmacro naive-square (x)
+  "BUGGY (multiple evaluation): X appears twice."
+  `(* ,x ,x))
+
+(defmacro naive-max2 (a b)
+  "BUGGY (multiple evaluation): the winner's form is evaluated twice."
+  `(if (> ,a ,b) ,a ,b))
+
+(defmacro naive-between (low x high)
+  "BUGGY (evaluation order): each form is evaluated once, but HIGH comes first."
+  (with-gensyms (l v h)
+    `(let* ((,h ,high) (,l ,low) (,v ,x))
+       (<= ,l ,v ,h))))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-three-bugs
+  ;; 1. capture: the macro's I and N hide the caller's
+  (let ((i 100) (n 7) (seen '()))
+    (declare (ignorable i n))
+    (naive-repeat 2 (push (list i n) seen))
+    (check (equal (reverse seen) '((0 2) (1 2)))))      ; the caller wanted ((100 7) (100 7))
+  ;; 2. multiple evaluation: the side effect happens twice, and the value is wrong too
+  (let ((n 0))
+    (check (equal (list (naive-square (incf n)) n) '(2 2))))   ; 1 * 2, and N is 2
+  (let ((a 0))
+    (check (equal (list (naive-max2 (incf a) 0) a) '(2 2))))   ; wanted (1 1)
+  ;; 3. order: the forms are evaluated HIGH, LOW, X instead of LOW, X, HIGH
+  (setf *ch17-trace* '())
+  (naive-between (ch17-note :low 0) (ch17-note :x 5) (ch17-note :high 10))
+  (check (equal (reverse *ch17-trace*) '(:high :low :x))))
+```
+
+Four lessons, each visible in the checks above:
+
+* `naive-repeat` introduces **two** names, `n` and `i`, and a caller who has either one gets the macro's value. The checker of Section 17.15 finds `n`; it does not find `i`, because `dotimes` is not a `let` (Section 17.15 explains why that is a blind spot, and Exercise 17.8 explores it).
+* `naive-square` returns `2` for `(incf n)` when the right answer is `1`: multiple evaluation changes the *value*, not only the side effects.
+* `naive-between` evaluates each form once and gets the order wrong. A test that counts evaluations passes; only a test of the *order* fails. That is why the traces record tags and are compared as lists.
+* The tests pin **the behavior of the bugs**, so they pass; their purpose is that the *fixed* macros of the following sections are tested against the same traces.
+
+A fourth kind of mistake is not on the list because it is not subtle: forgetting a comma. `half-fixed-swap` below binds a gensym correctly and then writes the plain name `tmp` in the template. The expansion mentions a variable that nothing binds, which both a test of its free variables and the compiler can see.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro half-fixed-swap (a b)
+  "BUGGY: the temporary is a gensym, but the template mentions the plain name TMP: a forgotten comma."
+  (let ((tmp (gensym "TMP")))
+    `(let ((,tmp ,a))
+       (setf ,a ,b
+             ,b tmp))))
+
+(deftest test-forgotten-comma
+  ;; the expansion mentions a variable nothing binds: TMP is free in it
+  (check (member 'tmp (free-variables (macroexpand-1 '(half-fixed-swap a b)))))
+  (check (equal (free-variables (macroexpand-1 '(my-swap a b))) '(a b)))
+  ;; and running it fails (EVAL inside SAFE-EVAL-OUTCOME, so that the compiler's warning is muffled)
+  (check (equal (safe-eval-outcome (lambda () (eval '(let ((a 1) (b 2)) (half-fixed-swap a b) (list a b)))))
+                '(:error))))
+```
+
+## 17.8 The other direction: the caller captures the macro
+
+Capture is symmetric. The expansion of a macro is full of names that are not the macro's own variables: the functions and macros it calls. A caller may bind *those* names locally with `flet`, `labels`, or `macrolet`, and the expansion then calls the caller's function.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defun helper-double (x)
+  "An ordinary global function that a macro expansion will call."
+  (* 2 x))
+
+(defmacro doubled (x)
+  "Expands into a call of the GLOBAL function HELPER-DOUBLE. A caller's FLET can capture it."
+  `(helper-double ,x))
+
+(defmacro doubled-safely (x)
+  "Calls HELPER-DOUBLE through its global function object, which no FLET can rebind."
+  `(funcall (symbol-function 'helper-double) ,x))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-capture-of-function-names
+  (check (= (doubled 5) 10))
+  ;; the caller rebinds HELPER-DOUBLE locally; the macro's expansion silently changes meaning
+  (check (= (flet ((helper-double (x) (+ x 1000))) (doubled 5)) 1005))
+  (check (= (flet ((helper-double (x) (+ x 1000))) (doubled-safely 5)) 10))
+  ;; the same holds for a local macro
+  (check (= (macrolet ((helper-double (x) `(- ,x))) (doubled 5)) -5))
+  (check (= (macrolet ((helper-double (x) `(- ,x))) (doubled-safely 5)) 10)))
+```
+
+The expansion of `doubled` contains the symbol `helper-double` in function position, and `flet` rebinds that name for the whole body, so the macro's meaning changes (the caller wrote `flet`, not the macro writer). The remedy used by `doubled-safely` is to call the *global function object*: `(symbol-function 'helper-double)` is a call of a function, not a reference to a name that an `flet` could capture. Its costs are the lost opportunity to inline and a run-time lookup of the symbol's function cell, and the benefit is that redefining `helper-double` globally still takes effect.
+
+The standard offers a second, cheaper defense. A conforming program must not bind the names of the `COMMON-LISP` package as local functions or macros (the standard calls the consequences undefined, and SBCL's package locks refuse it, as Chapter 16 showed). **A macro whose expansion calls only standard functions and special operators therefore cannot be captured by a conforming caller.** The practical rule is to expand into standard operators where you can, and, when you cannot, to document the names the expansion calls, or call them as global function objects.
+
+## 17.9 Symbols that cannot collide: `gensym`, `make-symbol`, `gentemp`
+
+Three functions make symbols for macros, and they differ in exactly the ways that matter.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-gensym
+  (let ((*gensym-counter* 100))
+    (check (string= (symbol-name (gensym)) "G100"))
+    (check (= *gensym-counter* 101))
+    (check (string= (symbol-name (gensym "TMP")) "TMP101"))     ; a string prefix, this call only
+    (check (= *gensym-counter* 102))
+    (check (string= (symbol-name (gensym)) "G102"))             ; the default prefix is unchanged
+    (check (string= (symbol-name (gensym 7)) "G7"))             ; an integer replaces the counter...
+    (check (= *gensym-counter* 103)))                           ; ...and the counter is untouched by it
+  (let ((a (gensym "X")) (b (gensym "X")))
+    (check (null (symbol-package a)))                           ; uninterned
+    (check (not (eq a b)))
+    (check (not (string= (symbol-name a) (symbol-name b))))))
+```
+
+`gensym` makes an **uninterned** symbol whose name is a prefix (`"G"` by default, or the string you give it for that one call) followed by the value of `*gensym-counter*`, which it then increments. An integer argument is used *instead of* the counter, and the counter does not move. The counter is there to make the printed names of different gensyms differ, so that you can read an expansion; it plays no part in making them distinct objects.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-make-symbol
+  (let ((*gensym-counter* 5)
+        (a (make-symbol "TMP"))
+        (b (make-symbol "TMP")))
+    (check (null (symbol-package a)))
+    (check (string= (symbol-name a) "TMP"))                     ; exactly the name given
+    (check (not (eq a b)))                                      ; yet distinct objects with the same name
+    (check (string= (symbol-name a) (symbol-name b)))
+    (check (= *gensym-counter* 5))))                            ; MAKE-SYMBOL never touches the counter
+```
+
+`make-symbol` also makes an uninterned symbol, but its name is **exactly** the string you give, and it never touches the counter. Two symbols made with the same name print the same and are different objects. That is the right tool when the name should be readable and stable (a test that compares printed expansions, or a symbol that appears in an error message), and a worse tool when you want to tell two fresh variables apart in a printed expansion. `gensym` with a descriptive prefix, such as `(gensym "TMP")`, usually gives the better debugging output.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-gentemp-interns
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((a (gentemp "FOO" package)) (b (gentemp "FOO" package)))
+      (check (eq (symbol-package a) package))                   ; INTERNED, unlike a gensym
+      (check (not (eq a b)))
+      (check (eql (search "FOO" (symbol-name a)) 0))
+      ;; anyone who later writes that name gets the very same symbol: no privacy
+      (check (eq (intern (symbol-name a) package) a)))))
+```
+
+`gentemp` is the odd one out: it makes **an interned symbol**. It cannot be captured *by accident* (its name is one the package has not seen), but it is public: anyone who later writes that name gets the very same symbol, and it stays in the package until someone removes it, which leaks. It is rarely the right tool for a macro, and the test above shows why in three checks.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-printing-uninterned-symbols
+  (check (string= (let ((*print-gensym* t)) (prin1-to-string (make-symbol "X"))) "#:X"))
+  (check (string= (let ((*print-gensym* nil)) (prin1-to-string (make-symbol "X"))) "X"))
+  ;; Printing a form and reading it back: two occurrences of one gensym become two symbols...
+  (let* ((g (gensym "G"))
+         (form (list 'let (list (list g 1)) g)))
+    (let ((plain (let ((*print-circle* nil)) (read-from-string (prin1-to-string form))))
+          (shared (let ((*print-circle* t)) (read-from-string (prin1-to-string form)))))
+      (check (not (eq (first (first (second plain))) (third plain))))
+      ;; ...unless *PRINT-CIRCLE* labels them, which preserves the sharing
+      (check (eq (first (first (second shared))) (third shared)))
+      (check (eq (first (first (second shared))) (first (first (second shared))))))))
+```
+
+The last test shows the one way to defeat freshness. `*print-gensym*` controls whether an uninterned symbol prints with the `#:` prefix. Printing a form that contains one gensym *twice* and reading it back produces **two different symbols**, because each `#:G102` the reader meets makes a new one; the sharing is gone. Binding `*print-circle*` to true makes the printer label the shared symbol (`#1=#:G102 ... #1#`), and the reader then restores the sharing. The practical consequence: **never write an expansion to a file as text and read it back with the default printer settings.** Dumping the *compiled* code with `compile-file` is safe; that does not go through the printer.
+
+## 17.10 Single evaluation, in order: `once-only` from scratch
+
+A macro that needs an argument's value more than once must bind it, in the order of the call, to a variable nothing else can name. Writing that by hand for three arguments is the six lines of `between-once` below; `once-only` writes them.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro once-only ((&rest names) &body body)
+  "Each NAME is a variable (a parameter of the macro being written) whose value is a FORM.
+BODY computes the macro's expansion with each NAME rebound to a fresh variable. The result
+evaluates the original forms once, in the order of NAMES, binds them to those variables, and
+then evaluates the expansion BODY built. This macro runs when the *user's* macro is expanded."
+  (let ((outer (mapcar (lambda (name) (gensym (symbol-name name))) names)))
+    `(let ,(mapcar (lambda (temp name) `(,temp (gensym ,(symbol-name name)))) outer names)
+       (list 'let (list ,@(mapcar (lambda (temp name) `(list ,temp ,name)) outer names))
+             (let ,(mapcar (lambda (name temp) `(,name ,temp)) names outer)
+               ,@body)))))
+```
+
+Read it in the three levels of the diagram. `once-only` is a macro, so it runs when the user's macro is compiled; what it *returns* is code. That code, inside the user's macro function, does three things each time the user's macro is expanded. It makes a gensym for each name and keeps it in a variable (`temp` in the source: one per name). It builds the form `(let ((g₁ F₁) … (gₖ Fₖ)) …)` with `list`: in `(list ,temp ,name)`, the variable `temp` holds the gensym and the variable `name`, which is the user's macro *parameter*, holds the argument **form** `Fᵢ`. And it evaluates `body` with each `name` rebound to its gensym, so that the backquote in the user's body inserts the *gensym* and never the form.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro square-once (x)
+  (once-only (x) `(* ,x ,x)))
+
+(defmacro between-once (low x high)
+  (once-only (low x high) `(<= ,low ,x ,high)))
+
+(defmacro pair-reversed (a b)
+  "A list of the values of B and A, but A's form is still evaluated first."
+  (once-only (a b) `(list ,b ,a)))
+
+(defmacro naive-pair-reversed (a b)
+  `(list ,b ,a))
+
+(defmacro discard-then (value &body body)
+  "Evaluate VALUE once and discard it, then evaluate BODY. BODY may mention a caller variable
+with any name, including the name of the macro parameter VALUE."
+  (once-only (value) `(progn ,value ,@body)))
+
+(defmacro repeat-times (count &body body)
+  "Evaluate BODY COUNT times. COUNT is evaluated once (by DOTIMES); I is a gensym."
+  (with-gensyms (i)
+    `(dotimes (,i ,count) ,@body)))
+
+(defun between-function (low x high)
+  "The behaviour BETWEEN-ONCE must reproduce: a function evaluates its arguments left to right, once."
+  (<= low x high))
+
+(defun run-traced (operator forms)
+  "Evaluate (OPERATOR . FORMS) and return (values result trace)."
+  (setf *ch17-trace* '())
+  (let ((result (eval (cons operator forms))))
+    (values result (reverse *ch17-trace*))))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-once-only
+  ;; the expansion has the shape of the hand-written model
+  (let ((l (gensym)) (v (gensym)) (h (gensym)))
+    (check (equal-modulo-gensyms (macroexpand-1 '(between-once a b c))
+                                 `(let ((,l a) (,v b) (,h c)) (<= ,l ,v ,h)))))
+  ;; single evaluation
+  (let ((n 0))
+    (check (equal (list (square-once (incf n)) n) '(1 1))))
+  ;; order of evaluation follows the order of the names, not the order in the body
+  (let ((n 0))
+    (check (equal (pair-reversed (incf n) (* n 10)) '(10 1))))
+  (let ((n 0))
+    (check (equal (naive-pair-reversed (incf n) (* n 10)) '(0 1))))          ; the bug
+  ;; no capture: a temporary named like a caller variable would hide it from BODY
+  (let ((value 10) (x 10))
+    (check (= (discard-then (+ value 1) value) 10))
+    (check (= (discard-then (+ x 1) x) 10)))
+  ;; no capture: the caller's variables have the names the macros might have used
+  (let ((low 1) (x 5) (high 9) (v 0) (l 0) (h 0))
+    (declare (ignorable v l h))
+    (check (between-once low x high)))
+  (let ((i 100) (seen '()))
+    (repeat-times 2 (push i seen))
+    (check (equal seen '(100 100))))
+  ;; the macro agrees with the function it models, on values AND on the trace
+  (check (for-all ((spec (lambda (rng)
+                           (list (random-below rng 10) (random-below rng 10) (random-below rng 10)))))
+           (let ((forms (list `(ch17-note :low ,(first spec))
+                              `(ch17-note :x ,(second spec))
+                              `(ch17-note :high ,(third spec)))))
+             (multiple-value-bind (macro-value macro-trace) (run-traced 'between-once forms)
+               (multiple-value-bind (function-value function-trace) (run-traced 'between-function forms)
+                 (and (eq macro-value function-value)
+                      (equal macro-trace function-trace)
+                      (equal macro-trace '(:low :x :high)))))))))
+```
+
+Seven properties are tested, each answering a bug of Section 17.3:
+
+* **shape**: the expansion of `between-once` is equal, up to gensyms, to the `let` written by hand;
+* **single evaluation**: `(square-once (incf n))` leaves `n` equal to 1;
+* **order of the call, not of the body**: `pair-reversed` mentions `b` before `a` in its template, and the result still shows that `a`'s form was evaluated first, whereas `naive-pair-reversed`, which substitutes the forms, evaluates `b`'s first;
+* **no capture**: `discard-then` has a body that mentions caller variables named like the macro's parameter. A temporary named `value` or `x` would hide them. This test exists because of an argument, not of a failure: `once-only` binds the forms with a parallel `let`, so no *argument* can expose a capture (an init-form cannot see the other temporaries), and only the user's *body* can. (In the mutation run of the Verification Record, a `once-only` that reuses the parameter names was caught by this test and also by the shape test; the two are independent evidence.)
+* **agreement with a function**, on 200 random argument triples, for the **value** and for the **trace**: `between-once` must behave as `between-function`, which the language itself evaluates left to right, once;
+* **the caller's variables** `low`, `x`, `high`, `v`, `l`, `h` can be used freely;
+* **`repeat-times`** shows the cheap alternative when the macro does not need a value twice: `dotimes` already evaluates its count once, so only the counter needs a gensym.
+
+> **A tempting optimization that is wrong.** Real implementations of `once-only` often skip the binding when a form is a constant or a variable symbol. Constants are safe: a constant cannot change, so reading it later or twice makes no difference. **Variables are not**: in `(list a (setq a 10))`, a function call reads `a` first and gets the old value, but a macro that substitutes the symbol `a` for the first argument and binds only the second would read `a` *after* the `setq`. The macro above binds everything, and Exercise 17.7 builds the optimized version and the counterexample.
+
+### Nested backquote
+
+Many libraries write `once-only` with a backquote inside a backquote. It is the same macro, and it is worth reading once. The HyperSpec (section 2.4.6) says: the innermost backquote is expanded first, and if several commas occur in a row, **the leftmost belongs to the innermost backquote**.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro once-only-nested ((&rest names) &body body)
+  "The same macro written with nested backquotes, as it appears in many libraries."
+  (let ((outer (mapcar (lambda (name) (gensym (symbol-name name))) names)))
+    `(let ,(mapcar (lambda (temp name) `(,temp (gensym ,(symbol-name name)))) outer names)
+       `(let (,,@(mapcar (lambda (temp name) ``(,,temp ,,name)) outer names))
+          ,(let ,(mapcar (lambda (name temp) `(,name ,temp)) names outer)
+             ,@body)))))
+
+(defmacro between-nested (low x high)
+  (once-only-nested (low x high) `(<= ,low ,x ,high)))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-once-only-nested
+  (check (equal-modulo-gensyms (macroexpand-1 '(between-nested a b c))
+                               (macroexpand-1 '(between-once a b c))))
+  (check (between-nested 1 2 3))
+  (check (not (between-nested 1 5 3))))
+```
+
+In ``(let (,,@(mapcar … ``(,,temp ,,name) …)) …)`` the rightmost comma of ``,,name`` belongs to the *outer* backquote and runs when the user's macro is expanded, producing the *form* that the parameter holds; the left comma belongs to the inner one and is left in the result as a comma, to be evaluated when the user's template is filled in. The test shows the two macros expand identically, so the version with `list` (above) and the nested version are interchangeable. **Prefer the `list` version when you can**: it has one level of quoting per line.
+
+## 17.11 Places: why `my-swap` fails, and `get-setf-expansion`
+
+A **place** is a form that names a storage location: a variable, `(car x)`, `(aref v i)`, `(gethash k table)`. `setf`, `incf`, `push` and `rotatef` accept any place, and their subforms must be evaluated once. `(aref v (incf i))` as a place has a subform with a side effect; a macro that writes the place twice evaluates it twice.
+
+The standard gives the exact tool. `(get-setf-expansion place env)` returns five values: *vars* and *vals* (temporaries and the forms that compute them, for the place's subforms), the *store variables* that will hold the new value, a *writer* form that stores it, and a *reader* form that fetches the current value. A macro binds the temporaries once and uses the reader and writer, and then every subform is evaluated exactly once, in order.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro swap-places (a b &environment environment)
+  "Exchange the values of two places, evaluating the subforms of A's place and then B's
+place exactly once. Like ROTATEF, returns NIL. Handles places with ONE store variable."
+  (multiple-value-bind (vars-a vals-a stores-a writer-a reader-a) (get-setf-expansion a environment)
+    (multiple-value-bind (vars-b vals-b stores-b writer-b reader-b) (get-setf-expansion b environment)
+      (unless (and (= (length stores-a) 1) (= (length stores-b) 1))
+        (error "SWAP-PLACES: ~S and ~S: places with several store variables are not supported" a b))
+      (with-gensyms (old)
+        `(let* (,@(mapcar #'list vars-a vals-a)
+                ,@(mapcar #'list vars-b vals-b)
+                (,old ,reader-a))
+           (let ((,(first stores-a) ,reader-b)) ,writer-a)
+           (let ((,(first stores-b) ,old)) ,writer-b)
+           nil)))))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-swap-places
+  ;; MY-SWAP (Chapter 16) evaluates (INCF I) twice, and the wrong elements move
+  (let ((v (vector 1 2 3)) (i 0))
+    (my-swap (aref v (incf i)) (aref v 0))
+    (check (equalp v #(2 2 1)))
+    (check (= i 2)))
+  ;; ROTATEF and SWAP-PLACES do it right
+  (let ((v (vector 1 2 3)) (i 0))
+    (rotatef (aref v (incf i)) (aref v 0))
+    (check (equalp v #(2 1 3)))
+    (check (= i 1)))
+  (let ((v (vector 1 2 3)) (i 0))
+    (check (null (swap-places (aref v (incf i)) (aref v 0))))
+    (check (equalp v #(2 1 3)))
+    (check (= i 1)))
+  ;; other kinds of place
+  (let ((x 1) (table (make-hash-table)) (cell (list 'a 'b)))
+    (setf (gethash :k table) 10)
+    (swap-places x (gethash :k table))
+    (check (and (= x 10) (= (gethash :k table) 1)))
+    (swap-places (car cell) (cadr cell))
+    (check (equal cell '(b a))))
+  ;; one expansion-time error: a place with two store variables
+  (check (handler-case (progn (macroexpand-1 '(swap-places (values a b) c)) nil)
+           (error () t)))
+  ;; a property: same final vector and same evaluation trace as ROTATEF
+  (check (for-all ((spec (lambda (rng)
+                           (list (coerce (loop repeat 4 collect (random-below rng 100)) 'vector)
+                                 (random-below rng 4) (random-below rng 4)))))
+           (destructuring-bind (contents i j) spec
+             (flet ((run (operator)
+                      (setf *ch17-trace* '())
+                      (let ((result (eval `(let ((v (copy-seq ',contents)))
+                                             (,operator (aref v (ch17-note :first ,i))
+                                                        (aref v (ch17-note :second ,j)))
+                                             v))))
+                        (list result (reverse *ch17-trace*)))))
+               (equalp (run 'swap-places) (run 'rotatef)))))))
+```
+
+`my-swap` is exposed first: with `(aref v (incf i))` it leaves `v` as `#(2 2 1)` and `i` as 2, because the read used the element at 1 and the write used the one at 2. `rotatef` and `swap-places` agree: `#(2 1 3)` and `i` equal to 1. The property test generalizes this to 200 random vectors and index pairs, and compares the *final vector* and the *evaluation trace* with `rotatef`'s.
+
+Two cautions. `&environment` is not decoration: without it, `get-setf-expansion` cannot see local `symbol-macrolet` or `macrolet` definitions in the caller. And a place may have **several store variables** (`(values a b)` is one), which `swap-places` refuses at expansion time, with an error that names the place, because a clear refusal is better than a wrong expansion. Writing your own place (with `defsetf`, `(setf name)` functions, and `define-setf-expander`) is Chapter 23's subject.
+
+## 17.12 Intentional capture: anaphoric macros
+
+Sometimes the capture *is* the design. An **anaphoric** macro binds a conventional name, traditionally `it`, to the value of a subform, so that the programmer need not invent a variable name for something used once.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro aif (test then &optional else)
+  "Anaphoric IF: IT names the value of TEST in THEN and in ELSE."
+  `(let ((it ,test))
+     (declare (ignorable it))
+     (if it ,then ,else)))
+
+(defmacro awhen (test &body body)
+  "Anaphoric WHEN: IT names the value of TEST in BODY."
+  `(aif ,test (progn ,@body)))
+
+(defmacro if-let ((variable test) then &optional else)
+  "IF with a name chosen by the caller: nothing is captured, nothing is hidden."
+  `(let ((,variable ,test))
+     (if ,variable ,then ,else)))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-anaphora
+  (check (eql (aif (find 3 '(1 2 3)) (* it 2) :none) 6))
+  (check (eq (aif (find 9 '(1 2 3)) (* it 2) :none) :none))
+  (check (eql (awhen (position 2 '(1 2 3)) (1+ it)) 2))
+  (check (equal (let ((seen '())) (awhen 5 (push it seen) (push (1+ it) seen)) seen) '(6 5)))   ; a body of two forms
+  ;; nesting shadows: the inner IT hides the outer one, even in the ELSE branch
+  (check (eql (aif 1 (aif 2 it nil) nil) 2))
+  (check (null (aif 1 (aif nil 0 it) nil)))                      ; IT is the inner NIL, not 1
+  ;; with explicit names both values stay reachable
+  (check (equal (if-let (outer 1) (if-let (inner 2) (list outer inner) nil) nil) '(1 2)))
+  (check (eql (if-let (found (find 3 '(1 2 3))) (* found 2) :none) 6)))
+```
+
+It reads well and costs three things. **Nesting shadows**: in `(aif 1 (aif nil 0 it) nil)`, the `it` in the *else* branch of the inner `aif` is the inner `nil`, not the outer 1, and nothing in the source says so. **Readers cannot see the binding**: `it` is bound by a macro, not by anything near it. **The name belongs to one package**, which the next test shows.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-anaphor-and-packages
+  ;; Code read in another package writes ITS own IT, which is not the macro's IT...
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((form (let ((*package* package)) (read-from-string "(cs::aif 5 (list it))"))))
+      (check (not (eq (second (third form)) 'it)))
+      (check (equal (safe-eval-outcome (lambda () (eval form))) '(:error)))))
+  ;; ...unless that package imports the macro's symbol
+  (with-scratch-package (package :use '(:common-lisp))
+    (import 'it package)
+    (let ((form (let ((*package* package)) (read-from-string "(cs::aif 5 (list it))"))))
+      (check (eq (second (third form)) 'it))
+      (check (equal (safe-eval-outcome (lambda () (eval form))) '(:value (5)))))))
+```
+
+Code read in another package writes *its own* `it`, a different symbol from the macro's, so the reference is unbound (the first test); a package that imports the macro's `it` works (the second). That is why libraries that offer anaphoric macros **export the anaphor** as part of their interface, and why a package that uses two libraries which both export an `it` has a name conflict. The `if-let` form at the top of the block avoids all three costs at the price of one more word, which is the general advice: **in shared code, let the caller name the variable.** Reserve anaphora for short, local, well-known idioms, and document the captured name as part of the macro's contract. `hygiene-report` (Section 17.15) reports the capture of `aif`, and that is the correct report: capture is the contract.
+
+## 17.13 Symbols a macro creates: the package decision
+
+A macro that defines names (`make-point`, `point-x`) must decide **which package** to intern them in. At expansion time, `*package*` is whatever the compiler happens to be reading in, which is usually, but not always, the caller's package. The robust choice is the package of the symbol the caller wrote for the name, so the generated names are where the caller will look for them.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defun prefixed-symbol (prefix name &optional (package (symbol-package name)))
+  "Intern PREFIX-NAME in PACKAGE (by default the package of NAME). A symbol without a package,
+such as a gensym, has no home to intern into, so this signals an error for it."
+  (unless package
+    (error "PREFIXED-SYMBOL: ~S has no home package; give one explicitly" name))
+  (values (intern (format nil "~A-~A" prefix (symbol-name name)) package)))
+```
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-prefixed-symbol
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((name (intern "POINT" package)))
+      (check (eq (symbol-package (prefixed-symbol 'make name)) package))        ; where the caller looks
+      (check (eq (symbol-package (prefixed-symbol 'make name package)) package))
+      (check (eq (symbol-package (prefixed-symbol 'make name (find-package :cs))) (find-package :cs)))
+      (check (string= (symbol-name (prefixed-symbol 'make name)) "MAKE-POINT"))))
+  (check (handler-case (progn (prefixed-symbol 'make (gensym "P")) nil)
+           (error (condition) (and (search "no home package" (princ-to-string condition)) t))))
+  ;; with an explicit package even a gensym's NAME can be used
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((symbol (prefixed-symbol 'make (make-symbol "P") package)))
+      (check (eq (symbol-package symbol) package))
+      (check (string= (symbol-name symbol) "MAKE-P")))))
+```
+
+A symbol made by `gensym` has no home package (`symbol-package` returns `nil`), so `intern` cannot take it as a default, and the function signals an error that says so, which is better than interning into a surprising package. Chapter 24 treats the compile-time side of such helpers (`eval-when`).
+
+## 17.14 Macros that write macros
+
+A macro that expands into a `defmacro` needs two levels of everything: its own parameters (evaluated when it expands) and the generated macro's parameters (evaluated when *that* expands). Gensyms at the *outer* level name variables at the *inner* level, which is exactly the situation of `once-only`.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defmacro plus-alias (new old)
+  "Define a macro NEW that expands (NEW args...) into (OLD args...). Written with nested backquotes."
+  (with-gensyms (arguments)
+    `(defmacro ,new (&rest ,arguments)
+       `(,',old ,@,arguments))))
+
+(plus-alias sum-of +)
+
+(deftest test-macro-writing-macro
+  (check (= (sum-of 1 2 3) 6))
+  (check (equal (macroexpand-1 '(sum-of 1 2)) '(+ 1 2))))
+```
+
+`(plus-alias sum-of +)` expands into `(defmacro sum-of (&rest #:ARGUMENTS) `(,'+ ,@#:ARGUMENTS))`: the outer comma in `,',old` produces the symbol, the quote protects it, and the inner comma evaluates the quote. The generated macro's parameter is a gensym, so a caller's variable named `arguments` cannot clash with it. Writing macro-writing macros is a skill worth having and a trap worth fearing. The rule of Chapter 16 applies with extra force: if a function can build the form, write the function and test it, and add the macro on top.
+
+## 17.15 A hygiene checker
+
+The three bugs are mechanical enough that two of them can be found **without running the macro**. We check **capture** with Definition 1 (renaming the caller's variables must not change the meaning of the expansion), and **multiple evaluation** by looking for the argument forms in the expansion, by identity.
+
+Both checks work on the small language of Chapter 14 (`let`, `lambda`, `setq`, `quote`, and function calls; `setf`, `if`, `list` are treated as calls, which is enough for names and scopes). They reuse `free-variables`, `alpha-rename` and `bound-variables` from that chapter and `equal-modulo-gensyms` from Chapter 16.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defun substitute-symbol (old new form)
+  "Replace the symbol OLD by NEW everywhere in FORM except inside QUOTE forms. FORM must be a
+proper list, as every form in the small language of Chapter 14 is."
+  (cond ((eq form old) new)
+        ((atom form) form)
+        ((eq (car form) 'quote) form)
+        (t (mapcar (lambda (sub) (substitute-symbol old new sub)) form))))
+
+(defun introduced-binders (expansion arguments)
+  "The variables that a LET or LAMBDA in EXPANSION binds and that no argument form binds: the
+binders the MACRO introduced. Uninterned ones are left out, since nothing can collide with them.
+Only LET and LAMBDA are understood (Chapter 14); DOTIMES, DO and LOOP are blind spots."
+  (let ((from-arguments (loop for argument in arguments append (bound-variables argument))))
+    (remove-if (lambda (variable)
+                 (or (null (symbol-package variable)) (member variable from-arguments)))
+               (bound-variables expansion))))
+```
+
+`substitute-symbol` replaces a symbol except under `quote`. `introduced-binders` is the set of variables bound in the expansion and not bound inside any argument: the macro's own binders. Uninterned ones are skipped, because nothing can collide with them.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defun capture-equivariant-p (expander arguments old new)
+  "Is renaming the free variable OLD to NEW before expanding the same as renaming it afterwards?
+Both sides are compared up to the names of bound variables. A macro whose binders cannot capture
+passes; a macro with a binder named NEW fails, because only the first side keeps the binder and
+the caller's variable apart."
+  (flet ((rename-argument (argument) (substitute-symbol old new (alpha-rename argument))))
+    (equal-modulo-gensyms
+     (substitute-symbol old new (alpha-rename (apply expander arguments)))
+     (alpha-rename (apply expander (mapcar #'rename-argument arguments))))))
+
+(defun capture-violations (expander arguments)
+  "A list of (VARIABLE . BINDER): VARIABLE occurs free in an argument, BINDER is a name the macro
+binds, and a caller variable named BINDER would be captured, or already is when they are equal."
+  (let* ((expansion (apply expander arguments))
+         (binders (introduced-binders expansion arguments))
+         (variables (remove-duplicates (loop for argument in arguments append (free-variables argument)))))
+    (loop for binder in binders
+          append (loop for variable in variables
+                       unless (capture-equivariant-p expander arguments variable
+                                                     (if (eq variable binder) (gensym "FRESH") binder))
+                         collect (cons variable binder)))))
+```
+
+`capture-equivariant-p` is Definition 1 for one variable `old` and one new name. Both sides are renamed apart first, so binders cannot get in the way; then they are compared up to the names of uninterned symbols. For each binder `b` of the macro and each free variable `v` of an argument, `capture-violations` asks whether renaming `v` to `b` changes the meaning. When `v` is already `b` the caller has *already* hit the bug, so the new name is a fresh gensym instead: with a true capture the expansion does not agree with the renamed expansion.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(defun duplicated-arguments (expansion arguments)
+  "Argument forms (conses, compared with EQ) that occur more than once in EXPANSION, as a list of
+(FORM . COUNT). An atom cannot be told from an unrelated occurrence of itself, and evaluating one
+twice is harmless, so atoms are not reported."
+  (let ((counts '()))
+    (labels ((walk (form)
+               (cond ((not (consp form)) nil)
+                     ((member form arguments :test #'eq)
+                      (let ((entry (assoc form counts :test #'eq)))
+                        (if entry (incf (cdr entry)) (push (cons form 1) counts))))
+                     (t (walk (car form)) (walk (cdr form))))))
+      (walk expansion))
+    (remove-if-not (lambda (entry) (> (cdr entry) 1)) counts)))
+
+(defun hygiene-report (macro-name &rest arguments)
+  "Expand (MACRO-NAME . ARGUMENTS) once and report (:CAPTURE violations :DUPLICATED forms)."
+  (flet ((expander (&rest forms) (macroexpand-1 (cons macro-name forms))))
+    (list :capture (capture-violations #'expander arguments)
+          :duplicated (mapcar #'car (duplicated-arguments (apply #'expander arguments) arguments)))))
+```
+
+`duplicated-arguments` finds argument forms that occur more than once **by identity**: backquote puts the *same object* into the expansion at every comma, so `eq` tells apart two occurrences of one argument from two arguments that happen to print alike. Atoms are ignored, because an atom cannot be told from an unrelated occurrence of itself and evaluating one twice is harmless.
+
+```lisp
+;;; [tested] lisp/ch17-hygiene.lisp
+(deftest test-substitute-symbol
+  (check (equal (substitute-symbol 'x 'y '(+ x (f x))) '(+ y (f y))))
+  (check (equal (substitute-symbol 'x 'y '(list 'x x)) '(list 'x y)))
+  (check (eq (substitute-symbol 'x 'y 'x) 'y))
+  (check (equal (substitute-symbol 'x 'y '(let ((z x)) z)) '(let ((z y)) z))))
+
+(defun sorted-pairs (pairs)
+  (sort (copy-list pairs) #'string< :key (lambda (pair) (format nil "~A~A" (car pair) (cdr pair)))))
+
+(deftest test-hygiene-report
+  ;; the capture bug of Chapter 16, found without running the macro
+  (let ((report (hygiene-report 'naive-swap 'a 'b)))
+    (check (equal (sorted-pairs (getf report :capture)) '((a . tmp) (b . tmp))))
+    (check (null (getf report :duplicated))))
+  ;; the call that actually captures: the caller's own variable is called TMP
+  (check (member '(tmp . tmp) (getf (hygiene-report 'naive-swap 'tmp 'other) :capture) :test #'equal))
+  ;; the fixed macros are clean
+  (check (null (getf (hygiene-report 'my-swap 'a 'b) :capture)))
+  (check (equal (hygiene-report 'square-once '(incf n)) '(:capture nil :duplicated nil)))
+  (check (equal (hygiene-report 'between-once '(f a) '(g b) '(h c)) '(:capture nil :duplicated nil)))
+  ;; multiple evaluation: the argument form occurs twice in the expansion
+  (let ((argument (list 'incf 'n)))
+    (check (equal (getf (hygiene-report 'naive-square argument) :duplicated) (list argument))))
+  ;; both forms occur twice in the TEXT of the expansion, though only one is evaluated twice
+  (check (equal (length (getf (hygiene-report 'naive-max2 (list 'f 'a) (list 'g 'b)) :duplicated)) 2))
+  ;; a binder the macro introduces with LET is found; DOTIMES is a blind spot of this checker
+  (check (equal (sorted-pairs (getf (hygiene-report 'naive-repeat 3 '(push i seen)) :capture))
+                '((i . n) (seen . n))))
+  ;; intentional capture is reported too: that is the contract of AIF
+  (check (equal (getf (hygiene-report 'aif '(find x y) '(list it) nil) :capture) '((it . it))))
+  (check (null (getf (hygiene-report 'if-let '(found (find x y)) '(list found) nil) :capture))))
+```
+
+What the tests establish: the bug of Chapter 16 is found (`naive-swap` is flagged for each caller variable, and the call that actually has the caller's variable `tmp` is flagged too); the fixed macros are clean, including a `once-only` macro; multiple evaluation is found; `if-let` is clean; and `aif` is flagged, correctly.
+
+**What the checker cannot see.** It needs the expansion in the small language, so a binder introduced by `dotimes`, `do`, `loop`, `flet`, `labels`, `prog`, `multiple-value-bind`, or a symbol macro is **invisible**: the test for `naive-repeat` reports `n` and not `i`. It does not see capture *in the other direction* (Section 17.8). It does not check **order**; Exercise 17.6 adds a static order check for conses, and `ch17-note` traces remain the general method. It is a check on the *given arguments*, so a capture bug that needs a particular name to appear can survive: that is why `capture-violations` generates the name from the binders it finds, and also why a macro's own tests must include a caller variable named like each of the macro's likely internal names, as the checklist of Section 17.16 says.
+
+## 17.16 Correctness
+
+* **Each bug has a kept buggy macro and a test that fails it**, and each fixed macro passes the same style of test: single evaluation by a counter, order by a trace, capture by a caller variable with the macro's likely name.
+* **`once-only` is argued, not only tested.** *Claim:* for `(once-only (n₁ … nₖ) body)`, the expansion of the user's macro on forms `F₁ … Fₖ` is `(let ((g₁ F₁) … (gₖ Fₖ)) B)`, where `B` is the value of `body` with each `nᵢ` bound to `gᵢ`. *Proof.* By construction, since the macro returns code that builds exactly that list. Then: (a) by the rule for `let` (Section 17.5), `F₁ … Fₖ` are evaluated once each, in this order, in the caller's scope; (b) each `gᵢ` is a gensym made during this expansion, so it is fresh for every `Fⱼ` (Definition 4), and no `Fⱼ` can mention it, nor can any init-form see another `gᵢ`; (c) `B` mentions the `gᵢ` and never the `Fᵢ`, so no form is duplicated; and a caller variable mentioned in the user's body cannot be hidden by a `gᵢ`, because the `gᵢ` are fresh for everything the caller wrote (Definition 4). ∎ The only fact about `gensym` that the argument uses is that every call returns a new object; Section 17.9 shows how printing and reading an *expansion* back can destroy the sharing that the proof relies on inside a single expansion.
+* **The property tests** compare a macro with the *function* it models, on values and on evaluation traces, for 200 random cases (`between-once`) and 200 random vectors and indexes (`swap-places`).
+* **The checker** is tested on kept buggy and fixed macros, and its two blind spots are pinned by a test, so that they are documented behavior and not a surprise.
+* **Mutation testing** (Verification Record): 13 deliberate bugs in the chapter code, each of which must be caught.
+* **Not covered:** capture checking beyond `let` and `lambda`; multiple values returned by arguments (a binding in `once-only` keeps only the primary value, which is the right behavior for most macros and wrong for a macro that passes values through); `&environment` use beyond `get-setf-expansion`; compile-time warnings that other implementations might give; other implementations.
+
+## 17.17 Complexity
+
+`once-only` over *k* names costs O(*k*) at each expansion (one gensym and one binding each) and adds *k* bindings to the program; run-time cost is *k* variable bindings, which a compiler removes or keeps in registers. `swap-places` costs O(size of the two places) at expansion. `capture-violations` calls the expander 2·*b*·*v* + 1 times for *b* introduced binders and *v* free variables of the arguments, and each call is followed by an `alpha-rename` and an `equal-modulo-gensyms` comparison, both linear in the size of the expansion up to the number of distinct gensyms. `duplicated-arguments` is O(size of the expansion × number of arguments). These are read from the code and **not measured**.
+
+## 17.18 Practical applications
+
+Every macro that takes an expression and uses it twice: bounds tests (`between`), `min`/`max`-like forms, `incf`-like read-modify-write on places, loops that need a limit stored once, unwinding forms, and testing macros (the `check` of the harness evaluates its argument once and records it). Libraries ship `with-gensyms` and `once-only` for this purpose (Alexandria is the common one); their options differ from this chapter's, which I have not tested. Anaphoric macros appear in many libraries, usually exported with their anaphor. The place machinery is how `incf`, `push`, `pop`, `rotatef` and `setf` themselves are written.
+
+## 17.19 Alternatives and comparisons
+
+| Problem | Tool | Note |
+|---|---|---|
+| a temporary variable in an expansion | `gensym`, or `with-gensyms` | one per variable, made when the macro expands |
+| a value used several times | `once-only`, or a function | if a function can do it, a function evaluates once, left to right, by itself |
+| a modification of a place | `get-setf-expansion`, `define-modify-macro`, or `setf` functions | `define-modify-macro` is simplest when the update is a function of the old value and some arguments |
+| a name the caller should see | an argument naming it (`if-let`), or an exported anaphor | explicit is better in shared code |
+| a readable name for an uninterned symbol | `make-symbol` | exact name; no counter |
+| a symbol that must persist | `intern` in a chosen package | not `gentemp` |
+| hygiene by construction | Scheme-style `syntax-rules` | not part of Common Lisp; see the readings in 17.23 |
+| a call that must not be capturable | global function object, or standard operators | Section 17.8 |
+
+## 17.20 Common mistakes
+
+* **A fixed temporary name** (`tmp`, `result`, `i`, `n`): captured by a caller who uses it (tested with `naive-repeat`, `naive-swap`).
+* **Writing an argument form in the expansion twice**, or in an order other than the call's (tested with `naive-square`, `naive-max2`, `naive-between`).
+* **Forgetting the comma** before a gensym variable in the template, which leaves a free variable in the expansion (tested with `half-fixed-swap`).
+* **Binding the gensym and using the wrong variable**, which the compiler reports as an undefined variable only when the expansion is compiled.
+* **Assuming `(let ((x ,a) (y ,b)) ...)` can see `x` in `b`.** It cannot; `let` is parallel in scope (Section 17.5). Use `let*` only when a later init-form must see an earlier variable, and then mind the capture.
+* **Using `gentemp`**, which interns (tested).
+* **Writing an expansion to text and reading it back**, which splits one gensym into several (tested).
+* **Interning generated names in `*package*`** instead of the package of the name the caller gave (tested).
+* **Assuming a place may be written twice**: `(setf (aref v (incf i)) (1+ (aref v (incf i))))` (tested for `my-swap` and `toggle`).
+* **Skipping the binding for variable symbols** in `once-only` (Exercise 17.7).
+* **Assuming a checker that sees `let` and `lambda` sees every binder** (tested: `dotimes` is invisible to it).
+* **Relying on a library macro's exact expansion**, which is implementation-specific.
+
+## 17.21 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `once-only` | **Macro earns its keep**: it removes a repeated, error-prone pattern, and it binds names that the user's macro body supplies, which a function cannot do. Libraries already have one; this is for understanding. |
+| `bind-once` (Exercise 17.7) | **A function** that does the form-building work; the usual shape is a function with a thin macro on top, and Exercise 17.7 shows the function. |
+| `swap-places` | **`rotatef` is the right answer** in programs; this macro exists to show `get-setf-expansion`. |
+| `aif`, `awhen` | **Marginal.** They work, they capture on purpose, and `if-let` is clearer in shared code; fine for short local idioms with the anaphor documented and exported. |
+| `if-let` | **Macro earns its keep** (it binds a name the caller supplies), and is the explicit alternative to the anaphor. |
+| `repeat-times`, `square-once`, `between-once` | **Teaching macros.** `dotimes`, `*` and `<=` with `let` do the same; `between-once` is justified only as the smallest example of `once-only`. |
+| `naive-*`, `half-fixed-swap`, `blind-capture` | **Kept bugs**, for the tests. |
+| `plus-alias` | **Demonstration** of nested backquote; not for use (a function alias, `(setf (fdefinition ...))`, or `define-compiler-macro`, is simpler). |
+| `hygiene-report` and its helpers | **Functions**, a testing aid for the small language of Chapter 14; not a general macro checker. |
+| `prefixed-symbol` | **Function** used at expansion time. |
+
+## 17.22 Exercises
+
+1. **(Beginner)** Four macros are given in the solutions: `ex17-abs-diff`, `ex17-with-counter`, `ex17-clamp` and `ex17-average`. For each, say whether it has the capture bug, the multiple-evaluation bug, the order bug, or no bug, and write a test that shows it. (One of them has no bug; one has a bug that `hygiene-report` cannot see.)
+2. **(Beginner)** With `*gensym-counter*` bound to 40, predict the names of `(gensym)`, `(gensym "A")`, `(make-symbol "A")` and `(gensym)` in that order, and the final value of the counter. Check.
+3. **(Intermediate)** Write `max-of (a b)` with `once-only`: each form is evaluated once, `a` first, and it returns `a` when they are equal. Test the shape, the order, the absence of capture, and agreement with `max` on random integers.
+4. **(Intermediate)** Write `alambda`, an anaphoric `lambda` whose body can call itself through a local function `self`. Show that nesting hides the outer `self`, and what `hygiene-report` says.
+5. **(Intermediate)** Write `toggle (place)` that sets a place to its logical negation, evaluating the place's subforms once. Show the bug that naming the place twice has, with `(aref flags (incf i))`.
+6. **(Advanced)** Write `argument-order-preserved-p (expansion arguments)` that checks, by the identity of argument conses, that the arguments occur in the expansion in the order of the call. Test it on `naive-between`, `between-once`, `naive-pair-reversed` and `pair-reversed`.
+7. **(Advanced)** Write `bind-once (forms function &key (skip #'constantp))`, the function underneath `once-only`, which does not bind forms for which `skip` is true. Show that skipping constants is safe and that skipping variable symbols is not, with a counterexample using `setq`.
+8. **(Advanced)** Run `hygiene-report` on `my-or`, `my-and` and `while` from Chapter 16 and say what the reports mean. Then write one macro with a capture that the report **cannot** see, show that the report is clean, and show the capture with a test.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 17.23 Further reading
+
+* *Common Lisp HyperSpec*: `gensym`, `gentemp`, `make-symbol`, `*gensym-counter*`, `*print-gensym*`, `*print-circle*`; `let`; `get-setf-expansion`; section 2.4.6 (backquote, including nested backquote); and section 11.1.2.1.2 (constraints on the `COMMON-LISP` package for conforming programs).
+* Graham, *On Lisp*, Prentice Hall, 1993, chapter 9 (variable capture) and chapter 14 (anaphoric macros).
+* Seibel, *Practical Common Lisp*, Apress, 2005, chapter 8 (`with-gensyms` and `once-only`).
+* Hoyte, *Let Over Lambda*, 2008, chapter 3 (macro writing).
+* Kohlbecker, Friedman, Felleisen, and Duba, "Hygienic macro expansion," *LFP 1986*, and Clinger and Rees, "Macros that work," *POPL 1991*: the systematic solution to capture that Scheme chose.
+* Dybvig, Hieb, and Bruggeman, "Syntactic abstraction in Scheme," *Lisp and Symbolic Computation* 5(4), 1993: the `syntax-case` system, which gives hygiene with the ability to break it on purpose.
+
+## 17.24 Chapter summary
+
+* A macro takes over three jobs the compiler does for a function: evaluating arguments once, in order, in the caller's scope. Each can be done wrong, and each has a test (a counter, a trace, a caller variable with the macro's name).
+* Capture runs both ways: the macro's binders hide the caller's variables, and the caller's `flet` or `macrolet` replaces the functions an expansion calls. Expanding into standard operators, or calling a global function object, avoids the second.
+* `gensym` makes an uninterned symbol and increments a counter; `make-symbol` makes one with exactly the name given and no counter; `gentemp` interns, and should not be used for this. Printing a form and reading it back breaks the sharing of a gensym unless `*print-circle*` is on.
+* `once-only` binds each argument form to a fresh variable with one `let`, so every form is evaluated once, in the order of the call, in the caller's scope. It runs at three times, and the proof uses two facts about `let` and one about gensyms.
+* A macro that writes a place must use `get-setf-expansion`; `my-swap` is correct only for variables. `rotatef`, `incf`, `push` do this for you.
+* An anaphoric macro captures on purpose: export the anaphor and document it, or let the caller choose the name.
+* Generated names are interned in the package of the caller's own symbol, not in `*package*`.
+* Two of the three bugs, capture and duplication, can be found without running the macro, on a small language; the third, order, needs a trace. The checker has known blind spots, and a test pins them.
+
+---
+
+# Chapter 18: Conditions and Restarts
+
+## 18.1 Learning objectives
+
+* explain why Common Lisp separates **signaling** a problem, **choosing** how to respond, and **recovering**, and what each of `signal`, `warn`, `error` and `cerror` does when nobody is listening;
+* define condition classes with slots and reports, and read the data in the standard conditions instead of parsing messages;
+* state the **handler search order** precisely, and check it against a small executable model;
+* choose between `handler-case` and `handler-bind` by what each does to the stack, and say which can use a restart;
+* write a library function that **offers restarts** and callers that **choose a policy**, without changing the library;
+* use the standard restarts (`use-value`, `store-value`, `continue`, `muffle-warning`) and say why a restart name is a *symbol*;
+* write a retry abstraction as a function with a thin macro over it, and explain why the handler binding is not evaluated;
+* explain what a condition handler can see that a `handler-case` clause cannot, and why broad handlers hide bugs;
+* signal and handle conditions **while a macro expands**, and say what `compile-file` does with them.
+
+## 18.2 Motivation
+
+Chapter 16 showed a macro that signaled an error while it expanded, and Chapter 17 used `handler-case` in nearly every test. We used a mechanism without explaining it. This chapter does, because it is the part of Common Lisp that most differs from other languages, and the part that most rewards understanding.
+
+In many languages a failure does three things at once. It **announces** that something went wrong, it **selects** the code that will respond, and it **destroys** the stack between the failure and that code. By the time the response runs, everything that knew how to recover is gone. A library that reads a file full of rows has to choose, at the place where it finds a bad row, between giving up and guessing, because that is the last moment at which it can do anything else. But the *library* does not know whether the caller prefers to skip, to substitute, or to stop: the caller does.
+
+Common Lisp separates the three jobs. The code that finds the problem **signals** a condition and may offer **restarts**, which are named ways of continuing. Code far above it **handles** the condition and chooses a restart. The stack has not been unwound when the handler runs, so the restart is still there. This is the division of labor that the chapter title names: the low-level code supplies the **mechanism** of recovery, the high-level code supplies the **policy**.
+
+## 18.3 Intuitive explanation
+
+Think of a hospital. A nurse who finds a patient in trouble raises an alarm (*signal*); she does not decide what happens, because she does not know the hospital's policies. The alarm goes up through the chain of people responsible, nearest first. Each one may act or may say "not mine" and let it pass on (*decline*). The nurse also knows what can be done at the bedside: call a doctor, move the patient, use the defibrillator. Those are the **restarts**, and the person who finally decides picks one of them. Nobody has left their post: the nurse is still standing at the bedside while the decision is made.
+
+```mermaid
+flowchart TD
+    S["(signal c) or (error c)"] --> H{"next handler whose type fits c, innermost first"}
+    H -- "none left" --> N["signal returns NIL; error enters the debugger"]
+    H -- "found" --> R["call the handler, on top of the signaler's stack"]
+    R -- "the handler returns" --> H
+    R -- "invoke-restart" --> U["unwind to the restart-case and run its clause"]
+    R -- "return-from or throw, which is what handler-case does" --> V["unwind to the handler-case and run its clause"]
+```
+
+The diagram has one thing to remember: **a handler runs before the stack is unwound.** It can look at the state at the moment of the failure and can invoke any restart that is still in scope. Unwinding happens when control transfers, either to a restart or to a `handler-case`.
+
+| Function | When nobody handles it | Returns |
+|---|---|---|
+| `signal` | nothing happens | `NIL` |
+| `warn` | prints the warning to `*error-output*` | `NIL` |
+| `error` | the debugger is invoked | never returns normally |
+| `cerror` | the debugger is invoked, with a `continue` restart | `NIL` if `continue` is used |
+
+## 18.4 Formal definition
+
+At every moment of a running program there are two stacks, and both follow the dynamic extent of the forms that created them.
+
+* The **handler stack** *H = [K₁ … Kₘ]* lists *clusters*, innermost first. A cluster *K = [(τ₁, f₁) … (τⱼ, fⱼ)]* is the list of bindings of one `handler-bind`, in the order written; each *τ* is a type specifier and each *f* a function of one argument.
+* The **restart stack** *R = [r₁ … rₙ]* lists restarts, innermost first. A restart has a name, a function, an optional applicability test, and a report.
+
+**`signal(c)`** (HyperSpec, *signal*) runs this procedure. For *i* from 1 to *m*, and for each binding *(τ, f)* of *Kᵢ* in order: if *c* is of type *τ*, call *f(c)* **with the handler stack set to [Kᵢ₊₁ … Kₘ]**; if *f* returns, go on. When the stacks are exhausted, return `NIL`.
+
+**`error(c)`** is `signal(c)` followed by the debugger, so it never returns. **`warn(c)`** is `signal(c)` inside a `muffle-warning` restart, then prints the warning and returns `NIL`. **`cerror`** is `error` inside a `continue` restart.
+
+**`handler-bind`** pushes a cluster for the dynamic extent of its body. **`restart-case`** pushes restarts for the dynamic extent of its form; invoking one **unwinds** to its `restart-case` and returns the value of its clause as the value of the `restart-case`. **`handler-case`** is a derived form: a handler that transfers control. For one clause,
+
+> (handler-case *form* (*τ* (*v*) *body*))  ≡  (block *b* (let ((*v* (block *h* (handler-bind ((*τ* (lambda (*c*) (return-from *h* *c*)))) (return-from *b* *form*))))) *body*))
+
+so the clause runs *after* the unwinding done by `return-from`. A **restart is found by name**: `(find-restart 'name)` returns the innermost restart of that name (optionally one whose test accepts a given condition), and a restart object is valid only during the dynamic extent of its `restart-case`.
+
+**Definition (policy and mechanism).** Code that detects a problem and knows the possible recoveries establishes restarts (the *mechanism*). Code that knows which recovery is appropriate establishes handlers that invoke them (the *policy*). A design is *separated* when changing the policy requires no change to the mechanism.
+
+## 18.5 Mathematical foundations
+
+Two facts about **dynamic extent** carry the chapter. First, stacks are last-in first-out: the innermost handler or restart is the most recently established. Second, control transfers unwind the stack in the same order, running the cleanup forms of `unwind-protect` from the inside out. A handler of `handler-bind` runs *before* a transfer, so before any cleanup between the signaler and the `handler-case`; a clause of `handler-case` runs *after* it.
+
+The semantics above is a **model small enough to execute**, and Section 18.19 does so. The procedure for `signal` is a left-to-right scan of a list, and we can state its consequences as theorems.
+
+**Theorem 1 (search order).** The functions called by `signal(c)`, if none transfers control, are exactly the bindings of *H* whose type fits *c*, innermost cluster first and in written order within a cluster. *Proof.* By the definition of `signal`. ∎
+
+**Theorem 2 (a `handler-case` ends the search).** If the first applicable binding found is the handler of a `handler-case` clause, no binding of an outer cluster is called. *Proof.* That handler does `return-from`, which does not return to the scan. ∎
+
+**Theorem 3 (a handler is not active inside itself).** While *f* of *Kᵢ* runs, the active handlers are *Kᵢ₊₁ … Kₘ* only; so a condition signaled by *f* is never offered to *f*, to a sibling binding, or to any inner cluster. *Proof.* By the definition. ∎ (This prevents a handler from recursing on the conditions it signals itself.)
+
+Searching costs one type test per active binding in the worst case, and finding a restart one comparison per active restart. Both are linear in the number of active bindings or restarts. That is read from the definition and **not measured** here.
+
+## 18.6 How it works: pseudocode
+
+```text
+signal(c):
+    for each cluster K in handler-stack, innermost first:
+        for each (type, f) in K, in order:
+            if c is of type:
+                with handler-stack := the clusters outside K:
+                    f(c)                           ; may transfer control; if it returns, continue
+    return nil
+
+handler-case(form, clauses):                       ; handler-case as a transfer of control
+    result := block h:
+                  handler-bind each clause's type to: (return-from h (clause, condition))
+                  return-from b: form              ; form completed normally
+    run the matching clause's body on the condition, after the unwinding
+
+mechanism and policy:
+    parse-row(text):                               ; mechanism
+        if malformed: restart-case (error 'malformed-row)
+                         use-value(replacement) -> replacement
+    parse-rows(lines):                             ; mechanism
+        for each line: restart-case parse-row(line)  skip-row() -> skip
+    policy-skip(lines):    handler-bind malformed-row -> invoke-restart skip-row;  parse-rows
+    policy-strict(lines):  handler-case malformed-row -> report the row number;    parse-rows
+```
+
+## 18.7 Common Lisp implementation: conditions are objects
+
+A condition is an instance of a class defined by `define-condition`. The slots carry the data a handler needs; the optional `:report` function says how the condition prints. A condition that is not an `error` can be signaled without any harm if nobody handles it.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(in-package :cs)
+(define-condition import-failure (error)
+  ((source :initarg :source :reader import-failure-source :initform "memory"))
+  (:documentation "Base class of everything that can go wrong while importing rows."))
+
+(define-condition malformed-row (import-failure)
+  ((row-number :initarg :row-number :reader malformed-row-number)
+   (text :initarg :text :reader malformed-row-text))
+  (:report (lambda (condition stream)
+             (format stream "Row ~D is malformed: ~S"
+                     (malformed-row-number condition) (malformed-row-text condition)))))
+
+(define-condition progress-notice (condition)
+  ((percent :initarg :percent :reader notice-percent))
+  (:documentation "Not an error: it reports progress, and nothing needs to handle it."))
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-condition-classes
+  (let ((condition (make-condition 'malformed-row :row-number 3 :text "bad")))
+    (check (typep condition 'import-failure))
+    (check (typep condition 'error))
+    (check (typep condition 'serious-condition))
+    (check (string= (import-failure-source condition) "memory"))          ; the :initform
+    (check (string= (princ-to-string condition) "Row 3 is malformed: \"bad\"")))
+  (check (not (typep (make-condition 'progress-notice :percent 5) 'error)))
+  (check (not (typep (make-condition 'progress-notice :percent 5) 'warning)))
+  ;; the standard hierarchy, as the standard defines it
+  (check (and (subtypep 'warning 'condition) (subtypep 'serious-condition 'condition)))
+  (check (and (subtypep 'error 'serious-condition) (subtypep 'storage-condition 'serious-condition)))
+  (check (not (subtypep 'storage-condition 'error)))                      ; serious, but not an ERROR
+  (check (not (subtypep 'warning 'error)))
+  (check (and (subtypep 'division-by-zero 'arithmetic-error) (subtypep 'arithmetic-error 'error)))
+  (check (and (subtypep 'unbound-variable 'cell-error) (subtypep 'undefined-function 'cell-error)))
+  (check (and (subtypep 'type-error 'error) (subtypep 'parse-error 'error)))
+  (check (and (subtypep 'simple-error 'simple-condition) (subtypep 'simple-error 'error))))
+```
+
+Three habits follow from this. **Give each kind of problem its own class**, and put in slots what a handler might need (the row number), not only a message. **Handle the narrowest class** the code can deal with. And **read the data in the standard conditions** rather than parsing their text: the next test uses `arithmetic-error-operands`, `type-error-datum`, `cell-error-name` and the format control of a `simple-error`. (`ch18-opaque` is a test helper that returns its argument in a way the compiler cannot see through: without it SBCL proves at compile time that `(+ 1 "2")` is an error, and warns. The warning is correct, and it would be noise in a test that causes the error on purpose.)
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(declaim (notinline ch18-opaque))
+(defun ch18-opaque (x)
+  "Return X, in a way the compiler cannot see through: it keeps it from proving a type error at
+compile time in the tests that deliberately cause one."
+  x)
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-standard-condition-data
+  ;; The standard conditions carry data in slots, so handlers need not parse messages.
+  (check (equal (handler-case (/ 1 (parse-integer "0"))
+                  (division-by-zero (condition)
+                    (list (arithmetic-error-operation condition)
+                          (arithmetic-error-operands condition))))
+                '(/ (1 0))))
+  (check (handler-case (+ 1 (ch18-opaque "2"))
+           (type-error (condition)
+             (and (equal (type-error-datum condition) "2")
+                  (not (typep (type-error-datum condition) (type-error-expected-type condition)))))))
+  (let ((name (make-symbol "NOPE")))
+    (check (handler-case (funcall name)
+             (undefined-function (condition) (eq (cell-error-name condition) name))))
+    (check (handler-case (symbol-value name)
+             (unbound-variable (condition) (eq (cell-error-name condition) name)))))
+  (check (equal (handler-case (error "bad value ~D" 5)
+                  (simple-error (condition)
+                    (list (simple-condition-format-control condition)
+                          (simple-condition-format-arguments condition))))
+                '("bad value ~D" (5))))
+  (check (handler-case (parse-integer "x") (parse-error () t)))
+  ;; ERROR given a condition type and initargs makes the condition itself
+  (check (eql (handler-case (error 'malformed-row :row-number 7 :text "x")
+                (malformed-row (condition) (malformed-row-number condition)))
+              7)))
+```
+
+## 18.8 `signal`, `warn`, `error`, `cerror`
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun long-job ()
+  "Report progress as it goes. Nothing needs to be listening."
+  (loop for percent in '(0 50 100)
+        do (signal 'progress-notice :percent percent))
+  :done)
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-signal-warn-error-cerror
+  ;; SIGNAL with no handler returns NIL, and the job goes on
+  (check (null (signal 'progress-notice :percent 1)))
+  (check (eq (long-job) :done))
+  ;; a handler that returns declines; the signaler continues
+  (let ((seen '()))
+    (handler-bind ((progress-notice (lambda (condition) (push (notice-percent condition) seen))))
+      (check (eq (long-job) :done)))
+    (check (equal (reverse seen) '(0 50 100))))
+  ;; WARN prints (here: to a string) and returns NIL
+  (let* ((out (make-string-output-stream))
+         (value (let ((*error-output* out)) (warn "careful ~D" 7))))
+    (check (null value))
+    (check (search "careful 7" (get-output-stream-string out))))
+  ;; a handler can silence a warning with the MUFFLE-WARNING restart
+  (let* ((out (make-string-output-stream))
+         (value (let ((*error-output* out))
+                  (handler-bind ((warning #'muffle-warning)) (warn "silent")))))
+    (check (null value))
+    (check (string= (get-output-stream-string out) "")))
+  ;; ERROR never returns normally: only a non-local exit leaves it
+  (check (eq (block outer
+               (handler-bind ((error (lambda (condition)
+                                       (declare (ignore condition))
+                                       (return-from outer :left))))
+                 (error "boom")
+                 :returned))
+             :left))
+  ;; CERROR is ERROR with a CONTINUE restart; when it is used, CERROR returns NIL
+  (check (null (handler-bind ((error (lambda (condition)
+                                       (declare (ignore condition))
+                                       (invoke-restart 'continue))))
+                 (cerror "Go on" "odd"))))
+  ;; IGNORE-ERRORS returns NIL and the condition
+  (multiple-value-bind (value condition) (ignore-errors (error "x"))
+    (check (null value))
+    (check (typep condition 'simple-error))))
+```
+
+`long-job` shows why `signal` exists next to `error`: a program can **announce** something (progress, a deprecation, a retry) and carry on, whether or not anything is listening. A handler that merely returns has *declined*, and the signaler continues. `warn` is `signal` of a `warning` plus a default action, printing, which a handler can suppress with the `muffle-warning` restart. `error` has no default action but the debugger; the only ways out of it are a transfer of control by a handler or the use of a restart, which is why the test leaves `error` with a `return-from`.
+
+## 18.9 Handler search order
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-handler-search-order
+  ;; inner handlers run first; returning declines and the search goes outward
+  (setf *ch17-trace* '())
+  (handler-bind ((progress-notice (lambda (c) (declare (ignore c)) (ch17-note :outer nil))))
+    (handler-bind ((progress-notice (lambda (c) (declare (ignore c)) (ch17-note :inner nil))))
+      (signal 'progress-notice :percent 0)))
+  (check (equal (reverse *ch17-trace*) '(:inner :outer)))
+  ;; inside ONE handler-bind, the bindings are tried from top to bottom
+  (setf *ch17-trace* '())
+  (handler-bind ((progress-notice (lambda (c) (declare (ignore c)) (ch17-note :first nil)))
+                 (condition (lambda (c) (declare (ignore c)) (ch17-note :second nil))))
+    (signal 'progress-notice :percent 0))
+  (check (equal (reverse *ch17-trace*) '(:first :second)))
+  ;; a handler runs with only the OUTER handlers active: a condition signaled inside it
+  ;; reaches the outer handler, never the handler that is running
+  (setf *ch17-trace* '())
+  (handler-bind ((progress-notice (lambda (c) (declare (ignore c)) (ch17-note :outer nil))))
+    (handler-bind ((progress-notice (lambda (c)
+                                      (declare (ignore c))
+                                      (ch17-note :inner-start nil)
+                                      (signal 'progress-notice :percent 1)
+                                      (ch17-note :inner-end nil))))
+      (signal 'progress-notice :percent 0)))
+  (check (equal (reverse *ch17-trace*) '(:inner-start :outer :inner-end :outer)))
+  ;; ...and not to a sibling binding of the same HANDLER-BIND either
+  (setf *ch17-trace* '())
+  (handler-bind ((progress-notice (lambda (c)
+                                    (declare (ignore c))
+                                    (ch17-note :a-start nil)
+                                    (signal 'progress-notice :percent 1)   ; B is not active here
+                                    (ch17-note :a-end nil)))
+                 (progress-notice (lambda (c) (declare (ignore c)) (ch17-note :b nil))))
+    (signal 'progress-notice :percent 0))
+  (check (equal (reverse *ch17-trace*) '(:a-start :a-end :b))))
+```
+
+The first block is Theorem 1 observed: the inner handler runs first, declines by returning, and the outer one runs. The second is the order *within* a cluster. The third and fourth are Theorem 3: the handler that runs sees only the handlers outside its own `handler-bind`, so the condition it signals reaches `:outer` and neither itself nor, in the fourth block, its sibling `:b`, which runs once, after `:a-end`, as the continuation of the original search.
+
+## 18.10 `handler-case` versus `handler-bind`
+
+| | `handler-case` | `handler-bind` |
+|---|---|---|
+| The handler runs | **after** unwinding to the `handler-case` | **where the condition was signaled**, on top of the stack |
+| Can use a restart established below it | no: those frames are gone | **yes** |
+| Can see the dynamic state at the signal | no | **yes** |
+| Can decline | no: running a clause is the exit | yes: return |
+| Typical use | recover and continue after the form | choose a restart; log; observe |
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun signal-with-restart ()
+  "Signal an error from a place that knows how to recover."
+  (restart-case (error "x")
+    (my-restart () :restarted)))
+
+(deftest test-handler-case-versus-handler-bind
+  ;; the order of events: handler (stack intact), cleanup (unwinding), clause (unwound)
+  (setf *ch17-trace* '())
+  (handler-case
+      (handler-bind ((error (lambda (c) (declare (ignore c)) (ch17-note :handler nil))))
+        (unwind-protect (error "boom")
+          (ch17-note :cleanup nil)))
+    (error () (ch17-note :clause nil)))
+  (check (equal (reverse *ch17-trace*) '(:handler :cleanup :clause)))
+  ;; a handler-bind handler can use a restart established below it...
+  (check (eq (handler-bind ((error (lambda (c) (declare (ignore c)) (invoke-restart 'my-restart))))
+               (signal-with-restart))
+             :restarted))
+  ;; ...and sees it with FIND-RESTART; a handler-case clause runs after the unwinding, and cannot
+  (let ((seen-by-handler nil))
+    (handler-case
+        (handler-bind ((error (lambda (c)
+                                (declare (ignore c))
+                                (setf seen-by-handler (and (find-restart 'my-restart) t)))))
+          (signal-with-restart))
+      (error () nil))
+    (check seen-by-handler))
+  (check (null (handler-case (signal-with-restart) (error () (find-restart 'my-restart)))))
+  ;; the first applicable clause, in the order written, is the one that runs
+  (check (eq (handler-case (error 'malformed-row :row-number 1 :text "x")
+               (error () :general)
+               (malformed-row () :specific))
+             :general))
+  (check (eq (handler-case (error 'malformed-row :row-number 1 :text "x")
+               (malformed-row () :specific)
+               (error () :general))
+             :specific))
+  ;; :NO-ERROR runs, outside the handlers, when the form returns normally
+  (check (eql (handler-case (+ 1 2) (error () :failed) (:no-error (value) (* value 10))) 30)))
+```
+
+The first test is the order of events: the `handler-bind` handler runs first, then the cleanup form of `unwind-protect` that lies between the signal and the `handler-case`, then the clause. The next two show what the stack buys: a `handler-bind` handler can invoke `my-restart` and can find it, while after a `handler-case` the restart has gone. The last tests are two small rules: the **first applicable clause in the order written** is the one that runs (so a broad clause before a narrow one hides it), and `:no-error` runs when the form returns normally, outside the handlers.
+
+## 18.11 Restarts
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-restarts
+  (check (null (find-restart 'my-restart)))                                ; none outside the extent
+  (check (restart-case (typep (find-restart 'my-restart) 'restart) (my-restart () nil)))
+  (check (eql (restart-case (invoke-restart 'twice 21) (twice (x) (* x 2))) 42))   ; arguments
+  ;; the innermost restart of that name is found
+  (check (eq (restart-case (restart-case (invoke-restart 'r) (r () :inner)) (r () :outer)) :inner))
+  ;; COMPUTE-RESTARTS lists them innermost first
+  (check (equal (restart-case
+                    (restart-case
+                        (loop for restart in (compute-restarts)
+                              when (member (restart-name restart) '(ra rb))
+                                collect (restart-name restart))
+                      (ra () nil))
+                  (rb () nil))
+                '(ra rb)))
+  ;; :REPORT describes the restart
+  (check (search "skip it"
+                 (restart-case (with-output-to-string (stream)
+                                 (princ (find-restart 'skippable) stream))   ; inside its extent
+                   (skippable () :report "skip it" nil))))
+  ;; :TEST makes a restart applicable only to some conditions
+  (restart-case
+      (progn
+        (check (find-restart 'only-malformed (make-condition 'malformed-row :row-number 1 :text "")))
+        (check (null (find-restart 'only-malformed (make-condition 'progress-notice :percent 1)))))
+    (only-malformed () :test (lambda (condition) (typep condition 'malformed-row)) nil))
+  ;; WITH-SIMPLE-RESTART returns NIL and T when its restart is used
+  (check (equal (multiple-value-list
+                 (handler-bind ((error (lambda (c) (declare (ignore c)) (invoke-restart 'skip))))
+                   (with-simple-restart (skip "Skip this") (error "boom"))))
+                '(nil t))))
+```
+
+A restart has a name and is found by it, innermost first, which is why a `restart-case` inside another with the same name shadows it. `compute-restarts` lists them, innermost first. A restart may have a `:report` (what a debugger shows) and a `:test` that decides for which conditions it applies. `with-simple-restart` is the shortest: invoking it returns `NIL` and `T`.
+
+> **A restart object has the dynamic extent of its `restart-case`.** In SBCL the object may be allocated on the stack. My first draft of the `:report` test above printed the restart *after* leaving the `restart-case`, and SBCL stopped with a memory fault, which is what "undefined" can look like. The test now prints the restart inside its extent. Use restart *names* (symbols), not restart objects, outside the code that established them.
+
+## 18.12 Mechanism and policy: an importer
+
+A function that reads rows has a real design problem. A row with the wrong number of fields can be skipped, replaced by a default, or can stop the whole import, and only the caller knows. The function offers what it can do and says nothing about what it should.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun parse-row (text number)
+  "The two fields of the row TEXT, which must contain exactly one comma. A malformed row signals
+MALFORMED-ROW and offers the restart USE-VALUE, which makes PARSE-ROW return a replacement."
+  (let ((comma (position #\, text)))
+    (if (and comma (= (count #\, text) 1))
+        (list (subseq text 0 comma) (subseq text (1+ comma)))
+        (restart-case (error 'malformed-row :row-number number :text text)
+          (use-value (replacement) replacement)))))
+
+(defun parse-rows (lines)
+  "Parse every line. This is MECHANISM: it has no opinion on what to do about a bad row. It
+offers the restart SKIP-ROW, around each row, because only it knows how to leave a row out."
+  (loop for line in lines
+        for number from 1
+        for row = (restart-case (parse-row line number)
+                    (skip-row () :skip))
+        unless (eq row :skip)
+          collect row))
+```
+
+The two restarts are established at **different levels**, each by the code that knows how to carry it out: `parse-row` can substitute a value for *its* result, `parse-rows` can leave a row out of *its* list. The policies live with the caller:
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun parse-rows-skipping (lines)
+  "POLICY 1: leave bad rows out."
+  (handler-bind ((malformed-row (lambda (condition)
+                                  (declare (ignore condition))
+                                  (invoke-restart 'skip-row))))
+    (parse-rows lines)))
+
+(defun parse-rows-substituting (lines replacement)
+  "POLICY 2: replace each bad row by REPLACEMENT."
+  (handler-bind ((malformed-row (lambda (condition)
+                                  (declare (ignore condition))
+                                  (invoke-restart 'use-value replacement))))
+    (parse-rows lines)))
+
+(defun parse-rows-strictly (lines)
+  "POLICY 3: give up at the first bad row, reporting its number."
+  (handler-case (parse-rows lines)
+    (malformed-row (condition) (list :failed (malformed-row-number condition)))))
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-importer-and-policies
+  (let ((lines '("a,b" "oops" "c,d" "e,f,g")))
+    (check (equal (parse-rows-skipping lines) '(("a" "b") ("c" "d"))))
+    (check (equal (parse-rows-substituting lines '("?" "?"))
+                  '(("a" "b") ("?" "?") ("c" "d") ("?" "?"))))
+    (check (equal (parse-rows-strictly lines) '(:failed 2)))
+    (check (equal (parse-rows '("a,b" "c,d")) '(("a" "b") ("c" "d")))))   ; no bad rows: no policy needed
+  (check (null (parse-rows '())))
+  (check (null (parse-rows-skipping '("x" "y"))))
+  (check (equal (handler-case (parse-row "bad" 9) (malformed-row (c) (malformed-row-number c))) 9))
+  ;; inside a handler both restarts are visible, USE-VALUE (the innermost) first
+  (check (equal (let ((names '()))
+                  (handler-bind ((malformed-row
+                                   (lambda (condition)
+                                     (declare (ignore condition))
+                                     (setf names (loop for restart in (compute-restarts)
+                                                       when (member (restart-name restart)
+                                                                    '(use-value skip-row))
+                                                         collect (restart-name restart)))
+                                     (invoke-restart 'skip-row))))
+                    (parse-rows '("bad")))
+                  names)
+                '(use-value skip-row)))
+  ;; the three policies agree with a model on random lines, with the library untouched
+  (check (for-all ((lines (lambda (rng)
+                            (loop repeat (random-below rng 7)
+                                  collect (coerce (loop repeat (random-below rng 5)
+                                                        collect (char "ab," (random-below rng 3)))
+                                                  'string)))))
+           (flet ((good-p (line) (= (count #\, line) 1))
+                  (fields (line) (let ((p (position #\, line)))
+                                   (list (subseq line 0 p) (subseq line (1+ p))))))
+             (let* ((good (remove-if-not #'good-p lines))
+                    (first-bad (position-if-not #'good-p lines)))
+               (and (equal (parse-rows-skipping lines) (mapcar #'fields good))
+                    (equal (parse-rows-substituting lines :bad)
+                           (mapcar (lambda (line) (if (good-p line) (fields line) :bad)) lines))
+                    (equal (parse-rows-strictly lines)
+                           (if first-bad
+                               (list :failed (1+ first-bad))
+                               (mapcar #'fields good)))))))))
+```
+
+Three callers, three policies, **one unmodified library**. The test inside the handler shows the restarts in scope, `use-value` first because it is innermost. The property test is the evidence that the separation works: for 200 random lists of lines, each policy agrees with a model written without any conditions (a line is good when it has exactly one comma; skipping keeps the good ones; substituting keeps positions; the strict policy reports the first bad line).
+
+## 18.13 Restart names are symbols
+
+A restart is found by its **name**, a symbol, so everything Chapter 12 said about symbols and packages applies. A handler written in another package that says `'skip-row` has written a different symbol, and there is no such restart.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-restart-names-are-symbols
+  ;; A restart is found by the SYMBOL that names it. A handler written in another package says
+  ;; SKIP-ROW with a different symbol, and there is no such restart.
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((handler (let ((*package* package))
+                     (eval (read-from-string
+                            "(lambda (c) (declare (ignore c)) (invoke-restart 'skip-row))")))))
+      (declare (ignorable handler))
+      (check (eq (handler-case (handler-bind ((malformed-row handler)) (parse-rows '("bad")))
+                   (control-error () :no-such-restart))
+                 :no-such-restart))
+      ;; with the symbol of the library, the same handler works
+      (let ((right (let ((*package* package))
+                     (eval (read-from-string
+                            "(lambda (c) (declare (ignore c)) (invoke-restart 'cs::skip-row))")))))
+        (check (null (handler-bind ((malformed-row right)) (parse-rows '("bad")))))))))
+```
+
+The first handler fails with a `control-error`, because `scratch::skip-row` names nothing. The second, which writes `cs::skip-row`, works. A library that offers restarts should therefore **export their names** and document them, as it documents its functions.
+
+## 18.14 The standard restarts
+
+The standard defines a few restart names that cooperating code agrees on, and functions of the same names that invoke them: `use-value`, `store-value`, `continue`, `muffle-warning`, `abort`. `check-type` establishes `store-value`; `assert` establishes `continue`; `warn` establishes `muffle-warning`. The functions return `NIL` when no such restart is in scope.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-standard-restarts
+  ;; USE-VALUE as a function invokes the innermost USE-VALUE restart, and returns NIL if none
+  (check (eql (handler-bind ((error (lambda (c) (declare (ignore c)) (use-value 9))))
+                (restart-case (error "x") (use-value (v) v)))
+              9))
+  ;; with no such restart in scope they return NIL (a REPL may supply a CONTINUE restart, so ask first)
+  (unless (find-restart 'use-value)
+    (check (null (use-value 1))))
+  ;; CHECK-TYPE offers STORE-VALUE; the replacement is checked again and the place is set
+  (let ((x (ch18-opaque "five")))
+    (check (eql (handler-bind ((type-error (lambda (c) (declare (ignore c)) (store-value 5))))
+                  (check-type x integer)
+                  x)
+                5)))
+  ;; ASSERT offers CONTINUE, which re-tests the assertion
+  (let ((x (ch18-opaque -1)))
+    (check (eql (handler-bind ((error (lambda (c) (declare (ignore c)) (setf x 5) (continue))))
+                  (assert (plusp x))
+                  x)
+                5)))
+  (unless (find-restart 'continue)
+    (check (null (continue)))))
+```
+
+The tests use `(use-value 9)` inside a handler where `restart-case` offers `use-value`, repair a failed `check-type` with `(store-value 5)` (the place is set to 5, and the check is run again), and repair a failed `assert` by fixing the variable and invoking `continue`, which tests the assertion again. The two checks that "no restart gives `NIL`" are conditional on the restart being absent, because a REPL or a `load` may establish its own `continue` restart; they are part of the test only when the claim can be tested.
+
+## 18.15 A restart-based utility: retries
+
+A **retry** is the standard example of a policy that deserves its own abstraction. The function below calls another function and, if it signals a condition of a given type, invokes a `retry` restart, up to a limit; after the last attempt it declines, so the condition reaches the caller's handlers unchanged.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun call-with-retries (function &key (attempts 3) (on 'error))
+  "Call FUNCTION. Whenever it signals a condition of type ON and fewer than ATTEMPTS calls
+have been made, call it again. After the last attempt the condition is not handled here, so it
+reaches the caller's handlers. A RETRY restart is offered to them while FUNCTION runs."
+  (let ((remaining (1- attempts)))
+    (loop
+      (restart-case
+          (return
+            (handler-bind ((condition (lambda (condition)
+                                        (when (and (typep condition on) (plusp remaining))
+                                          (decf remaining)
+                                          (invoke-restart 'retry)))))
+              (funcall function)))
+        (retry () nil)))))
+
+(defmacro with-retries ((&key (attempts 3) (on ''error)) &body body)
+  "Evaluate BODY, retrying as CALL-WITH-RETRIES does. The thin macro over the function."
+  `(call-with-retries (lambda () ,@body) :attempts ,attempts :on ,on))
+```
+
+Notice what the function does not do. It does not use `handler-case`, because that would unwind and then it would have nothing to retry from; it establishes the restart *outside* a `handler-bind` and invokes it from the handler. And the handler binds the type `condition` and tests `typep` itself, because **the type of a `handler-bind` binding is not evaluated**: a type that is a run-time value (`on`) cannot be written there.
+
+`with-retries` is the usual shape of this book: a function does the work and a thin macro hides the `lambda`. The macro introduces no variable, so nothing can be captured (Chapter 17), and the values of `attempts` and `on` are passed to the function, so each is evaluated once, before the body runs.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun flaky-function (failures)
+  "A function that signals an error on its first FAILURES calls and then returns :OK.
+Also returns, through its second value, how many calls were made."
+  (let ((calls 0))
+    (lambda ()
+      (incf calls)
+      (if (<= calls failures) (error "flaky call ~D" calls) (values :ok calls)))))
+
+(deftest test-retries
+  (check (equal (multiple-value-list (call-with-retries (flaky-function 0))) '(:ok 1)))
+  (check (equal (multiple-value-list (call-with-retries (flaky-function 2))) '(:ok 3)))
+  ;; the last failure reaches the caller
+  (check (eq (handler-case (call-with-retries (flaky-function 5) :attempts 2) (error () :gave-up))
+             :gave-up))
+  ;; only the requested type of condition is retried
+  (check (eq (handler-case (call-with-retries (flaky-function 1) :on 'malformed-row)
+               (error () :not-retried))
+             :not-retried))
+  ;; the macro is a thin wrapper
+  (check (equal (macroexpand-1 '(with-retries (:attempts 4) (f) (g)))
+                '(call-with-retries (lambda () (f) (g)) :attempts 4 :on 'error)))
+  (check (eql (let ((n 0)) (with-retries (:attempts 3) (incf n) (when (< n 3) (error "again")) n)) 3))
+  ;; a property: it succeeds exactly when the failures are fewer than the attempts
+  (check (for-all ((spec (lambda (rng) (list (random-below rng 6) (1+ (random-below rng 4))))))
+           (destructuring-bind (failures attempts) spec
+             (let ((outcome (handler-case (multiple-value-list
+                                           (call-with-retries (flaky-function failures)
+                                                              :attempts attempts))
+                              (error () :error))))
+               (if (< failures attempts)
+                   (equal outcome (list :ok (1+ failures)))
+                   (eq outcome :error)))))))
+```
+
+The property test says exactly when it works: with *f* failures before success and *n* attempts, the call succeeds if and only if *f < n*, and then it has made *f + 1* calls.
+
+## 18.16 What a handler can see: state at signal time
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defvar *context* '()
+  "A stack of labels that say what the program is doing, innermost first.")
+
+(defun call-in-context (label function)
+  (let ((*context* (cons label *context*)))
+    (funcall function)))
+
+(defmacro in-context (label &body body)
+  "Evaluate BODY with LABEL pushed on *CONTEXT*."
+  `(call-in-context ,label (lambda () ,@body)))
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-state-at-signal-time
+  (let ((seen-by-handler :unset) (seen-by-clause :unset))
+    (handler-case
+        (handler-bind ((error (lambda (c) (declare (ignore c)) (setf seen-by-handler *context*))))
+          (in-context :outer
+            (in-context :inner
+              (error "boom"))))
+      (error () (setf seen-by-clause *context*)))
+    ;; HANDLER-BIND runs where the error was signaled, inside both bindings...
+    (check (equal seen-by-handler '(:inner :outer)))
+    ;; ...HANDLER-CASE runs after they have been undone
+    (check (null seen-by-clause))))
+```
+
+A special variable (Chapter 14) bound by the code that signaled is **still bound** in a `handler-bind` handler, because the handler runs on top of that code; a `handler-case` clause runs after the bindings have been undone. This is why a logging or reporting policy that wants to say "what was the program doing" belongs in a `handler-bind` handler, and why a `handler-case` that wants the context has to find it in the condition's slots, which the signaler must have filled in.
+
+## 18.17 Broad handlers hide bugs
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-broad-handlers-hide-bugs
+  (flet ((add-one (line) (+ 1 line)))            ; a BUG: LINE is a string, not a number
+    ;; a handler for ERROR swallows the bug together with the failure it meant to handle
+    (check (eq (handler-case (add-one (ch18-opaque "1,2")) (error () :ignored)) :ignored))
+    ;; a handler for the specific condition lets the bug through, where somebody can see it
+    (check (eq (handler-case
+                   (handler-case (add-one (ch18-opaque "1,2")) (malformed-row () :ignored))
+                 (type-error () :bug-visible))
+               :bug-visible))))
+```
+
+`(handler-case form (error () ...))` handles every `error`, including the `type-error` that a typo in your own code causes. The first check shows the bug disappearing; the second shows a handler for the condition the code means to handle, which lets the bug through to where somebody can see it. **Handle the narrowest type you can recover from**, and prefer a type of your own (`malformed-row`) over the general one. The standard `ignore-errors` is `handler-case` of `error` and has the same weakness: it returns `NIL` and the condition, and it is for cases where *any* failure really is acceptable.
+
+## 18.18 Conditions while a macro expands
+
+A macro function is an ordinary function that runs at compile time (Chapter 16), so it can signal conditions and offer restarts like any other. The macro below judges its literal argument at expansion time, and offers `use-value` so that a caller can say "expand into this instead".
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (define-condition bad-literal (error)
+    ((form :initarg :form :reader bad-literal-form))
+    (:report (lambda (condition stream)
+               (format stream "~S is not a positive number" (bad-literal-form condition))))))
+
+(defmacro positive-literal (form)
+  "Expand into FORM. When FORM is a literal that is not a positive number, signal BAD-LITERAL
+while the macro expands, offering USE-VALUE to expand into a replacement instead."
+  (if (and (atom form) (not (symbolp form)) (not (and (realp form) (plusp form))))
+      (restart-case (error 'bad-literal :form form)
+        (use-value (replacement) replacement))
+      form))
+```
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(deftest test-conditions-at-expansion-time
+  (check (eql (macroexpand-1 '(positive-literal 5)) 5))
+  (check (eq (macroexpand-1 '(positive-literal x)) 'x))                     ; not a literal: not judged
+  (check (equal (macroexpand-1 '(positive-literal (f))) '(f)))
+  ;; the clause returns a marker: when nothing is signaled, MACROEXPAND-1 returns the literal
+  ;; itself, and a clause that returned the literal too could not tell the two cases apart
+  (check (equal (handler-case (macroexpand-1 '(positive-literal -3))
+                  (bad-literal (condition) (list :signaled (bad-literal-form condition))))
+                '(:signaled -3)))
+  ;; any real number above zero is accepted (floats, ratios); anything else that is a literal is judged
+  (check (eql (macroexpand-1 '(positive-literal 2.5)) 2.5))
+  (check (eql (macroexpand-1 '(positive-literal 1/2)) 1/2))
+  (check (equal (handler-case (macroexpand-1 '(positive-literal -1.5))
+                  (bad-literal (condition) (list :signaled (bad-literal-form condition))))
+                '(:signaled -1.5)))
+  (check (equal (handler-case (macroexpand-1 '(positive-literal "x"))
+                  (bad-literal (condition) (list :signaled (bad-literal-form condition))))
+                '(:signaled "x")))
+  ;; a caller chooses the policy: expand into a replacement
+  (check (eql (handler-bind ((bad-literal (lambda (c) (declare (ignore c)) (use-value 1))))
+                (macroexpand-1 '(positive-literal -3)))
+              1))
+  (check (eql (handler-bind ((bad-literal (lambda (c) (declare (ignore c)) (use-value 1))))
+                (eval '(positive-literal 0)))
+              1)))
+```
+
+`bad-literal` is defined inside `eval-when`, because the macro function needs the class at compile time (Chapter 16): the helper rule applies to conditions as it does to functions. The tests call `macroexpand-1` and `eval`, which run the macro function in the caller's dynamic extent, so a `handler-bind` around them does see the condition and `use-value` works.
+
+`compile-file` is different, and the next test records what SBCL 2.2.9 does.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defparameter *bad-literal-source*
+  "(in-package :cs)
+(defun ch18-uses-bad-literal () (positive-literal -3))
+"
+  "A file whose only function contains a macro call that signals an error as it expands.")
+
+(deftest test-expansion-error-during-compile-file
+  (call-with-temporary-source
+   *bad-literal-source*
+   (lambda (source fasl)
+     (let ((handler-ran nil))
+       ;; Our handler is OUTSIDE COMPILE-FILE; the compiler has handlers of its own, inside.
+       (multiple-value-bind (failure-p warnings-p)
+           (handler-bind ((bad-literal (lambda (c) (declare (ignore c)) (setf handler-ran t))))
+             (compile-file-quietly source fasl))
+         (declare (ignore warnings-p))
+         ;; the compile reports failure: SBCL turned the macro's error into a compile-time error
+         (check failure-p)
+         ;; and, in SBCL 2.2.9, did so before our outer handler was consulted
+         (check (not handler-ran)))
+       ;; loading the fasl succeeds; calling the function reports the error at run time
+       (load-quietly fasl)
+       (check (eq (handler-case (funcall 'ch18-uses-bad-literal) (error () :error-at-run-time))
+                  :error-at-run-time)))))
+  (fmakunbound 'ch18-uses-bad-literal))
+```
+
+**The compiler has handlers of its own, inside ours.** When the macro signals `bad-literal` during `compile-file`, SBCL's handler gets it first, turns it into a compile-time error, and compilation continues: `compile-file` reports failure, and our outer handler never ran. The fasl loads, and calling the function signals an error at run time, as if the form had been replaced by a call to `error`. A restart offered during macroexpansion is therefore a tool for `macroexpand`, tools that expand code, and tests; to let the caller choose a compile-time policy, one option (a sketch I have **not** tested) is for the macro to consult a special variable that the caller binds around `compile-file`. The behavior above is that of SBCL 2.2.9; the standard allows either choice.
+
+## 18.19 The model against the real system
+
+Section 18.4 gives a model of handler search that fits in ten lines. We now run it as code, and compare it with the real system on random programs.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(define-condition ch18-base (condition) ())
+(define-condition ch18-mid (ch18-base) ())
+(define-condition ch18-leaf (ch18-mid) ())
+(define-condition ch18-other (condition) ())
+
+(defun handler-stack-form (stack signaled)
+  "STACK lists (ID KIND TYPE), outermost first. Build the form that nests the handlers and
+signals a condition of type SIGNALED innermost. KIND is :BIND (log, then decline) or :CASE
+(unwind, then log)."
+  (if (null stack)
+      `(signal ',signaled)
+      (destructuring-bind (id kind type) (first stack)
+        (ecase kind
+          (:bind `(handler-bind ((,type (lambda (c) (declare (ignore c)) (ch17-note ,id nil))))
+                    ,(handler-stack-form (rest stack) signaled)))
+          (:case `(handler-case ,(handler-stack-form (rest stack) signaled)
+                    (,type () (ch17-note ,id nil))))))))
+
+(defun model-handler-trace (stack signaled)
+  "The model: walk from the innermost handler outward; a :BIND handler whose type fits runs and
+declines; the first :CASE handler whose type fits runs and ends the search."
+  (let ((trace '()))
+    (dolist (entry (reverse stack) (nreverse trace))
+      (destructuring-bind (id kind type) entry
+        (when (subtypep signaled type)
+          (push id trace)
+          (when (eq kind :case)
+            (return (nreverse trace))))))))
+```
+
+`handler-stack-form` builds, from a list of `(id kind type)`, the nested form with `handler-bind` or `handler-case` at each level, and signals a condition of the given class innermost; every handler records its `id`. `model-handler-trace` predicts the trace by the rule of Section 18.4: walk from the innermost entry outward, a `:bind` entry whose type fits records and declines, and the first `:case` entry that fits records and ends the search.
+
+```lisp
+;;; [tested] lisp/ch18-conditions.lisp
+(defun random-handler-stack (rng)
+  (loop for id from 0 below (random-below rng 6)
+        collect (list id
+                      (if (zerop (random-below rng 2)) :bind :case)
+                      (nth (random-below rng 5) '(ch18-base ch18-mid ch18-leaf ch18-other condition)))))
+
+(deftest test-handler-search-against-a-model
+  ;; one example by hand, then the model against the real thing on random stacks
+  (check (equal (model-handler-trace '((0 :bind ch18-base) (1 :case ch18-mid) (2 :bind ch18-leaf))
+                                     'ch18-leaf)
+                '(2 1)))
+  (check (equal (model-handler-trace '((0 :bind ch18-base) (1 :case ch18-leaf)) 'ch18-mid) '(0)))
+  (check (for-all ((case-data (lambda (rng)
+                                (list (random-handler-stack rng)
+                                      (nth (random-below rng 4)
+                                           '(ch18-base ch18-mid ch18-leaf ch18-other))))))
+           (destructuring-bind (stack signaled) case-data
+             (setf *ch17-trace* '())
+             (safe-eval-outcome (lambda () (eval (handler-stack-form stack signaled))))
+             (equal (reverse *ch17-trace*) (model-handler-trace stack signaled))))))
+
+(deftest test-restart-search-against-a-model
+  ;; COMPUTE-RESTARTS lists restarts innermost first; the model is the reversed stack
+  (check (for-all ((names (lambda (rng)
+                            (loop repeat (random-below rng 5)
+                                  collect (nth (random-below rng 3) '(ch18-ra ch18-rb ch18-rc))))))
+           (let ((form `(mapcar #'restart-name
+                                (remove-if-not (lambda (r) (member (restart-name r)
+                                                                   '(ch18-ra ch18-rb ch18-rc)))
+                                               (compute-restarts)))))
+             (dolist (name (reverse names))
+               (setf form `(restart-case ,form (,name () nil))))
+             (equal (second (safe-eval-outcome (lambda () (eval form)))) (reverse names))))))
+```
+
+The first checks are two cases computed by hand. Then 200 random stacks of up to five handlers, with types from a four-class hierarchy plus `condition`, and four signaled classes, are built, evaluated, and compared with the model. The second test does the same for the restart stack: `compute-restarts` lists restarts innermost first, which is the reversed nesting order. Passing is evidence for Theorems 1 and 2 in SBCL 2.2.9 on these programs; it is not a proof for the language.
+
+## 18.20 Correctness
+
+* **The model and the real system agree** on 200 random handler stacks and 200 random restart stacks, and on hand-computed cases (Theorems 1–3 are the statements being tested; Theorem 3 also by a direct test).
+* **The separation of mechanism and policy** is tested by a property: three policies agree with a condition-free model on 200 random inputs, while the importer is not edited.
+* **Order of events** (handler, then cleanup, then clause) is tested by a trace; **visibility** of restarts and of dynamic state is tested for `handler-bind` and the lack of it for `handler-case`.
+* **`call-with-retries`** is tested on 200 random (failures, attempts) pairs against the rule *f < n*, and by cases for the type filter and the final failure reaching the caller.
+* **The behavior of SBCL during `compile-file`** is tested with real temporary files (Chapter 16), and stated as SBCL's.
+* **Not covered:** the debugger and `*break-on-signals*` (implementation-specific, untested); `restart-bind` and `with-condition-restarts`; interactive restarts (`:interactive`); threads (handler and restart stacks are per thread in implementations with threads, which the standard does not define); other implementations.
+
+## 18.21 Complexity
+
+`signal` costs one type test per active handler binding until a binding transfers control, so it is linear in the number of bindings, which is why deep stacks of handlers cost more, and why conditions are for exceptional situations and not for ordinary control flow. `find-restart` is linear in the number of active restarts. Making a condition object allocates. These costs are read from the definitions and **not measured** here.
+
+## 18.22 Practical applications
+
+Parsers and importers that skip, substitute or stop (the example). Retry and fallback around unreliable operations. Interactive debugging: a debugger lists the restarts that `compute-restarts` returns, and offering a good `use-value` or `retry` restart turns a crash into a menu. Test frameworks, including the harness of this book: `check` evaluates its form inside a `handler-case` so that an error in a test is a failed check, not a stop. Compilers: a macro that signals an error becomes a compile-time error with context (Section 18.18). Logging and metrics that must observe conditions without changing what happens, as `handler-bind` handlers that decline.
+
+## 18.23 Alternatives and comparisons
+
+| Approach | Strengths | Weaknesses |
+|---|---|---|
+| conditions and restarts | the mechanism of recovery stays where it is known, the policy where it is chosen; the stack is intact for the handler | more concepts; a restart nobody invokes is wasted code |
+| `handler-case` only (the `try`/`catch` of most languages) | simple; recovery after the unwinding | no recovery at the point of failure; the information about how to recover is lost |
+| return values (`NIL`, a second value, a result object) | the failure is visible in the data flow; no non-local control | every caller must check; nothing is offered for recovery |
+| `catch`/`throw` or `block`/`return-from` | cheap non-local exit | no search, no types, no restarts |
+| error codes in global state | none | easy to forget, hard to compose |
+
+In languages whose exceptions run the catch clause after unwinding, the equivalent of a catch clause is `handler-case`. The combination of `handler-bind` and restarts has no counterpart there, and it is the part of the Common Lisp design that is hardest to retrofit.
+
+## 18.24 Common mistakes
+
+* **Handling `error` when a narrower type is meant**: the bug is swallowed with the failure (tested).
+* **Using `handler-case` when a restart is needed**: the restart is gone after the unwinding (tested).
+* **Writing a restart name in the wrong package**: `invoke-restart` signals a `control-error` (tested).
+* **Keeping a restart object after its extent**: undefined behavior; in SBCL it crashed my first draft of a test (Section 18.11).
+* **Putting a broad clause before a narrow one** in a `handler-case`: the first applicable clause wins (tested).
+* **Expecting a handler to see itself**, or to be called for conditions it signals: it is not active inside itself (tested).
+* **Using `error` for a condition that is not an error**: if nobody handles it, the debugger opens. `signal` returns `NIL` (tested).
+* **Using a variable as the type in `handler-bind`**: the type is not evaluated. Bind `condition` and test `typep` (as `call-with-retries` does).
+* **A handler that returns when it meant to recover.** Returning declines; the condition goes outward and may reach the debugger. To recover, transfer control: invoke a restart or use `handler-case`.
+* **Expecting an outer handler to see a macro's error during `compile-file`** in SBCL: the compiler's handler is inside (tested, SBCL-specific).
+* **Using conditions for ordinary control flow** (loop exits, lookups that often fail): handler search and condition allocation cost more than a conditional, and the code is harder to read.
+
+## 18.25 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `with-retries` | **Thin macro over a function.** It hides a `lambda`; `call-with-retries` is the abstraction and is what other code should call. |
+| `in-context` | **Thin macro over `call-in-context`**, for the same reason. |
+| `positive-literal` | **Macro earns its keep**: it must look at the *form* of its argument at compile time, which a function cannot. It also shows that macros can signal conditions. |
+| the three policies, `parse-row`, `parse-rows` | **Functions.** Nothing here needs new syntax. |
+| `handler-case`, `handler-bind`, `restart-case` | The standard's own macros: they must be macros, because they bind handlers and restarts around forms they do not evaluate until the binding exists. Exercise 18.6 writes `handler-case` from `block` and `handler-bind`. |
+
+## 18.26 Exercises
+
+1. **(Beginner)** Predict, then check with a test: what `signal`, `warn`, `error` and `cerror` do, and what each returns, when (a) nothing handles them, (b) a handler returns without transferring control. Use handlers that transfer control where a call would not return.
+2. **(Beginner)** Define a condition `bad-quantity` with slots for the text and the reason, and a report, and a function `parse-quantity` that signals it for a string that is not a positive integer. Test the slot readers and the report.
+3. **(Intermediate)** Write `parse-rows-collecting`, a policy that skips bad rows and returns **two values**: the parsed rows and the list of the bad row numbers, using only `handler-bind` and the restart `parse-rows` already offers.
+4. **(Intermediate)** Write `first-successful (functions)`, which calls the functions in turn and returns the first result that does not signal an `error`; if all fail it signals `all-failed`, a condition with a slot for the list of conditions that were signaled.
+5. **(Intermediate)** Add to `call-with-retries` an `:on-retry` function that is called with the attempt number and the condition *before* each retry. Test the order of calls and notifications.
+6. **(Advanced)** Write `my-handler-case`, with any number of clauses (not `:no-error`), as a macro over `block`, `return-from` and `handler-bind`, with gensyms for its internal names. Test it against the model of Section 18.19 by substituting it for `handler-case`, and test that it captures nothing and passes multiple values through.
+7. **(Advanced)** Write `call-with-condition-observer (function observer)`, which calls `observer` on every condition signaled during `function`, without changing what happens. Show that an observer *outside* a `handler-case` does not see the conditions the `handler-case` handles, an observer *inside* does, and an inner `handler-bind` that declines does not hide a condition from it.
+8. **(Advanced)** Using `in-context`, write a version of `parse-rows` that records the row number in the context, a policy that skips bad rows and returns the contexts *as they were when each row failed*, and a `handler-case` version of the same policy. Explain the difference in what they can report.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 18.27 Further reading
+
+* *Common Lisp HyperSpec*, chapter 9 (Conditions) and the entries for `handler-bind`, `handler-case`, `restart-case`, `signal`, `warn`, `error`, `cerror`, `invoke-restart`, `compute-restarts`, `use-value`, `store-value`, `check-type`, `assert`.
+* Seibel, *Practical Common Lisp*, Apress, 2005, chapter 19 (conditions and restarts, with the log-parsing example).
+* Steele, *Common Lisp the Language*, 2nd ed., chapter 29 (Conditions).
+* Pitman, K. M., "Condition handling in the Lisp language family," in *Advances in Exception Handling Techniques*, Lecture Notes in Computer Science 2022, Springer, 2001.
+
+## 18.28 Chapter summary
+
+* A failure has three parts, announcing, choosing a response, and recovering, and Common Lisp lets different code do each: low-level code signals and offers restarts (mechanism), high-level code handles and chooses (policy).
+* `signal` returns `NIL` when nothing handles it, `warn` prints and returns `NIL`, `error` never returns, and `cerror` is `error` with a `continue` restart.
+* Handlers are searched innermost first, in written order within a cluster; a handler that returns declines; a handler is not active inside itself. A ten-line model of this agrees with SBCL on 200 random stacks.
+* `handler-bind` runs where the condition was signaled, with the stack, the restarts and the dynamic bindings intact; `handler-case` runs after unwinding, and cannot use restarts established below it.
+* Restarts are found by name, and the name is a symbol: export it. A restart object is valid only in its dynamic extent.
+* The standard restarts `use-value`, `store-value`, `continue` and `muffle-warning` are offered by `check-type`, `assert` and `warn`.
+* A retry is a handler that invokes a restart; the type of a handler binding is not evaluated, so a run-time type needs `condition` and `typep`.
+* Handle the narrowest type you can recover from: `error` also catches your own bugs.
+* A macro may signal conditions while it expands; under `compile-file`, SBCL's own handler is inside the caller's and turns the error into a compile error.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 135   files generated: 33   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 201   files generated: 37   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 213 tests, 8319 checks, 0 failures
-mode compile : 213 tests, 8319 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 261 tests, 8601 checks, 0 failures
+mode compile : 261 tests, 8601 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -10316,8 +12066,22 @@ Notes, for honesty:
   4. **Tests that touch the file system.** Chapter 16 writes temporary files under `/tmp`, compiles them, and loads the fasl. A test checks that both files are deleted afterwards, including when the body signals an error. The tests assume a Unix-like `/tmp` and SBCL.
 * **Mutation testing of chapter 16.** **25 mutants** (19 of the chapter code including one deliberately wrong expectation, 6 of the solutions). First run: **1 survived**, the swap of the two return values of `compile-file-quietly`; after investigating (finding 3d) I judge it **equivalent in SBCL for every case I could construct** (the two values are equal in all of them), and I recorded the finding as a test rather than force a distinction that does not exist. One *added* test came from an observation before the run: nothing checked that the temporary files were deleted, so the mutant that leaves the source file behind would have survived; the test `test-temporary-files-are-removed` was added and kills it. Everything else was detected, **22 by a named failing check**, and **three only by weaker means**: an inverted `until` by a timeout (it loops forever), a double-evaluating `my-or` by an unhandled error, and a `my-cond` that drops test-only clauses by an unhandled error. Those three show that the tests fail, not which check failed.
 * **What is and is not established in chapter 16.** (a) The expansion shapes, the behavior of the macros, and their agreement with the standard `or`, `and`, `cond` on 300 random trace-recording programs each. (b) The compile/load/execute timing is tested on real files, in SBCL; other implementations may differ in details the standard leaves open. (c) Nested backquote, reader macros, compiler macros, `&whole` inside nested lists, symbol macros, and `declare` placement are **not covered**. (d) The complexity statements are from the code and **not measured**.
+* **Installment 14 (chapter 17: macros II, capture, single evaluation, and hygiene).** Environment: SBCL 2.2.9 installed from the Ubuntu package in a fresh sandbox (`apt-get update` was needed first); the existing book was extracted from the zip and its baseline (213 tests, 8,319 checks) re-run green before any change. Code and tests were first written in a scratch file (16 tests), the solutions separately (8 tests), then spliced into the book by a script that slices the tested code into the text, so the book's code blocks are the tested code.
+  1. **Mistakes of mine in my own tests, found by running.** The first scratch run had two failures, both expectations of mine: in `naive-max2` *both* argument forms occur twice in the text of the expansion (I expected one), and a `prefixed-symbol` check was meaningless and would have interned a symbol into `CS`. The first solutions run had three: the captured `count` of `ex17-with-counter` receives the caller's `incf` (result 1, caller's variable still 10); naming a place twice in `toggle` leaves the vector unchanged (it does not toggle another element, as I had written); and an `eval` of a form with an unbound variable.
+  2. **A better exercise found by reading my own solution.** I had intended `ex17-clamp` to be the correct macro of the set; `(max low (min x high))` evaluates `low` before `x` although `x` comes first in the call, so it is an *order* bug. The exercise now has one bug of each kind and one correct macro (`ex17-average`).
+  3. **A false claim in my draft, caught on review before the build.** The draft said that the `discard-then` test was added after a mutation run showed a gap; in fact I added it from reasoning (the temporaries are bound by a parallel `let`, so only the user's *body* can expose a capture), and the mutation run later showed that the shape test also catches that mutant. The text now says so. Two forward references were also wrong (I had cited Chapter 18 for a rule that lives in Chapter 16, and Chapter 24 for hygiene); I checked them against the table of contents and corrected them.
+  4. **Facts confirmed by running** (not assumed): `gensym` with an integer argument leaves `*gensym-counter*` unchanged; `make-symbol` never touches it; `gentemp` interns (and the symbol is found by `intern`); a gensym printed twice and read back becomes two symbols unless `*print-circle*` is true; an `flet` or `macrolet` of a non-`COMMON-LISP` function name changes what `doubled` calls and `(funcall (symbol-function ...))` does not; `swap-places` and `rotatef` agree on the final vector and on the evaluation trace for 200 random cases, and `my-swap` does not (`#(2 2 1)`, `i` = 2). The nested-backquote `once-only` worked on its first run and expands like the `list` version.
+  5. **Housekeeping.** An empty directory literally named `{tools,code,appendices}` (left by an old shell brace-expansion typo) was removed.
+* **Mutation testing of chapter 17.** **27 mutants** were run against the code *extracted from the book* (19 of the chapter, 8 of the solutions), each applying one textual change and running the whole suite. First run: **4 survived**. (a) `prefixed-symbol` without its no-home-package error: a real gap, because `intern` into `nil` also signals an error and the test accepted any error; the test now checks the message. (b) `awhen` keeping only the first body form: a real gap, because every test had a one-form body. (c) `first-occurrence-order` using `push` instead of `pushnew`: a real gap, because no test used an argument that occurs twice. (d) `aif` whose else branch rebinds `it` to `nil`: an **equivalent mutant**, since in the else branch `it` already is `nil`; it is not counted as a gap. After the three fixes every other mutant is detected by a **named failing check** (no hangs, no crashes). Two predicted gaps were closed *before* this run (the default `:skip` of `bind-once` on a variable symbol, and `eq` versus `equal` in the order check). An earlier run of 13 mutants against the scratch file also caught all of them, once a mistyped pattern for the most important mutant (a `once-only` that reuses the parameter names) was corrected.
+* **What is and is not established in chapter 17.** (a) The three bugs are each kept as a macro and exposed by a counter, a trace, or a caller variable with the macro's likely name; `once-only` agrees with the function it models on values *and* traces on 200 random triples; `swap-places` agrees with `rotatef` on 200 random cases; the proof in 17.16 is by hand and was not machine-checked. (b) The hygiene checker is tested on kept buggy macros and fixed ones, and its blind spots (binders introduced by `dotimes`, `do`, `loop`, `flet`, `labels`, symbol macros; capture in the other direction; order) are pinned by tests and stated in the text; it is a check on the *given arguments*, not a proof about a macro. It understands only the small language of Chapter 14. (c) The complexity statements of 17.17 are read from the code and **not measured**. (d) Statements about libraries (Alexandria's `once-only`) are from memory and were **not tested**. (e) The two Mermaid diagrams were written by hand and **not rendered** here. (f) `gentemp` is tested only for the properties stated (interned, not `eq` to a second call, name begins with the prefix); its exact naming is implementation-specific. (g) Everything is SBCL 2.2.9 only.
+* **Installment 15 (chapter 18: conditions and restarts).** Environment: SBCL 2.2.9 (Ubuntu package). Code and tests were first written in a scratch file (16 tests) and the solutions separately (8 tests), then spliced into the book by the same script as before, and the real extract-and-build pipeline was run on the result.
+  1. **Two defects in my own first draft, found by running.** (a) A compile-time **WARNING**: SBCL proves that `(+ 1 (princ-to-string 2))` is a type error; the tests now use an opaque identity function for values they want to be wrong at run time only. (b) An **SBCL memory fault** (the image reported possible corruption and exited): my `:report` test printed a restart object *after* its `restart-case` had exited. A restart has the dynamic extent of its `restart-case` and SBCL may stack-allocate it, so this is undefined behavior; the test now prints it inside the extent, and the chapter states the rule (18.11) without reproducing the crash in a test.
+  2. **Other mistakes of mine, caught before or during the first runs.** The "returns `NIL` when there is no such restart" checks for `use-value` and `continue` depend on the environment (a REPL or `load` may establish `continue`), so they run only when the restart is absent. The 200-trial random tests call `eval`, so they go through `safe-eval-outcome` to keep compiler notes out of the output. In the first solutions run my observer test put the `handler-case` between the observer and the signal, so the clause legitimately took control first (my design error, not a code error). Theorem 3 says a running handler's *sibling bindings* are not active either, but only the outer-handler half was tested; a test was added.
+  3. **Test strength, by mutation.** 30 mutants were run on the code extracted from the book (21 in the chapter, 9 in the solutions; two of the 21 are *controls* with a deliberately wrong expectation, to show the tests are sensitive to expectations): **all 30 were caught** by a named failing check on the first sweep. A clean sweep can mean easy mutants, so four hand-picked probes followed. **Two survived**: `positive-literal` ignoring string literals, and rejecting positive floats. Tracing why showed a *non-discriminating test pattern*: a `handler-case` clause that returned the literal from the condition, while `macroexpand-1` of a literal that is **not** judged also returns the literal, so the check could not tell "signaled" from "not signaled" (the `-3` check had the same flaw and was hidden by another test). The clauses now return a marker (`(:signaled form)`), floats, ratios, negative floats and strings are tested, and the four probes are caught (1, 4, 7 and 11 failing checks). The 30-mutant sweep ran before these last test edits; only the four probes were re-run afterwards. One mutation run was lost to the tool's time limit (31 mutants in one command) and was rerun in slices.
+  4. **Facts confirmed by running, not assumed (SBCL 2.2.9).** The handler search order of the model (innermost first; a `handler-bind` handler that fits runs and declines; the first fitting `handler-case` clause ends the search) agrees with the real system on **200 random handler stacks** (up to five handlers, five type choices, four signaled classes) and on 200 random restart stacks; three importer policies agree with a condition-free model on 200 random inputs; `call-with-retries` succeeds exactly when failures < attempts on 200 random pairs; `my-handler-case` (Exercise 18.6) gives the model's traces when substituted for `handler-case` in the same 200 stacks. During `compile-file`, a macro's `bad-literal` error is handled by the **compiler's own inner handler** first: `compile-file` reports failure, a caller's outer `handler-bind` is **not** run, the fasl loads, and calling the function signals an error at run time. That is tested and stated as SBCL's behavior; the standard allows either.
+* **What is and is not established in chapter 18.** (a) The formal definition (18.4) and Theorems 1-3 are a model proved by reading the definition; the *agreement of the model with SBCL* is evidence by random testing, not a proof about the language. (b) The equivalence of `handler-case` with a `block`/`handler-bind` form is a semantic argument, supported by the `my-handler-case` tests, not machine-checked. (c) Not covered and not tested: the debugger and `*break-on-signals*`, `restart-bind`, `with-condition-restarts`, interactive restarts, threads, `:no-error` in `my-handler-case`, and any implementation but SBCL 2.2.9. (d) The statement that a caller could choose a compile-time policy through a special variable is a sketch, marked untested in the text. (e) The cost statements of 18.5 and 18.21 are read from the definitions and **not measured**. (f) The Mermaid diagram of 18.3 was written by hand and **not rendered** here.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 13. Next: Chapter 17 (macros II: capture, single evaluation, once-only).*
+*End of installment 15. Next: Chapter 19 (structures, classes, generic functions).*

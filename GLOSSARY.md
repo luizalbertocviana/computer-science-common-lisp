@@ -131,3 +131,15 @@
 **Load time.** The phase in which the top-level forms of a fasl or source file run as it is loaded (Ch. 16).
 **Macro function.** The function of a form and an environment that implements a macro (Ch. 16).
 **Macroexpansion time.** When a macro function runs: during compilation, before the program runs (Ch. 16).
+**Anaphoric macro.** A macro that deliberately binds a conventional name, usually `it`, to the value of a subform; the capture is its interface (Ch. 17).
+**Capture (variable capture).** A binding introduced by a macro hides a variable of the caller, or a local function of the caller replaces a function the expansion calls (Ch. 17).
+**Hygiene.** The property that names introduced by a macro cannot capture the caller's names and vice versa; Common Lisp macros are not hygienic by default, and gensyms and `once-only` provide it by hand (Ch. 17).
+**Multiple evaluation.** An argument form that occurs more than once in an expansion and is therefore evaluated more than once (Ch. 17).
+**`once-only`.** A macro-writing macro that binds each argument form to a fresh variable with one `let`, so the form is evaluated once, in the order of the call (Ch. 17).
+**Place.** A form that denotes a storage location and can be the target of `setf`, such as `(aref v i)` or `(gethash k table)` (Ch. 17).
+**Setf expansion.** The five values returned by `get-setf-expansion` (temporaries, their value forms, store variables, a writer form, a reader form) that let a macro evaluate a place's subforms once (Ch. 17).
+**Condition.** An object that represents a situation a program may need to respond to (an error, a warning, or any other event); it is an instance of a class defined with `define-condition` (Ch. 18).
+**Handler.** A function that is called when a condition of a given type is signaled; it may decline by returning, or transfer control (Ch. 18).
+**Restart.** A named, dynamically scoped way of continuing, established by `restart-case` and invoked by name; its name is a symbol, and the object is valid only in its dynamic extent (Ch. 18).
+**Mechanism and policy.** Low-level code that knows how to recover offers restarts (mechanism); high-level code that knows which recovery is right chooses among them with handlers (policy) (Ch. 18).
+**Declining.** A handler declines a condition by returning; the search for a handler then continues outward (Ch. 18).
