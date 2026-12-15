@@ -143,3 +143,10 @@
 **Restart.** A named, dynamically scoped way of continuing, established by `restart-case` and invoked by name; its name is a symbol, and the object is valid only in its dynamic extent (Ch. 18).
 **Mechanism and policy.** Low-level code that knows how to recover offers restarts (mechanism); high-level code that knows which recovery is right chooses among them with handlers (policy) (Ch. 18).
 **Declining.** A handler declines a condition by returning; the search for a handler then continues outward (Ch. 18).
+**Class precedence list.** The ordering of a class and all its superclasses, from most to least specific, used to order methods; a class precedes its superclasses, which keep the order in which they were written (Ch. 19).
+**Generic function.** A function whose behavior is chosen at call time from all of its arguments, by selecting and ordering methods (Ch. 19).
+**Method.** One piece of the behavior of a generic function, with specializers (classes or `eql` objects) for the required parameters and an optional qualifier such as `:before` (Ch. 19).
+**Method combination.** The rule that combines the applicable methods of a generic function into one effective method: the standard one runs `:around`, `:before`, the primary chain and `:after` methods; others combine results with an operator (Ch. 19).
+**Multiple dispatch.** Choosing a method from the classes of several arguments; the leftmost differing argument decides unless `:argument-precedence-order` says otherwise (Ch. 19).
+**Slot.** A named part of an instance of a class (or of a structure) (Ch. 19).
+**Metaobject Protocol (MOP).** The classes and generic functions that CLOS is itself built from; it is not part of ANSI Common Lisp and is provided by implementations (SBCL: package `sb-mop`) (Ch. 19).

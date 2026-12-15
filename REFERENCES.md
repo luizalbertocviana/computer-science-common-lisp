@@ -64,3 +64,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Clinger, W., and Rees, J. "Macros that work." *Proceedings of the 18th ACM Symposium on Principles of Programming Languages (POPL)*, 1991.
 * Dybvig, R. K., Hieb, R., and Bruggeman, C. "Syntactic abstraction in Scheme." *Lisp and Symbolic Computation* 5(4), 1993.
 * Pitman, K. M. \"Condition handling in the Lisp language family.\" In *Advances in Exception Handling Techniques*, Lecture Notes in Computer Science 2022, Springer, 2001.
+* Keene, S. E. *Object-Oriented Programming in Common Lisp: A Programmer's Guide to CLOS.* Addison-Wesley, 1989.
+* Kiczales, G., des Rivieres, J., and Bobrow, D. G. *The Art of the Metaobject Protocol.* MIT Press, 1991.

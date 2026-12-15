@@ -11986,15 +11986,1011 @@ In languages whose exceptions run the catch clause after unwinding, the equivale
 
 ---
 
+# Chapter 19: Structures, Classes, and Generic Functions
+
+## 19.1 Learning objectives
+
+* choose between a **structure**, a **class**, a closure and a property list for a piece of data, and say what each gives and costs;
+* define structures with `defstruct` (constructors, predicates, copiers, `:include`, read-only slots) and classes with `defclass` (slots, initargs, initforms, accessors, class-allocated slots);
+* state the **class precedence list** rule precisely and check an executable model of it against SBCL on random class hierarchies;
+* explain how a generic function chooses and orders methods, for one argument and for several, and check an executable model of that against SBCL too;
+* use `:before`, `:after`, `:around`, `call-next-method` and the other method combinations, and say what each does to the order of execution;
+* follow the **initialization protocol** and the protocols for redefining a class and for changing the class of an instance;
+* write a macro over CLOS that generates a class, its accessors, a printer and a generic function, and keep it hygienic (Chapter 17);
+* say which parts of what you used are the standard and which are SBCL's Metaobject Protocol.
+
+## 19.2 Motivation
+
+Every program needs to say "a thing with these parts" and "an operation whose behavior depends on what kind of thing it is". Chapter 14 gave you closures for both, and a closure is often enough. It stops being enough when you want to ask what is inside a thing, print it usefully, give a new kind of thing an old operation without editing the old code, or give an operation different behavior for two arguments at once.
+
+Common Lisp offers two ways to say "a thing with these parts", **structures** (`defstruct`) and **classes** (`defclass`), and one way to say "an operation chosen by kind", the **generic function**. The generic function is the feature that sets CLOS apart from the object systems of most languages: a method does not *belong* to a class, it belongs to a generic function and is chosen from **all** the arguments. That is a different design, and it needs rules for choosing and ordering methods. They are the rules most programmers take on trust and sometimes get wrong, and so, in this chapter, we will write them as small programs and check the programs against the real system.
+
+## 19.3 Intuitive explanation
+
+A **structure** is a fixed-shape record: the fields are known when the structure is defined, the accessors are ordinary functions, and the whole thing is meant to be simple and fast. A **class** is a more flexible record: slots can be added to a class that already has instances, instances can change class, and an accessor is a *generic* function, so subclasses and other code can change what it does.
+
+A **generic function** is a name with a collection of methods. A call looks at the classes of its arguments, finds the **applicable** methods, puts them in order from the most specific to the least, and runs them as a chain in which each method may hand over to the next one (`call-next-method`). Two rules do all the work: how classes are ordered (the **class precedence list**), and how methods are ordered using those lists.
+
+```mermaid
+flowchart TD
+    A["call (f x y)"] --> B["find the applicable methods: each specializer is in the class precedence list of its argument"]
+    B --> C["order them: compare the arguments in turn, by position in the class precedence lists"]
+    C --> D["combine: around methods, then before methods, then the primary chain, then after methods"]
+    D --> E["run the effective method"]
+```
+
+A class with several superclasses, as in the diamond below, shows why the first rule needs care. `D` inherits from `B` and `C`, and both inherit from `A`. Which of `B` and `C` is more specific for `D`? The order in which they are written in `defclass`.
+
+```mermaid
+flowchart BT
+    B["B"] --> A["A"]
+    C["C"] --> A
+    D["D (B C)"] --> B
+    D --> C
+```
+
+The class precedence list of `D` is `(D B C A)`: `D` first, then its superclasses in the order written, and `A`, which both of them inherit from, after both.
+
+## 19.4 Formal definition
+
+**Class, subclass.** A class *C* has an ordered list of **direct superclasses** *S₁ … Sₙ*. *K(C)* is the set of classes reachable from *C* through direct superclasses, including *C*.
+
+**Local precedence order** of a class *X* with direct superclasses *S₁ … Sₙ* is the chain *X < S₁ < … < Sₙ*: a class precedes its direct superclasses, and these keep the order in which they were written. Let *R* be the union of the local precedence orders of all *X ∈ K(C)*.
+
+**Class precedence list** *CPL(C)* (HyperSpec, section 4.3.5): a linear ordering of *K(C)* that respects *R*, built by this procedure. Repeat until every class of *K(C)* is placed: let the **candidates** be the unplaced classes that have no unplaced predecessor in *R*; if there are none, the hierarchy is **inconsistent** and there is no list; otherwise choose the candidate that has a direct subclass **farthest to the right** in the list built so far.
+
+**Generic function, method, specializer.** A generic function has *n* required parameters. A method has a specializer for each: a class, or `(eql object)`. A method is **applicable** to arguments *a₁ … aₙ* when for each *i* the specializer is in *CPL(class-of(aᵢ))*, or is `(eql aᵢ)`.
+
+**More specific.** Compare two applicable methods at the first argument, in the **argument precedence order** (left to right by default), whose specializers differ; the one whose specializer comes first in that argument's class precedence list is more specific. An `eql` specializer is more specific than any class.
+
+**Standard method combination** (HyperSpec, section 7.6). With the applicable methods ordered from the most specific to the least, the **effective method** is: the `:around` methods, most specific first, each able to call the rest with `call-next-method`; and, innermost, the `:before` methods (most specific first), then the **primary** methods as a chain of `call-next-method`, then the `:after` methods (most specific **last**). The value is that of the first `:around` method, or of the first primary method if there is none.
+
+## 19.5 Mathematical foundations
+
+The relation *R* is a **partial order** only when it has no cycles; the class precedence list is a **linear extension** of it, that is, a way to put its elements in a line so that every constraint is respected. Linear extensions of a partial order usually are not unique: for `D` above, `(D B C A)` and `(D C B A)` both respect "a class precedes its superclasses", and the written order is what chooses.
+
+**Theorem 1 (existence).** *A linear extension of R exists if and only if R has no cycle, and the procedure of Section 19.4 finds one exactly when it exists.* *Proof.* This is topological sorting. The procedure fails when the set of candidates is empty while some class is unplaced; then every unplaced class has an unplaced predecessor, and following predecessors from any of them must revisit a class, which is a cycle. Conversely, if there is a cycle, no class on it is ever a candidate, so the procedure fails. ∎
+
+**Theorem 2 (the tie-break always has an answer).** *If there are at least two candidates, some class already placed has one of them as a direct superclass, and at most one candidate is a direct superclass of any one placed class.* *Proof.* Let *x* be a candidate other than the first class placed. Some class *z* has *x* as a direct superclass, and *z* precedes *x* in *R*; since *x* is a candidate, *z* is placed. So the rule "a direct subclass farthest to the right" finds a placed class with a candidate among its direct superclasses. If two candidates *x* and *y* are both direct superclasses of the same *z*, the local precedence order of *z* puts one first, say *x < y*; then *y* has the unplaced predecessor *x* and is not a candidate. ∎ The model of Section 19.9 has a fallback for "no placed class has a candidate as a direct superclass", and by Theorem 2 it is unreachable; the model **signals an error** there instead, and the random tests of Section 19.9 would reveal it if the theorem were wrong.
+
+**Consequence for definitions.** A class whose local precedence orders contradict each other (one class lists `B` before `C`, another lists `C` before `B`, and a third inherits from both) has no class precedence list, and SBCL says so when the class is **defined**, not when it is first used (tested below).
+
+**Cost.** The procedure costs at most |K|² steps over the constraints. Computing the list is done once per class and kept; finding the applicable methods and ordering them is done per call signature and cached by implementations. Those costs are read from the definitions and **not measured** here.
+
+## 19.6 How it works: pseudocode
+
+```text
+class-precedence-list(C):
+    K := C and all its superclasses
+    R := for each X in K: the chain  X < s1 < s2 < ... < sn   (s_i the direct superclasses, in order)
+    result := []
+    while some class of K is unplaced:
+        candidates := unplaced classes with no unplaced predecessor in R
+        if candidates is empty: fail (inconsistent hierarchy)
+        choose x in candidates that is a direct superclass of the placed class farthest to the right
+        append x to result
+    return result
+
+applicable-methods(f, args):
+    all methods m of f such that for every i: the specializer of m at i is in class-precedence-list(class-of(args[i]))
+                                              or is (eql args[i])
+
+more-specific(m1, m2, args, order):
+    for i in the argument precedence order:
+        if the specializers of m1 and m2 at i differ:
+            return whether m1's comes first in class-precedence-list(class-of(args[i]))
+
+effective-method(f, args):                              ; standard method combination
+    ms := applicable-methods sorted by more-specific
+    arounds, befores, primaries, afters := the methods of ms by qualifier
+    call arounds in order (each may call the next); innermost:
+        run befores in order; run primaries as a chain; run afters in reverse order
+```
+
+## 19.7 Common Lisp implementation: structures
+
+A structure is a record with a fixed shape, defined by `defstruct`. The definition makes a constructor (`make-vec2`, here with a positional argument list, a "BOA" constructor), a predicate (`vec2-p`), a copier (`copy-vec2`) and an accessor per slot. A slot can be **read-only**, which means it has no `setf` accessor. `:include` makes a structure that extends another, and inherits its slots and accessors.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(in-package :cs)
+(defstruct (vec2 (:constructor make-vec2 (x y)))
+  "A two-dimensional vector, an immutable value: its slots are read-only."
+  (x 0 :type real :read-only t)
+  (y 0 :type real :read-only t))
+
+(defstruct employee
+  (name "" :type string)
+  (salary 0 :type integer)
+  (skills '()))
+
+(defstruct (manager (:include employee))
+  (reports '()))
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-structures
+  (let ((v (make-vec2 1 2)))
+    (check (vec2-p v))
+    (check (not (vec2-p 5)))
+    (check (and (= (vec2-x v) 1) (= (vec2-y v) 2)))
+    (check (typep v 'structure-object))
+    (check (string= (prin1-to-string v) "#S(VEC2 :X 1 :Y 2)"))
+    ;; EQUAL compares structures with EQ; EQUALP looks inside them
+    (check (not (equal v (make-vec2 1 2))))
+    (check (equalp v (make-vec2 1 2)))
+    (check (and (not (eq (copy-vec2 v) v)) (equalp (copy-vec2 v) v)))
+    ;; a read-only slot has no SETF accessor
+    (check (equal (safe-eval-outcome (lambda () (eval '(let ((v (make-vec2 1 2))) (setf (vec2-x v) 5) v))))
+                  '(:error))))
+  ;; in SBCL the accessors of a structure are ordinary functions, not generic functions
+  (check (not (typep #'vec2-x 'generic-function)))
+  ;; :INCLUDE: a manager is an employee, and the accessors are inherited
+  (let ((m (make-manager :name "Ann" :salary 10 :reports (list "Bob"))))
+    (check (and (manager-p m) (employee-p m)))
+    (check (not (manager-p (make-employee :name "Cy"))))
+    (check (string= (employee-name m) "Ann"))
+    (check (eq (type-of m) 'manager))
+    (check (typep m 'employee))
+    ;; the copier is shallow: the copy shares the list
+    (let ((copy (copy-manager m)))
+      (check (not (eq copy m)))
+      (check (eq (manager-reports copy) (manager-reports m)))))
+  ;; Slot types are checked by SBCL at its default safety; the standard does not require it
+  (check (eq (handler-case (make-employee :salary (ch18-opaque "x")) (type-error () :rejected))
+             :rejected)))
+```
+
+Notice what the tests show. `equal` compares structures with `eq`, and `equalp` looks inside; a copier is **shallow**, so a manager and its copy share the list of reports; a read-only slot cannot be set. The last check is **not** a guarantee of the standard: SBCL checks the declared type of a slot when it constructs an instance (at its default safety), while the standard leaves the consequences of a wrong type undefined, so write code that does not rely on it.
+
+## 19.8 Classes and slots
+
+A class is defined by `defclass`: a name, a list of direct superclasses, and slot descriptions. A slot has an `:initarg` (the keyword for `make-instance`), an `:initform` (the default, evaluated when the instance is made and no initarg was given), and `:accessor`, `:reader` or `:writer` options that define generic functions.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defclass account ()
+  ((owner :initarg :owner :reader account-owner
+          :initform (error "An account needs an owner"))
+   (balance :initarg :balance :accessor account-balance :initform 0)))
+
+(defclass savings-account (account)
+  ((rate :initarg :rate :accessor savings-rate :initform 1/100)))
+
+(defclass checking-account (account) ())
+
+(defmethod print-object ((account account) stream)
+  (print-unreadable-object (account stream :type t)
+    (format stream "~A ~A" (account-owner account) (account-balance account))))
+
+(defgeneric monthly-fee (account)
+  (:documentation "The fee, in whole currency units, charged to ACCOUNT each month."))
+
+(defmethod monthly-fee ((account account)) 5)
+(defmethod monthly-fee ((account savings-account)) 0)
+(defmethod monthly-fee ((account checking-account))
+  (if (< (account-balance account) 1000)
+      12
+      (call-next-method)))                    ; the ACCOUNT method: 5
+
+(defclass lazy-record ()
+  ((cached :accessor lazy-cached)))           ; no :initform: the slot starts unbound
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-classes-and-slots
+  (let ((s (make-instance 'savings-account :owner "Ann" :balance 10))
+        (c (make-instance 'checking-account :owner "Bob" :balance 50))
+        (rich (make-instance 'checking-account :owner "Cy" :balance 5000)))
+    (check (and (string= (account-owner s) "Ann") (= (account-balance s) 10) (= (savings-rate s) 1/100)))
+    (check (typep s 'account))
+    (check (eq (class-of s) (find-class 'savings-account)))
+    (check (= (monthly-fee s) 0))
+    (check (= (monthly-fee c) 12))
+    (check (= (monthly-fee rich) 5))                                 ; CALL-NEXT-METHOD reached ACCOUNT
+    ;; the threshold is "below 1000": 999 pays the fee, 1000 does not
+    (check (= (monthly-fee (make-instance 'checking-account :owner "d" :balance 999)) 12))
+    (check (= (monthly-fee (make-instance 'checking-account :owner "d" :balance 1000)) 5))
+    (check (string= (princ-to-string s) "#<SAVINGS-ACCOUNT Ann 10>"))
+    (setf (account-balance s) 99)
+    (check (= (slot-value s 'balance) 99))
+    ;; SLOT-VALUE reaches any slot, even one with no accessor
+    (check (eql (slot-value s 'rate) 1/100))
+    ;; the accessors of a class are generic functions, the reader and the writer separately
+    (check (typep #'account-balance 'generic-function))
+    (check (typep #'(setf account-balance) 'generic-function)))
+  ;; the initform of OWNER is evaluated only when no :OWNER is given
+  (check (eq (handler-case (make-instance 'account) (error () :rejected)) :rejected))
+  ;; an unbound slot signals UNBOUND-SLOT, with the slot name and the instance as data
+  (let ((record (make-instance 'lazy-record)))
+    (check (not (slot-boundp record 'cached)))
+    (check (equal (handler-case (lazy-cached record)
+                    (unbound-slot (condition)
+                      (list (cell-error-name condition) (eq (unbound-slot-instance condition) record))))
+                  '(cached t)))
+    (setf (lazy-cached record) :now)
+    (check (slot-boundp record 'cached)))
+  ;; a slot that does not exist
+  (check (eq (handler-case (slot-value (make-instance 'checking-account :owner "x") 'nope)
+               (error () :no-such-slot))
+             :no-such-slot))
+  ;; an initarg nobody accepts is an error
+  (check (eq (handler-case (make-instance 'checking-account :owner "x" :colour :red)
+               (error () :rejected))
+             :rejected)))
+```
+
+Four points. **Accessors are generic functions**, the reader and the writer separately, so a subclass can change what `account-balance` does; the accessors of a structure, in SBCL, are not. **The `:initform` of `owner` is `(error ...)`**, which makes the slot required: the form is evaluated only when no `:owner` is given. **An unbound slot** has no value until set, and reading it signals `unbound-slot`, whose slot name and instance are data (Chapter 18). And **`call-next-method`** in `monthly-fee` of `checking-account` reaches the method of `account` for a rich customer.
+
+### Shared slots, and slots as variables
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defclass counted ()
+  ((instances :allocation :class :initform 0 :accessor counted-instances)))
+
+(defmethod initialize-instance :after ((object counted) &key)
+  (incf (counted-instances object)))
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-class-allocation-and-slot-macros
+  (let ((first (make-instance 'counted)))
+    (make-instance 'counted)
+    (make-instance 'counted)
+    ;; one slot shared by every instance
+    (check (= (counted-instances first) 3)))
+  ;; WITH-SLOTS and WITH-ACCESSORS make slots look like variables, and SETF works through them
+  (let ((a (make-instance 'savings-account :owner "Ann" :balance 10)))
+    (with-slots (balance rate) a
+      (incf balance 5)
+      (check (= rate 1/100)))
+    (check (= (account-balance a) 15))
+    (with-accessors ((b account-balance)) a
+      (setf b 99))
+    (check (= (account-balance a) 99))))
+```
+
+A slot with `:allocation :class` is **one slot shared by every instance**, here a counter. `with-slots` and `with-accessors` make slots look like variables inside a body, and `setf` works through them, because they are symbol macros (Chapter 23 explains how).
+
+## 19.9 Inheritance: the model of the class precedence list
+
+Section 19.4 gives the rule in a form that fits in a screenful of code. The model takes a hierarchy as a list of `(id . direct-superclass-ids)` and returns the list, or `:inconsistent`.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defun random-supers (rng limit)
+  "One to three distinct integers below LIMIT. Three times out of four they are listed from the
+largest to the smallest, an order that can never contradict another class's (every constraint
+then points from a larger id to a smaller one). Otherwise the order is random, and may
+contradict: those are the inconsistent hierarchies."
+  (let ((pool (loop for i below limit collect i))
+        (count (1+ (random-below rng (min limit 3))))
+        (result '()))
+    (dotimes (k count)
+      (let ((pick (nth (random-below rng (length pool)) pool)))
+        (push pick result)
+        (setf pool (remove pick pool))))
+    (if (< (random-below rng 4) 3)
+        (sort result #'>)
+        (nreverse result))))
+
+(defun random-hierarchy (rng)
+  "A list of (ID . SUPER-IDS) of up to seven classes. Class 0 has no superclass; each later class
+has one to three earlier classes, so class 0 is an ancestor of all of them."
+  (let ((n (1+ (random-below rng 7))))
+    (loop for id below n
+          collect (cons id (when (> id 0) (random-supers rng id))))))
+
+(defun model-cpl (start hierarchy)
+  "The class precedence list of class START by the rule of the standard (HyperSpec 4.3.5.1):
+each class must precede its direct superclasses, and they must keep the order in which they
+were written; among the classes that may come next, choose the one with a direct subclass
+farthest to the right in the list built so far. Returns ids, or :INCONSISTENT when no order
+satisfies the constraints."
+  (flet ((supers (id) (cdr (assoc id hierarchy))))
+    (let* ((all (let ((seen '()))
+                  (labels ((walk (id)
+                             (unless (member id seen)
+                               (push id seen)
+                               (mapc #'walk (supers id)))))
+                    (walk start))
+                  (reverse seen)))
+           (constraints (loop for id in all
+                              append (loop for (before after) on (cons id (supers id))
+                                           while after
+                                           collect (cons before after))))
+           (result '())
+           (remaining all))
+      (loop while remaining
+            do (let ((candidates
+                       (remove-if (lambda (x)
+                                    (find-if (lambda (pair)
+                                               (and (eql (cdr pair) x)
+                                                    (member (car pair) remaining)))
+                                             constraints))
+                                  remaining)))
+                 (when (null candidates)
+                   (return-from model-cpl :inconsistent))
+                 (let ((chosen (or (and (null (rest candidates)) (first candidates))
+                                   (loop for placed in result            ; rightmost first
+                                         for hit = (find-if (lambda (s) (member s candidates))
+                                                            (supers placed))
+                                         when hit return hit)
+                                   ;; Unreachable: a candidate's direct subclasses are all placed,
+                                   ;; because each precedes it, so some placed class has it as a
+                                   ;; direct superclass. The tests would reveal it if this ran.
+                                   (error "MODEL-CPL: no candidate has a placed direct subclass"))))
+                   (unless (member chosen candidates)
+                     (error "MODEL-CPL: ~S is not one of the candidates ~S" chosen candidates))
+                   (push chosen result)
+                   (setf remaining (remove chosen remaining)))))
+      (nreverse result))))
+
+(defun call-with-hierarchy (hierarchy function)
+  "Define a real class for each entry of HIERARCHY (uninterned names, so nothing leaks into any
+package), call FUNCTION with an alist (ID . CLASS-NAME), then forget the classes."
+  (let ((names (loop for (id) in hierarchy
+                     collect (cons id (make-symbol (format nil "K~D" id))))))
+    (unwind-protect
+         (let ((*error-output* (make-broadcast-stream)))
+           (loop for (id . supers) in hierarchy
+                 do (eval `(defclass ,(cdr (assoc id names))
+                               ,(mapcar (lambda (s) (cdr (assoc s names))) supers)
+                             ())))
+           (funcall function names))
+      (dolist (entry names)
+        (setf (find-class (cdr entry)) nil)))))
+
+(defun class-precedence-names (class)
+  "The names of the classes in CLASS's precedence list. SBCL-SPECIFIC: it uses the Metaobject
+Protocol (package SB-MOP), which is not part of ANSI Common Lisp."
+  #+sbcl (progn (sb-mop:finalize-inheritance class)
+                (mapcar #'class-name (sb-mop:class-precedence-list class)))
+  #-sbcl (error "CLASS-PRECEDENCE-NAMES needs the MOP of this implementation"))
+
+(defun hierarchy-consistent-p (hierarchy)
+  "True when the model finds a class precedence list for every class of HIERARCHY."
+  (every (lambda (entry) (not (eq (model-cpl (car entry) hierarchy) :inconsistent)))
+         hierarchy))
+
+(defun real-cpl (start hierarchy)
+  "The ids of START's class precedence list in the real system. SBCL computes it when the class
+is DEFINED, so one inconsistent class anywhere in HIERARCHY makes the definitions fail: then
+the result is :INCONSISTENT."
+  (handler-case
+      (call-with-hierarchy
+       hierarchy
+       (lambda (names)
+         (loop for name in (class-precedence-names (find-class (cdr (assoc start names))))
+               for entry = (rassoc name names)
+               when entry collect (car entry))))
+    (error () :inconsistent)))
+```
+
+`call-with-hierarchy` defines a real class for each entry, with **uninterned names** so that nothing leaks into any package, and forgets them afterwards. `class-precedence-names` uses the Metaobject Protocol of SBCL (`sb-mop`), which is **not part of ANSI Common Lisp**; it is the only place in this chapter that does, and it sits behind `#+sbcl`. (The library `closer-mop` offers the same functions portably; I have not used it here.) `real-cpl` reports `:inconsistent` when the definitions fail, because SBCL computes the list when the class is defined.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-class-precedence-list-against-a-model
+  ;; the diamond: D inherits from B and C, which inherit from A
+  (check (equal (model-cpl 3 '((0) (1 0) (2 0) (3 1 2))) '(3 1 2 0)))
+  (check (equal (real-cpl 3 '((0) (1 0) (2 0) (3 1 2))) '(3 1 2 0)))
+  (check (equal (model-cpl 3 '((0) (1 0) (2 0) (3 2 1))) '(3 2 1 0)))     ; the written order decides
+  ;; D wants B before C, E wants C before B, and F inherits from both: no order exists
+  (let ((impossible '((0) (1 0) (2 0) (3 1 2) (4 2 1) (5 3 4))))
+    (check (eq (model-cpl 5 impossible) :inconsistent))
+    (check (eq (real-cpl 5 impossible) :inconsistent))
+    ;; the failure is in the DEFINITION: the callback below does nothing with the classes
+    (check (eq (handler-case (call-with-hierarchy impossible (lambda (names) names))
+                 (error () :failed-while-defining))
+               :failed-while-defining)))
+  ;; two classes are ready at once (after 5 and 3, both 1 and 4), but here any sensible choice
+  ;; gives the same list: this case has a tie that does not matter
+  (check (equal (model-cpl 5 '((0) (1 0) (2 0) (3 1) (4 2) (5 3 4))) '(5 3 1 4 2 0)))
+  (check (equal (real-cpl 5 '((0) (1 0) (2 0) (3 1) (4 2) (5 3 4))) '(5 3 1 4 2 0)))
+  ;; a tie that DOES matter: after 5, 4 and 3 are placed, classes 1 and 2 are both ready. Class 3
+  ;; is the placed class farthest to the right, and 1 is its superclass, so 1 comes first. (Taking
+  ;; the first ready class in discovery order would give 2 first.) SBCL agrees with the rule.
+  (check (equal (model-cpl 5 '((0) (1 0) (2 0) (3 1 0) (4 2 0) (5 4 3 2))) '(5 4 3 1 2 0)))
+  (check (equal (real-cpl 5 '((0) (1 0) (2 0) (3 1 0) (4 2 0) (5 4 3 2))) '(5 4 3 1 2 0)))
+  ;; the other half of the rule: after 5, 4 and 3, classes 1 and 2 tie again, but the placed
+  ;; class farthest to the right, 3, has no ready superclass (its only superclass, 0, must wait
+  ;; for 1 and 2), so the search goes on to the class before it, 4, whose superclass 1 is ready
+  (check (equal (model-cpl 5 '((0) (1 0) (2 0) (3 0) (4 3 1 0) (5 4 2) (6 4 3 2))) '(5 4 3 1 2 0)))
+  (check (equal (real-cpl 5 '((0) (1 0) (2 0) (3 0) (4 3 1 0) (5 4 2) (6 4 3 2))) '(5 4 3 1 2 0)))
+  ;; the real list also holds STANDARD-OBJECT, an implementation class, and T, in that order
+  (let ((names (class-precedence-names (find-class 'savings-account))))
+    (check (equal (subseq names 0 2) '(savings-account account)))
+    (check (member 'standard-object names))
+    (check (eq (car (last names)) t)))
+  ;; a class that is inconsistent makes the whole definition fail, even if the class we ask
+  ;; about is not one of its ancestors
+  (check (eq (real-cpl 1 '((0) (1 0) (2 0 1))) :inconsistent))
+  (check (eq (model-cpl 2 '((0) (1 0) (2 0 1))) :inconsistent))
+  (check (equal (model-cpl 1 '((0) (1 0) (2 0 1))) '(1 0)))
+  ;; the generator must produce all the kinds of hierarchy the property needs, or the property
+  ;; below would pass without testing them: consistent ones, inconsistent ones, and ones with
+  ;; a class that has several superclasses (measured with this seed: 158, 42 and 122 of 200)
+  (let ((rng (make-rng *property-seed*)) (consistent 0) (inconsistent 0) (multiple 0))
+    (dotimes (i 200)
+      (let ((hierarchy (random-hierarchy rng)))
+        (if (hierarchy-consistent-p hierarchy) (incf consistent) (incf inconsistent))
+        (when (some (lambda (entry) (rest (cdr entry))) hierarchy) (incf multiple))))
+    (check (> consistent 100))
+    (check (> inconsistent 10))
+    (check (> multiple 40)))
+  ;; the model against the real system on random hierarchies of up to seven classes: the
+  ;; definitions fail exactly when some class is inconsistent, and otherwise the lists agree
+  (check (let ((*property-trials* 80))
+           (for-all ((case-data (lambda (rng)
+                                  (let ((hierarchy (random-hierarchy rng)))
+                                    (list hierarchy (random-below rng (length hierarchy)))))))
+             (destructuring-bind (hierarchy start) case-data
+               (if (hierarchy-consistent-p hierarchy)
+                   (equal (model-cpl start hierarchy) (real-cpl start hierarchy))
+                   (eq (real-cpl start hierarchy) :inconsistent)))))))
+```
+
+The hand cases include the diamond, the effect of writing the superclasses in another order, the impossible hierarchy of Section 19.5, a case with a tie that does not matter, and one where the "farthest to the right" rule **decides**: in `((0) (1 0) (2 0) (3 1 0) (4 2 0) (5 4 3 2))`, after `5`, `4` and `3` are placed, classes `1` and `2` are both ready; the placed class farthest to the right is `3`, and `1` is its superclass, so the list is `(5 4 3 1 2 0)`, where taking the first ready class in discovery order would give `(5 4 3 2 1 0)`. SBCL gives the first. A second case, `((0) (1 0) (2 0) (3 0) (4 3 1 0) (5 4 2) (6 4 3 2))`, tests the other half of the rule: after `5`, `4` and `3`, classes `1` and `2` tie, but `3`, the placed class farthest to the right, has no ready superclass (its only superclass, `0`, must wait for both), so the search goes on to the class before it, `4`, whose superclass `1` is ready; the list is again `(5 4 3 1 2 0)`. The random test then checks, on random hierarchies of up to seven classes, the property that is stronger than "the lists agree": **the definitions fail exactly when some class is inconsistent, and otherwise the lists agree.** (My first version compared only the class asked about, and failed in an instructive way: an inconsistent class that is *not* an ancestor of the one you ask about still makes the whole definition fail, because SBCL defines, and checks, each class as it goes.)
+
+How much does the random test cover? The generator writes the superclasses in descending order three times out of four, which can never contradict another class, and in random order otherwise. With the seed of the tests, in the 80 trials **61 hierarchies were consistent (34 of them with a class that has several superclasses) and 19 were inconsistent**. But the random test is **weak on the "farthest to the right" rule**: in a separate run of 20,000 random hierarchies from the same generator (a throwaway script, seed 99), only **4** gave a different list than "take the first ready class in discovery order". The rule is rarely decisive, so 80 random trials essentially never see it, and a model that ignored it passed the random test (the Verification Record reports that this mutant survived until the hand case above was added). Random testing is good at finding broad disagreement, and a rule that matters only in rare configurations needs a hand-built case.
+
+## 19.10 Generic functions
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defgeneric describe-quantity (x))
+(defmethod describe-quantity ((x integer)) :integer)
+(defmethod describe-quantity ((x (eql 0))) :zero)
+(defmethod describe-quantity ((x real)) :real)
+
+(defgeneric only-for-integers (x))
+(defmethod only-for-integers ((x integer))
+  (call-next-method))                          ; there is no next method
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-generic-functions
+  ;; the most specific applicable method wins; an EQL specializer beats its class
+  (check (eq (describe-quantity 0) :zero))
+  (check (eq (describe-quantity 5) :integer))
+  (check (eq (describe-quantity 2.5) :real))
+  ;; no applicable method, and no next method, are errors
+  (check (eq (handler-case (describe-quantity "x") (error () :no-method)) :no-method))
+  (check (eq (handler-case (only-for-integers 1) (error () :no-next-method)) :no-next-method))
+  ;; an :AROUND method decides whether the rest runs: without CALL-NEXT-METHOD nothing else does
+  (defgeneric ch19-guarded (x))
+  (defmethod ch19-guarded ((x integer)) :primary-ran)
+  (defmethod ch19-guarded :around ((x integer)) (if (minusp x) :blocked (call-next-method)))
+  (check (eq (ch19-guarded 5) :primary-ran))
+  (check (eq (ch19-guarded -5) :blocked))
+  ;; the form of an EQL specializer is EVALUATED: (EQL :RED) is fine, (EQL RED) looks for a variable
+  (check (equal (safe-eval-outcome (lambda () (eval '(progn (defgeneric ch19-colour (x))
+                                                           (defmethod ch19-colour ((x (eql :red))) :it-is-red)
+                                                           (ch19-colour :red)))))
+                '(:value :it-is-red)))
+  (check (equal (safe-eval-outcome (lambda () (eval '(defmethod ch19-colour ((x (eql red))) :never)))) '(:error)))
+  ;; a method with a different number of required arguments is not congruent
+  (check (equal (safe-eval-outcome (lambda () (eval '(defmethod describe-quantity ((x integer) (y integer)) 1))))
+                '(:error)))
+  ;; defining a method with the same specializers and qualifiers replaces it
+  (defgeneric ch19-replaceable (x))
+  (defmethod ch19-replaceable ((x integer)) :first)
+  (defmethod ch19-replaceable ((x integer)) :second)
+  (check (eq (ch19-replaceable 1) :second))
+  ;; FIND-METHOD and REMOVE-METHOD
+  (defgeneric ch19-removable (x))
+  (defmethod ch19-removable ((x integer)) :integer-method)
+  (defmethod ch19-removable ((x number)) :number-method)
+  (let ((method (find-method #'ch19-removable '() (list (find-class 'integer)))))
+    (check (typep method 'method))
+    (check (eq (ch19-removable 1) :integer-method))
+    (remove-method #'ch19-removable method)
+    (check (eq (ch19-removable 1) :number-method))))
+```
+
+The most specific method wins, and an `eql` specializer beats its class: `0` is `:zero` and not `:integer`. Calling with no applicable method, or `call-next-method` with no next method, signals an error. A new `defmethod` with the same specializers and qualifiers **replaces** the old one, and `find-method` and `remove-method` take methods in and out. A method must be **congruent** with its generic function: the same number of required parameters. An `:around` method decides whether the rest runs. And **the form in an `eql` specializer is evaluated**: `(eql :red)` is the keyword, and `(eql red)` looks for a variable called `red`, which is a classic mistake.
+
+## 19.11 Method order: the standard method combination against a model
+
+Which methods run, and in what order, when a class has `:around`, `:before`, primary and `:after` methods at several levels of a hierarchy? The answer of Section 19.4 is a short function.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defparameter *qualifiers* '(:around :before :primary :after))
+
+(defun random-method-table (rng hierarchy)
+  "For each class id, the list of qualifiers it has a method for. Class 0 always has a primary
+method, and every class inherits from it, so some primary method is always applicable."
+  (loop for (id) in hierarchy
+        collect (cons id (remove-if-not (lambda (qualifier)
+                                          (or (and (= id 0) (eq qualifier :primary))
+                                              (zerop (random-below rng 3))))
+                                        *qualifiers*))))
+
+(defun model-method-trace (cpl table)
+  "The standard method combination: AROUND methods, most specific first; then BEFORE methods,
+most specific first; then the PRIMARY methods in the chain of CALL-NEXT-METHOD; then AFTER
+methods, most specific LAST. Every method records itself when it starts."
+  (flet ((having (qualifier)
+           (loop for id in cpl
+                 when (member qualifier (cdr (assoc id table)))
+                   collect id)))
+    (append (mapcar (lambda (id) (list :around id)) (having :around))
+            (mapcar (lambda (id) (list :before id)) (having :before))
+            (mapcar (lambda (id) (list :primary id)) (having :primary))
+            (mapcar (lambda (id) (list :after id)) (reverse (having :after))))))
+
+(defun method-definition-form (generic class-name id qualifier)
+  (let ((note `(ch17-note '(,qualifier ,id) nil)))
+    (ecase qualifier
+      (:around `(defmethod ,generic :around ((x ,class-name)) ,note (call-next-method)))
+      (:before `(defmethod ,generic :before ((x ,class-name)) ,note))
+      (:after `(defmethod ,generic :after ((x ,class-name)) ,note))
+      (:primary `(defmethod ,generic ((x ,class-name))
+                   ,note
+                   (when (next-method-p) (call-next-method)))))))
+
+(defun real-method-trace (hierarchy table start)
+  "Define the classes and the methods of TABLE on a fresh generic function, call it on an
+instance of START, and return the trace of the methods that ran."
+  (call-with-hierarchy
+   hierarchy
+   (lambda (names)
+     (let ((generic (make-symbol "GENERIC")))
+       (eval `(defgeneric ,generic (x)))
+       (loop for (id . qualifiers) in table
+             do (dolist (qualifier qualifiers)
+                  (eval (method-definition-form generic (cdr (assoc id names)) id qualifier))))
+       (setf *ch17-trace* '())
+       (funcall generic (make-instance (cdr (assoc start names))))
+       (prog1 (reverse *ch17-trace*)
+         (fmakunbound generic))))))
+```
+
+`random-method-table` gives each class a random set of qualifiers, with a primary method on class 0, from which every class inherits, so some primary method always applies. `real-method-trace` defines a fresh generic function on the real classes, with one method for each entry of the table, each recording itself when it starts, and calls it on an instance.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-method-combination-against-a-model
+  ;; one case by hand: the diamond, with a method of each kind on some classes
+  (let ((table '((0 :primary :after) (1 :around :before :primary) (2 :before :after) (3 :around :primary))))
+    (check (equal (model-method-trace '(3 1 2 0) table)
+                  '((:around 3) (:around 1) (:before 1) (:before 2)
+                    (:primary 3) (:primary 1) (:primary 0)
+                    (:after 0) (:after 2))))
+    (check (equal (real-method-trace '((0) (1 0) (2 0) (3 1 2)) table 3)
+                  (model-method-trace '(3 1 2 0) table))))
+  ;; the model against the real system on random hierarchies, tables and instances
+  (check (let ((*property-trials* 40))
+           (for-all ((case-data (lambda (rng)
+                                  (let ((hierarchy (random-hierarchy rng)))
+                                    (list hierarchy
+                                          (random-method-table rng hierarchy)
+                                          (random-below rng (length hierarchy)))))))
+             (destructuring-bind (hierarchy table start) case-data
+               (or (not (hierarchy-consistent-p hierarchy))
+                   (equal (real-method-trace hierarchy table start)
+                          (model-method-trace (model-cpl start hierarchy) table))))))))
+```
+
+The hand case is the diamond with a method of each kind on some classes; the expected trace, `:around` methods most specific first, then `:before` methods, then the primary chain, then `:after` methods with the *most specific last*, is written out, and both the model and SBCL produce it. The random test compares model and system on random hierarchies, tables and instances. Of the 40 trials with the seed of the tests, 35 ran (the others had inconsistent hierarchies), and the traces went from 1 to 8 methods.
+
+## 19.12 Multiple dispatch: the order of arguments
+
+A method can specialize on several arguments. Then "more specific" needs an order of arguments: by default the **leftmost** differing argument decides, and `:argument-precedence-order` changes it.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defun model-dispatch-trace (cpl1 cpl2 methods order)
+  "METHODS lists (ID1 ID2), the classes each method is specialized on. A method is applicable
+when its specializers are in the precedence lists of the two arguments. Methods are ordered by
+the position of their specializer in the precedence list, comparing the first argument first
+(ORDER :LEFT-TO-RIGHT) or the second argument first (:RIGHT-TO-LEFT)."
+  (flet ((key (method)
+           (let ((a (position (first method) cpl1)) (b (position (second method) cpl2)))
+             (if (eq order :left-to-right) (list a b) (list b a)))))
+    (let ((applicable (remove-if-not (lambda (method)
+                                       (and (member (first method) cpl1)
+                                            (member (second method) cpl2)))
+                                     methods)))
+      (mapcar (lambda (method) (list :method (first method) (second method)))
+              (sort (copy-list applicable)
+                    (lambda (m1 m2)
+                      (destructuring-bind (a1 b1) (key m1)
+                        (destructuring-bind (a2 b2) (key m2)
+                          (or (< a1 a2) (and (= a1 a2) (< b1 b2)))))))))))
+
+(defun real-dispatch-trace (hierarchy methods start1 start2 order)
+  (call-with-hierarchy
+   hierarchy
+   (lambda (names)
+     (let ((generic (make-symbol "GENERIC")))
+       (eval `(defgeneric ,generic (x y)
+                ,@(when (eq order :right-to-left) '((:argument-precedence-order y x)))))
+       (loop for (id1 id2) in methods
+             do (eval `(defmethod ,generic ((x ,(cdr (assoc id1 names))) (y ,(cdr (assoc id2 names))))
+                         (ch17-note '(:method ,id1 ,id2) nil)
+                         (when (next-method-p) (call-next-method)))))
+       (setf *ch17-trace* '())
+       (funcall generic
+                (make-instance (cdr (assoc start1 names)))
+                (make-instance (cdr (assoc start2 names))))
+       (prog1 (reverse *ch17-trace*)
+         (fmakunbound generic))))))
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-multiple-dispatch-against-a-model
+  ;; by hand: with the first argument more significant, (1 0) runs before (0 1)
+  (let ((methods '((0 0) (1 0) (0 1))) (cpl '(1 0)))
+    (check (equal (model-dispatch-trace cpl cpl methods :left-to-right)
+                  '((:method 1 0) (:method 0 1) (:method 0 0))))
+    (check (equal (model-dispatch-trace cpl cpl methods :right-to-left)
+                  '((:method 0 1) (:method 1 0) (:method 0 0)))))
+  ;; the model against the real system, for both argument precedence orders
+  (check (let ((*property-trials* 40))
+           (for-all ((case-data (lambda (rng)
+                                  (let* ((hierarchy (random-hierarchy rng))
+                                         (n (length hierarchy))
+                                         (pairs (remove-duplicates
+                                                 (cons '(0 0)
+                                                       (loop repeat (random-below rng 6)
+                                                             collect (list (random-below rng n)
+                                                                           (random-below rng n))))
+                                                 :test #'equal)))
+                                    (list hierarchy pairs
+                                          (random-below rng n) (random-below rng n)
+                                          (if (zerop (random-below rng 2))
+                                              :left-to-right
+                                              :right-to-left))))))
+             (destructuring-bind (hierarchy pairs start1 start2 order) case-data
+               (or (not (hierarchy-consistent-p hierarchy))
+                   (equal (real-dispatch-trace hierarchy pairs start1 start2 order)
+                          (model-dispatch-trace (model-cpl start1 hierarchy)
+                                                (model-cpl start2 hierarchy)
+                                                pairs order))))))))
+```
+
+The hand case has methods on `(1 0)` and `(0 1)`, both applicable to a pair of instances of class 1: with the first argument more significant, `(1 0)` runs first; with the second, `(0 1)` does. The random test generates up to six distinct pairs of specializers, always including `(0 0)`, a random pair of instances, and a random argument order, and compares the model with SBCL.
+
+## 19.13 Other method combinations
+
+The standard combination is not the only one. A generic function can be declared with `(:method-combination operator)`: all the applicable methods run, and their values are combined by the operator, most specific first (or last, with `:most-specific-last`). The built-in operators include `list`, `+`, `max`, `and`, `or`, `append`, `progn`. The short form of `define-method-combination` makes a new one from any function.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defclass tagged-base () ())
+(defclass tagged-mid (tagged-base) ())
+(defclass tagged-leaf (tagged-mid) ())
+
+(defgeneric tags-of (x) (:method-combination list))
+(defmethod tags-of list ((x tagged-base)) :base)
+(defmethod tags-of list ((x tagged-mid)) :mid)
+(defmethod tags-of list ((x tagged-leaf)) :leaf)
+
+(defgeneric tags-of-reversed (x) (:method-combination list :most-specific-last))
+(defmethod tags-of-reversed list ((x tagged-base)) :base)
+(defmethod tags-of-reversed list ((x tagged-leaf)) :leaf)
+
+(defgeneric total-cost (x) (:method-combination +))
+(defmethod total-cost + ((x tagged-base)) 1)
+(defmethod total-cost + ((x tagged-mid)) 10)
+(defmethod total-cost + ((x tagged-leaf)) 100)
+
+(defun slash-join (&rest parts)
+  (format nil "~{~A~^/~}" parts))
+
+;; A new combination from an operator: the short form of DEFINE-METHOD-COMBINATION.
+(define-method-combination slash-join)
+
+(defgeneric path-of (x) (:method-combination slash-join))
+(defmethod path-of slash-join ((x tagged-base)) "base")
+(defmethod path-of slash-join ((x tagged-mid)) "mid")
+(defmethod path-of slash-join ((x tagged-leaf)) "leaf")
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-method-combinations
+  (let ((leaf (make-instance 'tagged-leaf)) (mid (make-instance 'tagged-mid)))
+    (check (equal (tags-of leaf) '(:leaf :mid :base)))                 ; most specific first
+    (check (equal (tags-of mid) '(:mid :base)))
+    (check (equal (tags-of-reversed leaf) '(:base :leaf)))             ; :MOST-SPECIFIC-LAST
+    (check (= (total-cost leaf) 111))                                  ; all applicable methods, summed
+    (check (= (total-cost mid) 11))
+    (check (string= (path-of leaf) "leaf/mid/base"))
+    (check (string= (path-of (make-instance 'tagged-base)) "base")))
+  ;; with an operator combination, a method with no qualifier is an error
+  (check (equal (safe-eval-outcome
+                 (lambda ()
+                   (eval '(progn (defgeneric ch19-plain (x) (:method-combination +))
+                                 (defmethod ch19-plain ((x integer)) 1)
+                                 (ch19-plain 1)))))
+                '(:error))))
+```
+
+Methods of an operator combination carry the operator as their qualifier, and a method without it is an error (the last check). `slash-join` joins the results of the methods with slashes, most specific first.
+
+## 19.14 The initialization protocol
+
+`make-instance` allocates an instance and calls `initialize-instance`, whose primary method calls `shared-initialize`, which fills the slots from initargs and initforms. You customize an object by writing methods on these generic functions, most often an `:after` method on `initialize-instance`. `reinitialize-instance` does the same for an existing instance.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(defclass audited ()
+  ((id :initarg :id :reader audited-id :initform 0)))
+
+(defmethod initialize-instance :before ((object audited) &key)
+  (ch17-note :init-before nil))
+(defmethod initialize-instance :after ((object audited) &key)
+  (ch17-note :init-after nil))
+(defmethod shared-initialize :before ((object audited) slot-names &key)
+  (declare (ignore slot-names))
+  (ch17-note :shared-before nil))
+(defmethod shared-initialize :after ((object audited) slot-names &key)
+  (declare (ignore slot-names))
+  (ch17-note :shared-after nil))
+(defmethod reinitialize-instance :after ((object audited) &key)
+  (ch17-note :reinit-after nil))
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-initialization-protocol
+  (setf *ch17-trace* '())
+  (let ((object (make-instance 'audited :id 7)))
+    ;; MAKE-INSTANCE calls INITIALIZE-INSTANCE, whose primary method calls SHARED-INITIALIZE
+    (check (equal (reverse *ch17-trace*) '(:init-before :shared-before :shared-after :init-after)))
+    (check (= (audited-id object) 7))
+    (setf *ch17-trace* '())
+    (reinitialize-instance object :id 8)
+    (check (equal (reverse *ch17-trace*) '(:shared-before :shared-after :reinit-after)))
+    (check (= (audited-id object) 8)))
+  ;; a method on INITIALIZE-INSTANCE must accept keyword arguments, because it is called with
+  ;; the initargs; without &KEY it is not congruent with the generic function
+  (check (equal (safe-eval-outcome (lambda () (eval '(defmethod initialize-instance :after ((object audited)) nil))))
+                '(:error))))
+```
+
+The trace is the protocol: `:before` and `:after` methods of `initialize-instance` surround the whole, and those of `shared-initialize` surround the filling of the slots inside it. A method on `initialize-instance` **must accept keyword arguments**, because the initargs are passed to it; without `&key` the method is not congruent and `defmethod` signals an error (the last check).
+
+## 19.15 Redefining a class, changing the class of an instance
+
+Common Lisp lets you redefine a class while instances exist. The instances are **updated the next time they are used**, not when the class changes, and the update is itself a generic function (`update-instance-for-redefined-class`) that you can extend. `change-class` turns an instance into an instance of another class, keeping the slots with the same names, and calls `update-instance-for-different-class`.
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-class-redefinition-and-change-class
+  ;; the classes are defined with EVAL, and removed afterwards, so that the test can be run again
+  (unwind-protect
+       (let ((*error-output* (make-broadcast-stream)))
+         (eval '(defclass ch19-evolving () ((a :initarg :a))))
+         (eval '(defclass ch19-other () ((a :initarg :a) (c :initform :fresh))))
+         (eval '(defmethod update-instance-for-redefined-class :after
+                    ((object ch19-evolving) added discarded plist &key)
+                  (ch17-note (list :redefined added discarded plist) nil)))
+         (eval '(defmethod update-instance-for-different-class :after
+                    ((old ch19-evolving) (new ch19-other) &key)
+                  (ch17-note :changed nil)))
+         (let ((object (make-instance 'ch19-evolving :a 1)))
+           ;; redefine the class: add a slot, drop none
+           (eval '(defclass ch19-evolving () ((a :initarg :a) (b :initform 7))))
+           (setf *ch17-trace* '())
+           ;; the instance is updated when it is next used, not when the class changes
+           (check (eql (slot-value object 'b) 7))
+           (check (eql (slot-value object 'a) 1))
+           (check (equal (reverse *ch17-trace*) '((:redefined (b) () ()))))
+           ;; CHANGE-CLASS keeps the slots with the same name and initializes the new ones
+           (setf *ch17-trace* '())
+           (change-class object 'ch19-other)
+           (check (eq (class-of object) (find-class 'ch19-other)))
+           (check (eql (slot-value object 'a) 1))
+           (check (eq (slot-value object 'c) :fresh))
+           (check (equal (reverse *ch17-trace*) '(:changed)))))
+    (setf (find-class 'ch19-evolving) nil
+          (find-class 'ch19-other) nil)))
+```
+
+The test defines its classes with `eval` and removes them in an `unwind-protect`, so that it can run twice in one image. The trace shows the update being triggered by the first read of the new slot `b`, with the added slot list `(b)` and nothing discarded, and the `:changed` notification of the class change.
+
+## 19.16 A macro over CLOS: `define-value-class`
+
+A class with typed slots, accessors named after the class, a readable printed form, and an equality that compares slots is the same boilerplate over and over. This macro generates a class, the accessors, a `print-object` method and a method of a generic function `value=`. It follows the rules of Chapter 17: the names it introduces are gensyms, it checks its argument at expansion time, and it interns the accessor names in the package of the class name (and signals an error when there is none).
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun accessor-name (class-name slot-name)
+    "NAME-SLOT, interned in the package of CLASS-NAME, where whoever wrote the name will look."
+    (let ((package (symbol-package class-name)))
+      (unless package
+        (error "ACCESSOR-NAME: ~S has no home package" class-name))
+      (values (intern (format nil "~A-~A" class-name slot-name) package)))))
+
+(defgeneric value= (a b)
+  (:documentation "True when A and B are instances of the same value class with EQUALP slots."))
+
+(defmethod value= (a b)
+  (declare (ignore a b))
+  nil)
+
+(defmacro define-value-class (name &body slot-specs)
+  "Define the class NAME with the slots (SLOT DEFAULT), the accessors NAME-SLOT, a PRINT-OBJECT
+method, and a VALUE= method. The names the expansion introduces are gensyms."
+  (let ((slots (mapcar #'first slot-specs)))
+    (when (/= (length slots) (length (remove-duplicates slots)))
+      (error "DEFINE-VALUE-CLASS ~S: duplicate slot names in ~S" name slots))
+    (with-gensyms (object stream a b)
+      `(progn
+         (defclass ,name ()
+           ,(mapcar (lambda (spec)
+                      (destructuring-bind (slot default) spec
+                        `(,slot :initarg ,(intern (symbol-name slot) :keyword)
+                                :initform ,default
+                                :accessor ,(accessor-name name slot))))
+                    slot-specs))
+         (defmethod print-object ((,object ,name) ,stream)
+           (print-unreadable-object (,object ,stream :type t)
+             (format ,stream "~{~S ~S~^ ~}"
+                     (list ,@(loop for slot in slots
+                                   append (list (intern (symbol-name slot) :keyword)
+                                                `(slot-value ,object ',slot)))))))
+         (defmethod value= ((,a ,name) (,b ,name))
+           (and ,@(mapcar (lambda (slot)
+                            `(equalp (slot-value ,a ',slot) (slot-value ,b ',slot)))
+                          slots)))
+         ',name))))
+
+(define-value-class pixel (x 0) (y 0))
+
+;; slots named like the macro's own variables, to show that nothing is captured
+(define-value-class weird-record (a 1) (b 2) (object 3) (stream 4))
+```
+
+```lisp
+;;; [tested] lisp/ch19-classes.lisp
+(deftest test-define-value-class
+  (let ((p (make-instance 'pixel :x 1 :y 2)))
+    (check (and (= (pixel-x p) 1) (= (pixel-y p) 2)))
+    (check (= (pixel-x (make-instance 'pixel)) 0))                   ; the default
+    (check (string= (princ-to-string p) "#<PIXEL :X 1 :Y 2>"))
+    (check (value= p (make-instance 'pixel :x 1 :y 2)))
+    (check (not (value= p (make-instance 'pixel :x 1 :y 3))))
+    (setf (pixel-y p) 5)
+    (check (= (pixel-y p) 5)))
+  ;; instances of different classes are never equal, whatever their slots hold
+  (check (not (value= (make-instance 'pixel) (make-instance 'weird-record))))
+  ;; the slots called A, B, OBJECT, STREAM work, and print
+  (let ((w (make-instance 'weird-record :a 10 :object 30)))
+    (check (equal (list (weird-record-a w) (weird-record-b w) (weird-record-object w) (weird-record-stream w))
+                  '(10 2 30 4)))
+    (check (string= (princ-to-string w) "#<WEIRD-RECORD :A 10 :B 2 :OBJECT 30 :STREAM 4>"))
+    (check (value= w (make-instance 'weird-record :a 10 :object 30))))
+  ;; the slots are compared with EQUALP, so equal strings that are different objects are equal
+  (check (value= (make-instance 'weird-record :a (copy-seq "text"))
+                 (make-instance 'weird-record :a (copy-seq "text"))))
+  (check (not (value= (make-instance 'weird-record :a "text")
+                      (make-instance 'weird-record :a "other"))))
+  ;; the expansion is checked: a duplicate slot is an error while the macro expands
+  (check (eq (handler-case (progn (macroexpand-1 '(define-value-class dup (a 1) (a 2))) :accepted)
+               (error () :rejected))
+             :rejected))
+  (check (eq (first (macroexpand-1 '(define-value-class tiny (z 0)))) 'progn))
+  ;; the accessor is interned in the package of the CLASS NAME, not in the current package
+  (with-scratch-package (package :use '(:common-lisp))
+    (let ((name (intern "THING" package)))
+      (check (eq (symbol-package (accessor-name name 'size)) package))
+      (check (string= (symbol-name (accessor-name name 'size)) "THING-SIZE"))))
+  ;; a class name without a package has nowhere to put its accessors
+  (check (eq (handler-case (progn (accessor-name (make-symbol "NOPKG") 'x) :accepted)
+                (error () :rejected))
+             :rejected)))
+```
+
+`weird-record` has slots named `a`, `b`, `object` and `stream`, the names of the macro's own variables; they work, because those variables are gensyms and the slots are referred to by quoted names. The tests also check that a duplicate slot is an error **at expansion** (a marker value tells "rejected" from "accepted") and that a class name without a package is refused.
+
+## 19.17 Correctness
+
+* **The two models are checked against the real system.** The class precedence list: hand cases and 80 random hierarchies, with the property "definitions fail exactly when some class is inconsistent, and otherwise the lists agree". Method order: one hand case and 40 random cases of the standard combination, and 40 of multiple dispatch with both argument orders.
+* **Theorems 1 and 2 are proved by hand** (Section 19.5); Theorem 2's consequence, that the model's fallback is unreachable, is *tested* by making the fallback an error.
+* **The protocols** (initialization, redefinition, `change-class`) are tested by traces.
+* **The macro** is tested for the generated class, the accessors, printing, equality, no capture and expansion-time errors.
+* **Not covered:** the full Metaobject Protocol; method combinations in the long form; `:argument-precedence-order` with more than two arguments; `eql` specializers in the random model (they are tested by hand); slots with `:type` (the standard does not require a check; I did not test SBCL's); `make-load-form`; class redefinition that discards slots; threads; other implementations.
+
+## 19.18 Complexity
+
+Computing a class precedence list costs at most the square of the number of classes in the hierarchy times the number of constraints, once per class. Dispatch, ordering and combination of methods are done per call signature and cached by implementations, so an individual call costs a lookup. Slot access through an accessor is a generic function call. These statements are about the definitions and about common implementation techniques; they are **not measured** here, and I have not benchmarked structures against classes.
+
+## 19.19 Practical applications
+
+Domain models (accounts, orders, documents) where kinds of thing share behavior; extensible frameworks, where others add methods to your generic functions without editing your code; printers and serializers (`print-object`), initialization hooks, and mixin classes that add one behavior to many classes through multiple inheritance and `:before`/`:after`/`:around` methods. Structures for small, fixed, performance-sensitive records. The condition types of Chapter 18 form the same kind of hierarchy, with inheritance between types.
+
+## 19.20 Alternatives and comparisons
+
+| | Structure | Class | Closure | Property list |
+|---|---|---|---|---|
+| Shape fixed at definition | yes | no: slots can be added, instances can change class | yes | no |
+| Accessors | ordinary functions | generic functions | none (messages) | `getf` |
+| Inheritance | single, `:include` | multiple | none | none |
+| Introspection | `describe`, slot names | MOP and `slot-value` | none | all the data is visible |
+| Add behavior for a new kind without editing | no | yes: new methods | no | no |
+| Typical use | small records, value types | domain models, frameworks | private state, small objects | options, one-off data |
+
+I have not measured their relative speeds; structures are commonly implemented as compact vectors with fast accessors, and that is why they are the usual choice for small records in hot code. Start with the simplest thing that works (a closure or a structure), and move to classes when you need generic functions, multiple inheritance, or redefinition.
+
+## 19.21 Common mistakes
+
+* **Listing superclasses in contradictory orders** across classes: the definition fails when the contradiction closes (tested).
+* **Thinking the order of `defclass` superclasses does not matter**: it decides the class precedence list (tested).
+* **Forgetting `call-next-method`** in an `:around` or primary method: nothing after it runs (tested for `:around`).
+* **Expecting `:after` methods to run most specific first**: they run most specific **last**; `:before` methods run most specific first (tested by the model).
+* **Writing `(eql red)` for `(eql :red)`**: the form is evaluated (tested).
+* **Writing an `initialize-instance` method without `&key`**: not congruent (tested).
+* **Assuming the leftmost argument is not special**: it is the most significant unless `:argument-precedence-order` says otherwise (tested by the model).
+* **Relying on `defstruct` slot type checks**: SBCL checks them at default safety; the standard does not require it (tested as SBCL's behavior).
+* **Treating an unbound slot as `nil`**: it signals `unbound-slot` (tested).
+* **Modifying a class and expecting existing instances to change at once**: they change when next used (tested).
+* **Expecting the structure copier to copy deeply**: it is shallow (tested).
+* **Defining a method on a class that is not defined yet** in code that is compiled before it: the compiler warns about the unknown class; the tests that define classes at run time use `eval` for that reason.
+
+## 19.22 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `defstruct`, `defclass`, `defgeneric`, `defmethod` | The standard's own macros. They define things, which a function cannot do, and they should be used as they are. |
+| `define-value-class` | **Macro earns its keep marginally**: it generates a class, accessors, a printer and a method from one description, so they cannot drift apart. The more options it grows, the closer it gets to `defclass` itself; at the third or fourth option, stop. |
+| `accessor-name` | **A function** (a helper used while the macro expands, inside `eval-when`). |
+| `model-cpl`, `model-method-trace`, `model-dispatch-trace` | **Functions**: models of the rules, used by the tests. |
+| `call-with-hierarchy` | **A function** with a function argument, the shape of Chapter 18: a macro would only hide a `lambda`. |
+
+## 19.23 Exercises
+
+1. **(Beginner)** Define a structure `temperature` with a read-only slot for the degrees. Predict, then check: whether `equal` or `equalp` holds for two with the same value; what happens when you try to `setf` the slot; and how the copier treats a slot that holds a list.
+2. **(Beginner)** Define classes `animal`, `dog` and `cat`, and a generic function `speak`, with a `:before` method on `animal` that records "an animal is about to speak". Check the order with a trace, for a dog.
+3. **(Intermediate)** Use `model-cpl` and `real-cpl` to find the class precedence list of class 5 in `((0) (1 0) (2 0) (3 1) (4 2) (5 3 4))` and of class 4 in `((0) (1 0) (2 1) (3 1) (4 3 2))`, and explain in each case which classes were candidates at each step.
+4. **(Intermediate)** Write `applicable-method-descriptions (generic instances)`, which uses the standard function `compute-applicable-methods` to list the applicable methods, most specific first, as `(qualifiers specializer-names)`. Test it on the `monthly-fee` generic function and on `tags-of`.
+5. **(Intermediate)** Add an `:around` method to `monthly-fee` for `account` that returns 0 for accounts whose owner is `"staff"` *without* calling the other methods, and otherwise calls the next method. Show with a trace that no other method ran for staff.
+6. **(Advanced)** Write a new method combination, with the short form of `define-method-combination`, that returns the **longest string** among the methods' results, and test the order in which the operator receives the values.
+7. **(Advanced)** Write `define-record`, a macro like `define-value-class` whose slot specs are `(slot default &key read-only required)`. A read-only slot gets a `:reader`, not an `:accessor`; a required slot signals an error when no initarg is given; a spec with both `:required` and a non-`nil` default is an error at expansion.
+8. **(Advanced)** Extend the model of Section 19.11 to methods that may **not** call `call-next-method`: each `:around` and primary method has a flag. Predict, then check against SBCL on random tables, what runs when an `:around` method stops, and when a primary method stops.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 19.24 Further reading
+
+* *Common Lisp HyperSpec*: the dictionary entries for `defstruct`, `defclass`, `defgeneric`, `defmethod`, `call-next-method`, `define-method-combination`, `initialize-instance`, `shared-initialize`, `change-class`, `update-instance-for-redefined-class`; section 4.3.5 (determining the class precedence list) and section 7.6 (generic functions and methods).
+* Keene, S. E., *Object-Oriented Programming in Common Lisp: A Programmer's Guide to CLOS*, Addison-Wesley, 1989.
+* Kiczales, G., des Rivières, J., and Bobrow, D. G., *The Art of the Metaobject Protocol*, MIT Press, 1991.
+* Seibel, P., *Practical Common Lisp*, Apress, 2005, chapters 16 and 17 (classes and generic functions).
+* Steele, G. L., *Common Lisp the Language*, 2nd edition, chapter 28 (the Common Lisp Object System).
+
+## 19.25 Chapter summary
+
+* A structure is a fixed record with function accessors, a copier that is shallow, and `:include` for extension; `equalp`, not `equal`, looks inside it. A class has generic-function accessors, can be redefined, and instances can change class.
+* The class precedence list of a class puts it first, then its superclasses in the order written, with every superclass after all of its subclasses, and chooses by "a direct subclass farthest to the right". It exists exactly when the local precedence orders do not contradict each other; SBCL checks when the class is defined.
+* A generic function runs the applicable methods, ordered by the position of their specializers in the class precedence lists of the arguments, the leftmost argument first by default. The standard method combination runs `:around` methods, then `:before` (most specific first), then the primary chain, then `:after` (most specific **last**).
+* Both rules are short programs, and their agreement with SBCL on hundreds of random hierarchies is evidence that the programs say what the system does.
+* Other method combinations combine all applicable methods with an operator; the initialization protocol is `make-instance` → `initialize-instance` → `shared-initialize`; redefinition and `change-class` update instances lazily and call generic functions you can extend.
+* A macro over CLOS follows Chapter 17: gensyms for its own names, expansion-time checks, and accessor names interned in the package of the class name.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 201   files generated: 37   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 230   files generated: 39   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 261 tests, 8601 checks, 0 failures
-mode compile : 261 tests, 8601 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 280 tests, 8765 checks, 0 failures
+mode compile : 280 tests, 8765 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -12080,8 +13076,16 @@ Notes, for honesty:
   3. **Test strength, by mutation.** 30 mutants were run on the code extracted from the book (21 in the chapter, 9 in the solutions; two of the 21 are *controls* with a deliberately wrong expectation, to show the tests are sensitive to expectations): **all 30 were caught** by a named failing check on the first sweep. A clean sweep can mean easy mutants, so four hand-picked probes followed. **Two survived**: `positive-literal` ignoring string literals, and rejecting positive floats. Tracing why showed a *non-discriminating test pattern*: a `handler-case` clause that returned the literal from the condition, while `macroexpand-1` of a literal that is **not** judged also returns the literal, so the check could not tell "signaled" from "not signaled" (the `-3` check had the same flaw and was hidden by another test). The clauses now return a marker (`(:signaled form)`), floats, ratios, negative floats and strings are tested, and the four probes are caught (1, 4, 7 and 11 failing checks). The 30-mutant sweep ran before these last test edits; only the four probes were re-run afterwards. One mutation run was lost to the tool's time limit (31 mutants in one command) and was rerun in slices.
   4. **Facts confirmed by running, not assumed (SBCL 2.2.9).** The handler search order of the model (innermost first; a `handler-bind` handler that fits runs and declines; the first fitting `handler-case` clause ends the search) agrees with the real system on **200 random handler stacks** (up to five handlers, five type choices, four signaled classes) and on 200 random restart stacks; three importer policies agree with a condition-free model on 200 random inputs; `call-with-retries` succeeds exactly when failures < attempts on 200 random pairs; `my-handler-case` (Exercise 18.6) gives the model's traces when substituted for `handler-case` in the same 200 stacks. During `compile-file`, a macro's `bad-literal` error is handled by the **compiler's own inner handler** first: `compile-file` reports failure, a caller's outer `handler-bind` is **not** run, the fasl loads, and calling the function signals an error at run time. That is tested and stated as SBCL's behavior; the standard allows either.
 * **What is and is not established in chapter 18.** (a) The formal definition (18.4) and Theorems 1-3 are a model proved by reading the definition; the *agreement of the model with SBCL* is evidence by random testing, not a proof about the language. (b) The equivalence of `handler-case` with a `block`/`handler-bind` form is a semantic argument, supported by the `my-handler-case` tests, not machine-checked. (c) Not covered and not tested: the debugger and `*break-on-signals*`, `restart-bind`, `with-condition-restarts`, interactive restarts, threads, `:no-error` in `my-handler-case`, and any implementation but SBCL 2.2.9. (d) The statement that a caller could choose a compile-time policy through a special variable is a sketch, marked untested in the text. (e) The cost statements of 18.5 and 18.21 are read from the definitions and **not measured**. (f) The Mermaid diagram of 18.3 was written by hand and **not rendered** here.
+* **Installment 16 (chapter 19: structures, classes, and generic functions).** Environment: SBCL 2.2.9. Code and tests were written in a scratch file first, then spliced into the book (21 chapter blocks, 8 solution blocks) and run through the real extract-and-build pipeline: 280 tests, both modes, no duplicate names, no warnings in the log.
+  1. **The central technique: two executable models checked against SBCL on random class hierarchies.** The class precedence list (the algorithm of HyperSpec 4.3.5, as a 40-line function) and method ordering (standard method combination with `:around`/`:before`/primary/`:after`, and multiple dispatch with the default and the reversed `:argument-precedence-order`). The first run failed 4 checks, all my model's scope: SBCL computes the precedence list **when the class is defined**, so one inconsistent class anywhere makes the whole definition fail, even when it is not an ancestor of the class being asked about. The property was restructured to the stronger form "the definitions fail exactly when some class is inconsistent, and otherwise the lists agree", and a separate check shows that failure is in the definition (the callback does nothing).
+  2. **The random generator was measured, and it was bad.** The first generator made half of its hierarchies inconsistent (40 of 80), so the method-order test effectively ran 23 trials of 40 on traces of 1-6 methods. After changing it (superclasses mostly listed in an order that cannot contradict, up to seven classes): the 80 trials of the precedence-list test have **61 consistent (34 with multiple superclasses) and 19 inconsistent**; the 40 method-order trials ran **35** with traces of 1-8 methods; and a coverage test now checks that 200 draws contain consistent, inconsistent and multiple-inheritance hierarchies (measured with the seed: 158, 42 and 122). I first wrote "about 150, 47 and 85" in a comment *labelled measured*; those were scaled guesses, and I replaced them with the measured numbers.
+  3. **A claim of mine in the draft was false, found by mutation.** The draft said that a model which always takes the first ready class "disagrees with SBCL on these trials". The mutant **survived**. A model-only search showed why: the "farthest to the right" rule is *rarely decisive* (4 of 20,000 random hierarchies differ from "first ready class"), so 80 random trials never see it, and my older hand case had a tie that both rules resolve the same way. I added a hand case where it is decisive (`((0) (1 0) (2 0) (3 1 0) (4 2 0) (5 4 3 2))`, class 5, SBCL agrees with the rule: `(5 4 3 1 2 0)`, not `(5 4 3 2 1 0)`) and rewrote the text to say that random testing is weak on this rule.
+  4. **Mutation testing.** 33 mutants on the extracted code (23 chapter, 10 solutions). First sweep: 1 survived (the one above) and 1 was **invalid**: my replacement dropped a parenthesis, so the file failed to load, and my script reported "crash", which I had counted as detection; the script now reports "no summary line" as INVALID and the mutant was corrected and caught. Four hand-picked probes: 3 caught; 1 survived (a model that takes the rightmost placed class's first superclass even when it is not ready). A search found it differs on 3 of 30,000 random hierarchies, so a second decisive hand case was added (`((0) (1 0) (2 0) (3 0) (4 3 1 0) (5 4 2) (6 4 3 2))`: the class farthest to the right has no ready superclass, so the search goes to the one before it); that mutant then *hung* (an infinite loop), because it re-placed a placed class, so an invariant was added to the model ("the chosen class is one of the candidates"), and the mutant now fails by a named error. After all test edits, mutants 0-12 (precedence list, method order, dispatch) were re-run and all are caught; mutants 13-32 were run before the last edits, which did not touch the code they exercise, and were not re-run. Three gaps were predicted by reading before the sweep and closed with tests (the fee threshold at 999 and 1000; `value=` with strings, where `eq` and `equalp` differ; the package in which accessors are interned).
+  5. **Other mistakes of mine.** `safe-eval-outcome` returns `(:value v)`, not `(:value (v))` (I assumed the Chapter 17 shape). A shallow-copy test mutated a list after `push` had replaced the slot, which proved nothing; it now shows both cases in the right order.
+  6. **Facts confirmed by running (SBCL 2.2.9).** The precedence list is computed at `defclass`; a `defmethod` on `initialize-instance` without `&key` is rejected at definition; the form in an `eql` specializer is evaluated; `defstruct` checks slot types at construction at default safety (the standard does not require it); accessors of classes are generic functions and those of structures are not; class redefinition updates existing instances at their next use, and `change-class` keeps same-named slots; an `:around` method that does not call the next method stops everything, while a primary method that stops still lets the `:after` methods run (Exercise 19.8, tested against SBCL on 40 random tables).
+* **What is and is not established in chapter 19.** (a) Theorems 1-2 (existence of the list; the tie-break always has an answer) are proved by hand; the second is *tested* only by making the model's fallback an error that never fires. (b) Agreement of the models with SBCL is evidence by random and hand-built testing, not a proof about the language, and on the tie-break rule the random part is weak (item 3). (c) `class-precedence-names` and `applicable-method-descriptions` use the Metaobject Protocol of SBCL (`sb-mop`), which is not ANSI; both are marked SBCL-specific and behind `#+sbcl`; `closer-mop` was not used. (d) Not covered: the rest of the MOP, long-form `define-method-combination`, `:argument-precedence-order` with more than two arguments, `eql` specializers in the random model, slot `:type` in classes, `make-load-form`, class redefinition that discards slots, threads, other implementations. (e) The cost statements (19.5, 19.18, 19.20) are read from the definitions and **not measured**, and nothing compares the speed of structures and classes. (f) The two Mermaid diagrams were written by hand and **not rendered** here.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 15. Next: Chapter 19 (structures, classes, generic functions).*
+*End of installment 16. Next: Chapter 20 (streams and I/O).*
