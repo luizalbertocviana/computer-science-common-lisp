@@ -13031,15 +13031,921 @@ I have not measured their relative speeds; structures are commonly implemented a
 
 ---
 
+# Chapter 20: Streams and Input/Output
+
+## 20.1 Learning objectives
+
+* explain what a stream is, and use string streams, file streams (character and binary), and the standard streams;
+* state precisely **what `read-line` returns**, including the line without a final newline, and check an executable model of it against real streams;
+* say why the lines of two concatenated texts are not always the lines of each, and prove when they are;
+* use `with-open-file` and its options (`:direction`, `:if-exists`, `:if-does-not-exist`, `:element-type`, `:external-format`), and say what is left behind when the body of a `with-open-file` **fails**;
+* write a file safely, so that a failure leaves the old file intact;
+* use the composite streams (broadcast, concatenated, echo, two-way, synonym);
+* use the printer and the reader as an I/O pair, and say when `read` of `prin1` is **not** the identity;
+* handle end of file and the other stream errors by condition type and slot;
+* write a stream function with a thin macro over it, and keep it correct.
+
+## 20.2 Motivation
+
+Programs read and write: files, strings being assembled, the terminal, other programs. Common Lisp has one abstraction for all of it, the **stream**, and every operation (`read-char`, `read-line`, `write-string`, `print`, `format`, `read`) works on any stream. That uniformity is why a function that writes to a stream can be tested by giving it a string stream, and why the same code can write to a file, a terminal, or both at once.
+
+The abstraction hides three places where programs go wrong, and this chapter is about them. **Lines** look simple and are not: what does a loop of `read-line` return for a text that ends without a newline, or is empty, or has blank lines? **Closing** looks simple and is not: what is in the file when the code that was writing it fails halfway? **Printing and reading** look like inverses and are only inverses under conditions: the same package, the same float format, no objects that cannot be read back. In each case we will state the rule, write it as a small program, and check the program against SBCL.
+
+## 20.3 Intuitive explanation
+
+A **stream** is a source or a sink of elements with a position: a hose with a cursor. You read the next element, or write the next one, and the stream remembers where it is. Elements are characters or small integers (bytes). What is at the other end varies: a file, a string, the terminal, or other streams.
+
+```mermaid
+flowchart LR
+    F1["file"] --> R["input operations: read-char, read-line, read, read-sequence"]
+    S1["string stream"] --> R
+    C1["concatenated stream: several inputs, one after another"] --> R
+    W["output operations: write-char, write-string, print, format"] --> F2["file"]
+    W --> S2["string stream"]
+    W --> B["broadcast stream: every component"]
+```
+
+A file is a resource: the operating system gives the program a handle and expects it back. The program must **close** the stream. The interesting question is what closing means when something went wrong while the file was being written, and the flow below is the decision that `with-open-file` makes for you.
+
+```mermaid
+flowchart TD
+    A["open the file"] --> B["call the body with the stream"]
+    B -->|"the body returns"| C["close normally: what was written is kept"]
+    B -->|"an error, or a non-local exit"| D["close with :abort t: what was written is discarded"]
+```
+
+## 20.4 Formal definition
+
+**Stream.** An object that is an *input stream*, an *output stream*, or both; has an **element type** (`character`, or `(unsigned-byte 8)`, and others); has a position; and is **open** until it is closed, after which operations on it are errors. `open` makes file streams; `make-string-input-stream` and `make-string-output-stream` make string streams; the composite streams are made from other streams.
+
+**Lines.** For a string *s*, write *s = t₁ ⏎ t₂ ⏎ … ⏎ tₖ*, where *⏎* is the newline character and the *tᵢ* contain none (*k − 1* is the number of newlines in *s*, and *tₖ* is the text after the last one). Then
+
+> lines(*s*) = (*t₁*, …, *tₖ₋₁*), each with the flag *false*, followed by *tₖ* with the flag *true* if *tₖ* is not empty.
+
+The flag is `read-line`'s second value, **missing-newline-p**: whether the line ended at the end of the stream instead of at a newline. So `lines("")` is empty (there is no line), `lines("a")` is one line *a* flagged *true*, and `lines("a⏎")` is one line *a* flagged *false* (and *no* empty line after it).
+
+**Resource bracket.** To use a resource, acquire it, run a body, and release it however control leaves the body. For files there is a refinement: the release is `close`, and `close` has an **abort** option for the case where the body did not finish, which discards what was written.
+
+## 20.5 Mathematical foundations
+
+Strings with concatenation form a **monoid**: concatenation is associative and the empty string is its identity. One would like `lines` to respect it: *lines(s₁ ++ s₂) = lines(s₁) ++ lines(s₂)*. It does not, and exactly when it fails is easy to state.
+
+**Theorem 1 (lines and concatenation).** *lines(s₁ ++ s₂) = lines(s₁) ++ lines(s₂) if and only if s₁ is empty or ends in a newline, or s₂ is empty.* *Proof.* Write *s₁ = t₁⏎…⏎tₖ* and *s₂ = u₁⏎…⏎uₘ* as in the definition. Then *s₁ ++ s₂ = t₁⏎…⏎tₖ₋₁⏎(tₖu₁)⏎u₂…⏎uₘ*: the last piece of *s₁* and the first piece of *s₂* are joined. If *tₖ* is empty (*s₁* is empty or ends in a newline), the joined piece is just *u₁*, the pieces of the concatenation are those of *s₁* followed by those of *s₂*, and so are the lines. If *s₂* is empty, *s₁ ++ s₂ = s₁* and *lines(s₂)* is empty. Otherwise *tₖ* is not empty and *s₂* is not empty, so *s₂* has a first line (whose text is *u₁*). Then *lines(s₁) ++ lines(s₂)* has the line *tₖ* and the line *u₁* where *lines(s₁ ++ s₂)* has the single line *tₖu₁*, so the lists have different lengths. ∎ The model of Section 20.8 satisfies this, and a property test checks it on random pairs.
+
+**Proposition 2 (writing lines).** *If none of the strings l₁ … lₙ contains a newline, then reading back the text l₁⏎l₂⏎…lₙ⏎ gives the lines l₁ … lₙ, all flagged false.* *Proof.* The text ends in a newline and its pieces are exactly the *lᵢ*, followed by an empty last piece, which is not a line; for *n = 0* the text is empty and has no lines. ∎ This is what `write-line` and `read-line` rely on, and it holds for empty lines too.
+
+**The printer and the reader** are meant to be inverses, *read(print(x)) = x*, but both depend on a **context** (the current package, the default float format, the readtable, `*read-base*`, the settings of the printer), and the equation holds only when the context is the same at both ends and *x* is a datum that can be printed so that it can be read. The failures are all of these two kinds, and Section 20.14 shows each one. This statement is not a theorem about all of Common Lisp; it is a description of what the tests check.
+
+**Costs.** Reading or writing *n* elements costs *O(n)*; buffered streams make a call cost a small constant on average. Reading a file by lines is linear in its size, and reading it in chunks with `read-sequence` lets a program control how much memory it uses. These are read from the definitions and **not measured** here.
+
+## 20.6 How it works: pseudocode
+
+```text
+lines-of-stream(s):                              ; what a loop of read-line sees
+    result := []
+    loop:
+        (line, missing-newline-p) := read-line(s, eof-error-p = false, eof-value = nil)
+        if line is nil: return result
+        append (line . missing-newline-p) to result
+
+call-with-open-file(path, f, open-arguments):    ; the bracket, with abort
+    stream := open(path, open-arguments)
+    abort := true
+    try:
+        value := f(stream)
+        abort := false
+        return value
+    finally:
+        close(stream, abort)
+
+write-file-atomically(path, writer):             ; a failure leaves the old file alone
+    temporary := a new name next to path
+    call-with-open-file(temporary, writer, output)
+    rename temporary over path                   ; only reached if the writer returned
+    (on failure: delete temporary)
+```
+
+## 20.7 Common Lisp implementation: standard streams and string streams
+
+`*standard-output*`, `*error-output*` and `*standard-input*` are special variables that hold streams, and the operations that take no stream argument use them. **Rebinding the variable is how a program captures what another function writes**, which is the basis of testing output.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(in-package :cs)
+(defun capture-output (function)
+  "Call FUNCTION with *STANDARD-OUTPUT* bound to a string stream, and return what it wrote."
+  (with-output-to-string (stream)
+    (let ((*standard-output* stream))
+      (funcall function))))
+```
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-standard-streams-and-string-streams
+  ;; rebinding *STANDARD-OUTPUT* captures everything written without a stream argument
+  (check (string= (capture-output (lambda () (princ "hi") (terpri) (format t "~D" 5) (write-string "!")))
+                  (format nil "hi~%5!")))
+  ;; PRINT writes a newline first and a space after; PRIN1 is the readable form, PRINC the plain one
+  (check (string= (capture-output (lambda () (print "a"))) (format nil "~%\"a\" ")))
+  (check (and (string= (prin1-to-string "a") "\"a\"") (string= (princ-to-string "a") "a")))
+  ;; FRESH-LINE writes a newline only when the stream is not at the start of a line
+  (check (string= (with-output-to-string (s)
+                    (write-string "a" s) (fresh-line s) (fresh-line s) (write-string "b" s))
+                  (format nil "a~%b")))
+  (check (string= (with-output-to-string (s) (terpri s) (fresh-line s) (write-char #\a s) (fresh-line s))
+                  (format nil "~%a~%")))
+  ;; the error output is a different stream; WARN writes there
+  (let ((out (make-string-output-stream)) (err (make-string-output-stream)))
+    (let ((*standard-output* out) (*error-output* err))
+      (write-string "to out")
+      (write-string "to err" *error-output*)
+      (warn "careful"))
+    (let ((err-text (get-output-stream-string err)))
+      (check (string= (get-output-stream-string out) "to out"))
+      (check (and (search "to err" err-text) (search "careful" err-text) t))))
+  ;; string streams: :START and :END, the :INDEX variable, and GET-OUTPUT-STREAM-STRING clearing
+  (check (string= (with-output-to-string (s) (write-string "abcdef" s :start 1 :end 3)) "bc"))
+  (check (equal (with-input-from-string (s "abcdefgh" :start 2 :end 5)
+                  (loop for c = (read-char s nil) while c collect c))
+                '(#\c #\d #\e)))
+  (check (eql (let (index) (with-input-from-string (s "abcdef" :index index) (read-char s) (read-char s)) index)
+              2))
+  (let ((out (make-string-output-stream)))
+    (write-string "ab" out)
+    (check (string= (get-output-stream-string out) "ab"))
+    (write-string "c" out)
+    (check (string= (get-output-stream-string out) "c")))
+  ;; PEEK-CHAR looks without consuming: NIL is the next character, T skips white space first,
+  ;; and a character skips everything before it
+  (let ((s (make-string-input-stream "  x,y")))
+    (check (eql (peek-char nil s) #\Space))
+    (check (eql (peek-char t s) #\x))
+    (check (eql (read-char s) #\x))
+    (check (eql (peek-char #\y s) #\y))
+    (check (eql (read-char s) #\y)))
+  (let ((s (make-string-input-stream "ab")))
+    (let ((c (read-char s)))
+      (unread-char c s)
+      (check (equal (list (read-char s) (read-char s)) '(#\a #\b)))))
+  ;; READ-SEQUENCE into a longer string returns how many characters it read, and leaves the rest
+  (let ((buffer (make-string 5 :initial-element #\-)))
+    (check (eql (read-sequence buffer (make-string-input-stream "xyz")) 3))
+    (check (string= buffer "xyz--"))))
+```
+
+The test shows the rules that are easiest to forget. `print` writes a newline *before* the text and a space after; `prin1` writes the readable form and `princ` the plain one; `fresh-line` writes a newline only when the stream is not already at the start of a line, where `terpri` always does; `warn` writes to the error output and not to the standard output. A string output stream collects text, and `get-output-stream-string` returns it **and clears it**. `with-input-from-string` takes `:start`, `:end` and an `:index` variable that is set to the position reached. `peek-char` looks without consuming: with `nil` it returns the next character, with `t` it skips white space first, and with a character it skips everything before that character. `read-sequence` returns the position of the first element it did not fill, which is the number of elements read when it starts at 0, and leaves the rest of the buffer alone.
+
+## 20.8 Lines: a model of `read-line`
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defun model-lines (string)
+  "What a loop of READ-LINE sees in STRING, as a list of (LINE . MISSING-NEWLINE-P). A line ends
+at a newline; text after the last newline is a final line, flagged as missing its newline; an
+empty string has no lines, and a string that ends in a newline has no empty line after it."
+  (let ((lines '()) (start 0) (n (length string)))
+    (loop while (< start n)
+          do (let ((end (position #\Newline string :start start)))
+               (cond (end (push (cons (subseq string start end) nil) lines)
+                          (setf start (1+ end)))
+                     (t (push (cons (subseq string start) t) lines)
+                        (setf start n)))))
+    (nreverse lines)))
+
+(defun stream-lines (stream)
+  "The lines a loop of READ-LINE reads from STREAM until the end, as (LINE . MISSING-NEWLINE-P)."
+  (loop for (line missing) = (multiple-value-list (read-line stream nil nil))
+        while line
+        collect (cons line missing)))
+
+(defun random-text (rng)
+  "A string of up to eight characters, each a, b or a newline."
+  (coerce (loop repeat (random-below rng 9)
+                collect (nth (random-below rng 3) '(#\a #\b #\Newline)))
+          'string))
+```
+
+`model-lines` is Section 20.4 as code, built from `position` and `subseq` and not from streams, so it is an independent description of what a loop of `read-line` should see. `stream-lines` is that loop, written once.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-line-reading-against-a-model
+  ;; the cases that are easy to get wrong, by hand, in the model and in the real streams
+  (flet ((lines-of (string) (stream-lines (make-string-input-stream string))))
+    (dolist (case-data `(("" nil)
+                         ("a" (("a" . t)))
+                         (,(format nil "a~%") (("a" . nil)))
+                         (,(format nil "~%") (("" . nil)))
+                         (,(format nil "~%~%") (("" . nil) ("" . nil)))
+                         (,(format nil "a~%~%b") (("a" . nil) ("" . nil) ("b" . t)))
+                         (,(format nil "a~Cb~%" #\Return) ((,(format nil "a~Cb" #\Return) . nil)))))
+      (destructuring-bind (string expected) case-data
+        (check (equal (model-lines string) expected))
+        (check (equal (lines-of string) expected)))))
+  ;; the generator must produce the awkward cases, or the properties below would not test them
+  (let ((rng (make-rng *property-seed*)) (empty 0) (ends-in-newline 0) (no-newline 0) (blank-line 0))
+    (dotimes (i 200)
+      (let ((text (random-text rng)))
+        (when (zerop (length text)) (incf empty))
+        (when (and (plusp (length text)) (char= (char text (1- (length text))) #\Newline)) (incf ends-in-newline))
+        (when (and (plusp (length text)) (not (find #\Newline text))) (incf no-newline))
+        (when (search (format nil "~%~%") text) (incf blank-line))))
+    (check (> empty 5))
+    (check (> ends-in-newline 20))
+    (check (> no-newline 20))
+    (check (> blank-line 5)))
+  ;; the model against a string stream, on random text
+  (check (for-all ((text #'random-text))
+           (equal (stream-lines (make-string-input-stream text)) (model-lines text))))
+  ;; Lines are NOT a homomorphism for concatenation: the lines of (s1 s2) are the lines of s1
+  ;; followed by the lines of s2 exactly when s1 is empty or ends in a newline, or s2 is empty;
+  ;; otherwise the last line of s1 and the first line of s2 are joined
+  (check (for-all ((pair (lambda (rng) (list (random-text rng) (random-text rng)))))
+           (destructuring-bind (s1 s2) pair
+             (eq (and (equal (model-lines (concatenate 'string s1 s2))
+                             (append (model-lines s1) (model-lines s2)))
+                      t)
+                 (and (or (zerop (length s1))
+                          (zerop (length s2))
+                          (char= (char s1 (1- (length s1))) #\Newline))
+                      t)))))
+  ;; WRITE-LINE then READ-LINE: lines without newlines come back, even empty ones
+  (check (for-all ((lines (lambda (rng)
+                            (loop repeat (random-below rng 5)
+                                  collect (coerce (loop repeat (random-below rng 4)
+                                                        collect (nth (random-below rng 3) '(#\a #\b #\Space)))
+                                                  'string)))))
+           (let ((text (with-output-to-string (out) (dolist (line lines) (write-line line out)))))
+             (equal (mapcar #'car (stream-lines (make-string-input-stream text))) lines)))))
+```
+
+The hand cases are the ones people get wrong: the empty string (no lines), a text without a final newline (the last line is flagged), a text that ends with a newline (**no** empty last line), a single newline (one empty line), two newlines (two empty lines), a blank line between two lines, and a carriage return, which `read-line` keeps as part of the line (it only looks for `#\Newline`). Each is checked in the model and in the real stream. The generator produces the awkward cases often enough to matter: with the seed of the tests, of 200 random texts 23 are empty, 69 end in a newline, 37 have no newline, 44 contain a blank line and 14 consist only of newlines, and the test checks those counts itself, so that a change to the generator that stopped producing them would fail. The properties are Theorem 1 (the concatenation law, on random pairs, in the model) and Proposition 2 (`write-line` then `read-line` on random lists of lines, in the real streams), and the agreement of the model with a string stream on 200 random texts.
+
+## 20.9 Files, and what closing means
+
+A file stream is made by `open`, which takes `:direction` (`:input`, `:output`, `:io`, `:probe`), `:element-type`, `:external-format`, `:if-exists` (`:error`, `:supersede`, `:append`, `:overwrite`, and others) and `:if-does-not-exist` (`:error`, `:create`, `nil`). `with-open-file` opens a stream, runs a body, and closes it however control leaves the body. The helpers here use **UTF-8**, written `:utf-8`, a keyword that SBCL and most implementations accept but that the standard does not define.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defvar *ch20-temporary-counter* 0)
+
+(defun call-with-temporary-file (function &key (type "txt"))
+  "Call FUNCTION with the name of a temporary file that does not exist yet; delete the file
+afterwards, if there is one, however control leaves."
+  (let ((path (format nil "/tmp/cs-ch20-~D-~D.~A" (get-universal-time) (incf *ch20-temporary-counter*) type)))
+    (unwind-protect (funcall function path)
+      (when (probe-file path)
+        (delete-file path)))))
+
+(defun read-file-string (path)
+  "The whole contents of PATH as a string (UTF-8), or NIL when there is no such file."
+  (with-open-file (stream path :if-does-not-exist nil :external-format :utf-8)
+    (when stream
+      (let* ((buffer (make-string (file-length stream)))
+             (count (read-sequence buffer stream)))
+        (subseq buffer 0 count)))))
+
+(defun write-file-string (path string)
+  (with-open-file (stream path :direction :output :if-exists :supersede :external-format :utf-8)
+    (write-string string stream))
+  path)
+
+(defun call-with-open-file (pathname function &rest open-arguments)
+  "WITH-OPEN-FILE as a function: open PATHNAME with OPEN-ARGUMENTS and call FUNCTION with the
+stream (or with NIL, when :IF-DOES-NOT-EXIST NIL found no file). Control leaves normally: the
+stream is closed. Control leaves any other way: it is closed with :ABORT T, which discards
+what was written, as the standard says WITH-OPEN-FILE does."
+  (let ((stream (apply #'open pathname open-arguments))
+        (abort t))
+    (if (null stream)
+        (funcall function nil)
+        (unwind-protect (multiple-value-prog1 (funcall function stream)
+                          (setf abort nil))
+          (close stream :abort abort)))))
+
+(defun naive-call-with-open-file (pathname function &rest open-arguments)
+  "BUGGY: always closes normally, so what was written before an error is kept."
+  (let ((stream (apply #'open pathname open-arguments)))
+    (unwind-protect (funcall function stream)
+      (when stream (close stream)))))
+
+(defun write-file-atomically (pathname writer)
+  "Call WRITER with a stream on a temporary file next to PATHNAME, and rename the file over
+PATHNAME only when WRITER has returned. If WRITER fails, PATHNAME is not touched."
+  (let ((temporary (format nil "~A.tmp~D" (namestring pathname) (incf *ch20-temporary-counter*)))
+        (complete nil))
+    (unwind-protect
+         (progn (call-with-open-file temporary writer
+                                     :direction :output :if-exists :supersede :external-format :utf-8)
+                (rename-file temporary pathname)
+                (setf complete t))
+      (when (and (not complete) (probe-file temporary))
+        (delete-file temporary)))
+    pathname))
+```
+
+`call-with-open-file` is `with-open-file` as a function, with its one subtlety: **it closes with `:abort t` when control leaves any way other than a normal return.** The standard says that `with-open-file` aborts a file being written if control leaves abnormally. `naive-call-with-open-file` is the version most people would write, with `unwind-protect` and a plain `close`, kept as the bug. The tests settle what each does.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defun standard-open-file (path function &key direction if-exists)
+  "The standard WITH-OPEN-FILE, with the same calling convention as CALL-WITH-OPEN-FILE."
+  (with-open-file (stream path :direction direction :if-exists if-exists)
+    (funcall function stream)))
+
+(defun after-failure (opener path initial if-exists)
+  "The contents of PATH (a string, or NIL when there is no file) after OPENER opened it for
+output, wrote \"new\", and then signaled an error. INITIAL is what the file held before, or NIL
+for no file."
+  (when initial (write-file-string path initial))
+  (handler-case (funcall opener path
+                         (lambda (stream) (write-string "new" stream) (error "boom"))
+                         :direction :output :if-exists if-exists)
+    (error () nil))
+  (read-file-string path))
+
+(deftest test-files-and-closing
+  ;; the temporary file is deleted afterwards, whether the function returns or fails
+  (let ((saved nil))
+    (call-with-temporary-file (lambda (path) (write-file-string path "x") (setf saved path)))
+    (check (and saved (null (probe-file saved))))
+    (ignore-errors (call-with-temporary-file (lambda (path) (write-file-string path "x") (setf saved path) (error "boom"))))
+    (check (null (probe-file saved))))
+  (call-with-temporary-file
+   (lambda (path)
+     ;; write, read back; a file that does not exist reads as NIL
+     (check (null (read-file-string path)))
+     (write-file-string path (format nil "one~%two~%"))
+     (check (string= (read-file-string path) (format nil "one~%two~%")))
+     ;; FILE-LENGTH counts bytes, so for UTF-8 text it can exceed the number of characters
+     (let ((text (coerce (list #\h (code-char 233) #\l #\l #\o) 'string)))
+       (write-file-string path text)
+       (check (string= (read-file-string path) text))
+       (check (eql (length text) 5))
+       (check (eql (with-open-file (in path :external-format :utf-8) (file-length in)) 6)))
+     (write-file-string path (format nil "one~%two~%"))
+     ;; :IF-EXISTS :APPEND, :SUPERSEDE and :ERROR
+     (with-open-file (out path :direction :output :if-exists :append) (write-string "three" out))
+     (check (string= (read-file-string path) (format nil "one~%two~%three")))
+     (write-file-string path "fresh")
+     (check (string= (read-file-string path) "fresh"))
+     (check (eq (handler-case (open path :direction :output :if-exists :error) (file-error () :exists))
+                :exists))
+     (check (string= (read-file-string path) "fresh"))))                ; the failed OPEN changed nothing
+  ;; a missing file: an error by default, NIL on request, and the error knows the pathname
+  (call-with-temporary-file
+   (lambda (path)
+     (check (null (open path :if-does-not-exist nil)))
+     (check (eq (handler-case (open path) (file-error (condition)
+                                            (and (equal (namestring (file-error-pathname condition)) path) :right-file)))
+                :right-file))))
+  ;; the stream is closed however control leaves WITH-OPEN-FILE, and a closed stream is unusable
+  (call-with-temporary-file
+   (lambda (path)
+     (write-file-string path "x")
+     (let ((captured nil))
+       (with-open-file (in path) (setf captured in) (check (open-stream-p in)))
+       (check (not (open-stream-p captured)))
+       (check (eq (handler-case (read-char captured) (stream-error () :closed)) :closed)))
+     (let ((captured nil))
+       (ignore-errors (with-open-file (in path) (setf captured in) (error "boom")))
+       (check (not (open-stream-p captured))))
+     (let ((captured nil))
+       (block escape (with-open-file (in path) (setf captured in) (return-from escape nil)))
+       (check (not (open-stream-p captured))))))
+  ;; CALL-WITH-OPEN-FILE closes in the same ways, and returns the values of FUNCTION
+  (call-with-temporary-file
+   (lambda (path)
+     (write-file-string path "xyz")
+     (check (equal (multiple-value-list
+                    (call-with-open-file path (lambda (in) (values (read-char in) (open-stream-p in)))))
+                   '(#\x t)))
+     (let ((captured nil))
+       (ignore-errors (call-with-open-file path (lambda (in) (setf captured in) (error "boom"))))
+       (check (not (open-stream-p captured))))
+     ;; with :IF-DOES-NOT-EXIST NIL and no such file, FUNCTION is called with NIL instead
+     (delete-file path)
+     (check (equal (call-with-open-file path (lambda (in) (list :called-with in)) :if-does-not-exist nil)
+                   '(:called-with nil)))))
+  ;; What is left behind when the body fails after writing. In SBCL 2.2.9, aborting a new file
+  ;; leaves no file, aborting :SUPERSEDE leaves NO FILE AT ALL (the old contents are lost), and
+  ;; aborting :APPEND leaves the old contents. The function does what WITH-OPEN-FILE does.
+  (call-with-temporary-file
+   (lambda (path)
+     (flet ((outcomes (opener)
+              (list (after-failure opener path nil :supersede)
+                    (progn (when (probe-file path) (delete-file path))
+                           (after-failure opener path "old" :supersede))
+                    (progn (when (probe-file path) (delete-file path))
+                           (after-failure opener path "old" :append)))))
+       (check (equal (outcomes #'standard-open-file) '(nil nil "old")))
+       (check (equal (outcomes #'call-with-open-file) '(nil nil "old")))
+       ;; the naive version keeps what was written before the error
+       (check (equal (outcomes #'naive-call-with-open-file) '("new" "new" "oldnew")))))))
+```
+
+Read the first test as a tour of `open`: a file that does not exist reads as `nil` here (`read-file-string` asks for `:if-does-not-exist nil`); `:append` adds, `:supersede` replaces, and `:if-exists :error` signals a `file-error` and leaves the file as it was. `file-length` counts **bytes**, so a UTF-8 text with an accented letter is longer on disk than as a string (6 bytes for 5 characters), which is why `read-file-string` makes its buffer from the length but returns only the characters actually read. A missing file is a `file-error`, whose `file-error-pathname` is the file. A stream is closed whether the body returns, signals an error, or leaves by `return-from`, and after that `open-stream-p` is false and reading is a `stream-error`.
+
+The last test is the one to remember. After the body wrote `"new"` and then failed, **in SBCL 2.2.9**:
+
+| What the file was | With `with-open-file` (and `call-with-open-file`) | With a plain `close` |
+|---|---|---|
+| no file (new file) | **no file** | a file holding `"new"` |
+| `"old"`, opened `:supersede` | **no file at all** | `"new"` |
+| `"old"`, opened `:append` | `"old"` | `"oldnew"` |
+
+The abort does what the standard describes for a new file (it is as if the file had never been opened). For `:supersede` it does something that surprises people: the file the program meant to replace is **gone**; I checked that SBCL leaves no backup file in the directory. The lesson is that **writing in place is not safe against failure**: a program that supersedes its only copy of the data, and then fails, has lost the data. (The behavior of `:supersede` on failure is the implementation's: the standard does not say that the old file is restored.)
+
+## 20.10 Writing a file safely
+
+The usual remedy is to write the new contents to a **temporary file next to the target and rename it over the target when the write has succeeded.** The rename is a single operation of the file system, so the target is either the old file or the new one. That is `write-file-atomically` above.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-writing-a-file-atomically
+  (call-with-temporary-file
+   (lambda (path)
+     (write-file-string path "old")
+     ;; a writer that fails leaves the old file exactly as it was, and no temporary file
+     (check (eq (handler-case (write-file-atomically path (lambda (s) (write-string "new" s) (error "boom")))
+                  (error () :failed))
+                :failed))
+     (check (string= (read-file-string path) "old"))
+     (check (null (directory (format nil "~A.tmp*" path))))
+     ;; a writer that succeeds replaces it
+     (write-file-atomically path (lambda (s) (write-string "new" s)))
+     (check (string= (read-file-string path) "new"))
+     (check (null (directory (format nil "~A.tmp*" path)))))))
+```
+
+The first test is the point: the writer fails, the old file is still there with its old contents, and no temporary file is left over; the second shows a successful write replacing the file. (This is *atomic* only as far as the file system's rename is; the function does not force the data to disk before renaming, so it does not protect against a power failure. It protects against a program that fails.)
+
+## 20.11 Reading and writing lines: a function and a thin macro
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defun read-lines (pathname)
+  "The lines of the UTF-8 file PATHNAME, as a list of strings."
+  (call-with-open-file pathname
+                       (lambda (stream)
+                         (loop for line = (read-line stream nil nil)
+                               while line collect line))
+                       :external-format :utf-8))
+
+(defun write-lines (lines pathname)
+  "Write LINES, one per line, to the UTF-8 file PATHNAME, replacing it. Returns PATHNAME."
+  (call-with-open-file pathname
+                       (lambda (stream)
+                         (dolist (line lines) (write-line line stream)))
+                       :direction :output :if-exists :supersede :external-format :utf-8)
+  pathname)
+
+(defun map-lines (function pathname)
+  "Call FUNCTION on each line of the UTF-8 file PATHNAME, closing the file however control leaves."
+  (call-with-open-file pathname
+                       (lambda (stream)
+                         (loop for line = (read-line stream nil nil)
+                               while line do (funcall function line)))
+                       :external-format :utf-8))
+
+(defmacro do-lines ((line pathname) &body body)
+  "Evaluate BODY with LINE bound to each line of the file PATHNAME (evaluated once). (RETURN)
+leaves the loop, and the file is closed."
+  `(block nil
+     (map-lines (lambda (,line) ,@body) ,pathname)))
+```
+
+`map-lines` is the real abstraction, a function that calls another function on each line; `do-lines` only hides the `lambda` and adds a `block nil`, so that `(return)` leaves the loop as in `dolist`, and the file is closed because `map-lines` goes through `call-with-open-file`. The macro introduces no variable (nothing to capture, Chapter 17), and evaluates the pathname form once, as an argument of the function.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-reading-and-writing-lines
+  (call-with-temporary-file
+   (lambda (path)
+     (write-lines '("alpha" "" "beta") path)
+     (check (string= (read-file-string path) (format nil "alpha~%~%beta~%")))
+     (check (equal (read-lines path) '("alpha" "" "beta")))
+     ;; non-ASCII text survives a round trip (built with CODE-CHAR: a Lisp string has no \u escape)
+     (let ((lines (list (coerce (list #\h (code-char 233) #\l #\l #\o) 'string)
+                        (coerce (list (code-char 955) #\x) 'string))))
+       (write-lines lines path)
+       (check (equal (read-lines path) lines)))
+     ;; DO-LINES: the lines in order, an early (RETURN) that closes the file, no capture
+     (write-lines '("a" "b" "c" "d") path)
+     (let ((seen '()))
+       (do-lines (line path) (push line seen))
+       (check (equal (reverse seen) '("a" "b" "c" "d"))))
+     (check (equal (do-lines (line path) (when (string= line "c") (return (list :found line)))) '(:found "c")))
+     (let ((stream "mine") (pathname "also mine") (seen '()))
+       (do-lines (line path) (push (list line stream pathname) seen))
+       (check (equal (first seen) '("d" "mine" "also mine"))))
+     ;; the pathname form is evaluated once
+     (let ((evaluations 0))
+       (do-lines (line (progn (incf evaluations) path)) line)
+       (check (= evaluations 1)))))
+  ;; a missing file is a FILE-ERROR, not an empty file
+  (call-with-temporary-file
+   (lambda (path)
+     (check (eq (handler-case (read-lines path) (file-error () :no-such-file)) :no-such-file))))
+  ;; the files of random lines read back as the model says
+  (check (for-all ((text #'random-text))
+           (call-with-temporary-file
+            (lambda (path)
+              (write-file-string path text)
+              (equal (mapcar #'car (model-lines text)) (read-lines path)))))))
+```
+
+## 20.12 Binary I/O
+
+A stream whose element type is `(unsigned-byte 8)` reads and writes bytes with `read-byte`, `write-byte`, `read-sequence` and `write-sequence`. Character operations on it are errors, and so are byte operations on a character stream.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defun write-bytes (bytes pathname)
+  "Write the vector of integers BYTES (each 0-255) to PATHNAME."
+  (with-open-file (stream pathname :direction :output :if-exists :supersede
+                                   :element-type '(unsigned-byte 8))
+    (write-sequence bytes stream))
+  pathname)
+
+(defun read-bytes (pathname)
+  "The contents of PATHNAME as a vector of (UNSIGNED-BYTE 8)."
+  (with-open-file (stream pathname :element-type '(unsigned-byte 8))
+    (let ((bytes (make-array (file-length stream) :element-type '(unsigned-byte 8))))
+      (read-sequence bytes stream)
+      bytes)))
+```
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-binary-files
+  (call-with-temporary-file
+   (lambda (path)
+     (write-bytes #(1 2 3 4 5 6 7 8 9 10) path)
+     (check (equalp (read-bytes path) #(1 2 3 4 5 6 7 8 9 10)))
+     ;; the result really is a vector of bytes, not a general vector that happens to hold them
+     (check (typep (read-bytes path) '(vector (unsigned-byte 8))))
+     ;; writing again replaces the file (:SUPERSEDE), it does not append
+     (write-bytes #(9 9) path)
+     (check (equalp (read-bytes path) #(9 9)))
+     (write-bytes #(1 2 3 4 5 6 7 8 9 10) path)
+     (with-open-file (stream path :element-type '(unsigned-byte 8))
+       (check (eql (file-length stream) 10))
+       (check (equal (stream-element-type stream) '(unsigned-byte 8)))
+       ;; FILE-POSITION counts bytes, and can be set
+       (check (eql (file-position stream) 0))
+       (check (file-position stream 4))
+       (check (eql (read-byte stream) 5))
+       (check (eql (file-position stream) 5))
+       ;; READ-SEQUENCE returns the position of the first element it did not fill
+       (let ((buffer (make-array 20 :initial-element 0)))
+         (check (eql (read-sequence buffer stream) 5))
+         (check (equalp (subseq buffer 0 6) #(6 7 8 9 10 0))))
+       ;; at the end: an error, or the value you asked for
+       (check (eq (handler-case (read-byte stream) (end-of-file () :end)) :end))
+       (check (eq (read-byte stream nil :none) :none)))
+     ;; the same characters as bytes: UTF-8 uses two bytes for e-acute
+     (write-lines (list (coerce (list #\h (code-char 233) #\l #\l #\o) 'string)) path)
+     (check (equalp (read-bytes path) #(104 195 169 108 108 111 10)))
+     ;; a character operation on a binary stream, and the reverse, are errors
+     (check (eq (handler-case (with-open-file (s path :element-type '(unsigned-byte 8)) (read-char s))
+                  (error () :wrong-kind))
+                :wrong-kind))
+     (check (eq (handler-case (with-output-to-string (s) (write-byte 65 s)) (error () :wrong-kind))
+                :wrong-kind))))
+  ;; any sequence of bytes, including none, comes back unchanged
+  (check (for-all ((bytes (lambda (rng)
+                            (coerce (loop repeat (random-below rng 20) collect (random-below rng 256))
+                                    'vector))))
+           (call-with-temporary-file
+            (lambda (path)
+              (write-bytes bytes path)
+              (equalp (read-bytes path) bytes))
+            :type "bin"))))
+```
+
+`file-position` counts and sets the position in elements (here bytes), `read-sequence` returns the position of the first element it did not fill (the chunk of 20 that was asked for after 5 bytes had been consumed got 5), and at the end of the stream `read-byte` signals `end-of-file` unless you give it an `eof-value`. The UTF-8 bytes of "héllo" are checked: the accented letter takes two (195 and 169). The property writes random byte vectors, including empty ones, and reads them back unchanged.
+
+## 20.13 Composite streams
+
+A stream can be built from other streams, and then every operation works on the composite. A **broadcast** stream writes to all its components (with none, output is discarded); a **concatenated** stream reads from its components in turn; an **echo** stream copies what is read to an output stream; a **two-way** stream pairs an input with an output; a **synonym** stream stands for whatever stream a special variable holds *at each operation*.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defvar *ch20-target* nil
+  "The stream that a synonym stream made on this variable stands for.")
+```
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-composite-streams
+  ;; BROADCAST: everything written goes to every component; with none, it is discarded
+  (let ((a (make-string-output-stream)) (b (make-string-output-stream)))
+    (let ((tee (make-broadcast-stream a b)))
+      (write-string "ab" tee) (write-char #\c tee) (format tee "~D" 7))
+    (check (string= (get-output-stream-string a) "abc7"))
+    (check (string= (get-output-stream-string b) "abc7")))
+  (check (string= (write-string "x" (make-broadcast-stream)) "x"))
+  ;; ECHO: what is read from the input is also written to the output
+  (let* ((out (make-string-output-stream))
+         (echo (make-echo-stream (make-string-input-stream "abcdef") out)))
+    (read-char echo) (read-char echo) (read-char echo)
+    (check (string= (get-output-stream-string out) "abc")))
+  ;; TWO-WAY: reads come from one stream and writes go to the other
+  (let* ((out (make-string-output-stream))
+         (two-way (make-two-way-stream (make-string-input-stream "in") out)))
+    (write-string "out" two-way)
+    (check (eql (read-char two-way) #\i))
+    (check (string= (get-output-stream-string out) "out")))
+  ;; SYNONYM: it stands for whatever stream the variable holds at each operation
+  (let ((a (make-string-output-stream)) (b (make-string-output-stream)))
+    (let ((synonym (make-synonym-stream '*ch20-target*)))
+      (let ((*ch20-target* a)) (write-string "x" synonym))
+      (let ((*ch20-target* b)) (write-string "y" synonym))
+      (let ((*ch20-target* a)) (write-string "z" synonym)))
+    (check (string= (get-output-stream-string a) "xz"))
+    (check (string= (get-output-stream-string b) "y")))
+  ;; CONCATENATED: a line may span two components, and the last component ends the stream
+  (let ((joined (make-concatenated-stream (make-string-input-stream "a")
+                                          (make-string-input-stream (format nil "b~%c")))))
+    (check (equal (stream-lines joined) '(("ab" . nil) ("c" . t)))))
+  ;; the model: the lines of a concatenation are the lines of the concatenated text
+  (check (for-all ((pieces (lambda (rng) (loop repeat (random-below rng 4) collect (random-text rng)))))
+           (equal (stream-lines (apply #'make-concatenated-stream (mapcar #'make-string-input-stream pieces)))
+                  (model-lines (apply #'concatenate 'string pieces)))))
+  ;; when every piece ends in a newline, the lines of the whole are the lines of the pieces in turn
+  (check (for-all ((pieces (lambda (rng) (loop repeat (random-below rng 4)
+                                               collect (concatenate 'string (random-text rng) (string #\Newline))))))
+           (equal (stream-lines (apply #'make-concatenated-stream (mapcar #'make-string-input-stream pieces)))
+                  (apply #'append (mapcar (lambda (piece) (stream-lines (make-string-input-stream piece))) pieces)))))
+  ;; the model: a broadcast stream gives each component everything that was written
+  (check (for-all ((pieces (lambda (rng) (loop repeat (random-below rng 5) collect (random-text rng)))))
+           (let* ((a (make-string-output-stream)) (b (make-string-output-stream)) (c (make-string-output-stream))
+                  (tee (make-broadcast-stream a b c))
+                  (expected (apply #'concatenate 'string pieces)))
+             (dolist (piece pieces) (write-string piece tee))
+             (and (string= (get-output-stream-string a) expected)
+                  (string= (get-output-stream-string b) expected)
+                  (string= (get-output-stream-string c) expected))))))
+```
+
+Three of the tests are models. A concatenated stream reads a line across the boundary of its components, exactly as Theorem 1 says it should: the lines of the stream are the lines of the concatenated text (`model-lines` of the concatenation), and when every piece ends in a newline they are the lines of the pieces in turn. A broadcast stream gives each component everything that was written.
+
+## 20.14 The printer and the reader
+
+`prin1` prints an object so that `read` can read it back; `princ` prints it for people; `print` is `prin1` with a newline before and a space after. `read` and `read-from-string` return the datum, and `read-from-string` also returns the position after it.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(defun random-datum (rng depth)
+  "A random Lisp datum that the printer can print readably: numbers, strings (with quotes,
+backslashes and newlines), characters, symbols, keywords, lists, dotted pairs and vectors."
+  (let ((kind (random-below rng (if (plusp depth) 12 8))))
+    (case kind
+      (0 (- (random-below rng 2001) 1000))
+      (1 (* (if (zerop (random-below rng 2)) 1 -1) (expt 10 (random-below rng 25))))
+      (2 (/ (- (random-below rng 2001) 1000) (1+ (random-below rng 9))))
+      (3 (float (/ (- (random-below rng 2001) 1000) 8) 1.0f0))
+      (4 (float (/ (- (random-below rng 2001) 1000) 8) 1.0d0))
+      (5 (coerce (loop repeat (random-below rng 6)
+                       collect (nth (random-below rng 6) '(#\a #\b #\Space #\" #\\ #\Newline)))
+                 'string))
+      (6 (nth (random-below rng 6) '(#\a #\Space #\Newline #\" #\\ #\LATIN_SMALL_LETTER_E_WITH_ACUTE)))
+      (7 (nth (random-below rng 6) '(alpha beta nil t :key :other)))
+      (8 (loop repeat (random-below rng 4) collect (random-datum rng (1- depth))))
+      (9 (cons (random-datum rng (1- depth)) (random-datum rng (1- depth))))
+      (t (coerce (loop repeat (random-below rng 4) collect (random-datum rng (1- depth))) 'vector)))))
+
+(defun same-datum-p (a b)
+  "Are A and B the same datum: numbers and characters by EQL (so a single float is not a
+double), strings by their characters, vectors and conses by their parts? EQUALP would not do:
+it ignores case."
+  (cond ((and (stringp a) (stringp b)) (string= a b))
+        ((and (consp a) (consp b)) (and (same-datum-p (car a) (car b)) (same-datum-p (cdr a) (cdr b))))
+        ((and (vectorp a) (vectorp b) (not (stringp a)) (not (stringp b)))
+         (and (= (length a) (length b)) (every #'same-datum-p a b)))
+        (t (eql a b))))
+
+(defun read-back (datum)
+  "Print DATUM with PRIN1 and read it back, with the settings that make this a fair test."
+  (let ((*package* (find-package :cs)) (*print-pretty* nil) (*print-readably* nil)
+        (*print-circle* nil) (*read-default-float-format* 'single-float))
+    (values (read-from-string (prin1-to-string datum)))))
+```
+
+`random-datum` makes numbers (integers, bignums, ratios, single and double floats), strings that contain quotes, backslashes and newlines, characters, symbols, keywords, lists, dotted pairs and vectors, nested up to a depth. `same-datum-p` compares them: numbers and characters with `eql` (so a single float is not a double), strings by their characters, vectors and conses by their parts. It does not use `equalp`, which ignores case and would hide errors. `read-back` prints and reads with the settings that make the test fair: the package fixed, `*print-pretty*` off (so that no line breaks are added), and the default float format fixed.
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-printer-and-reader
+  ;; PRIN1 then READ gives back the datum, for random data
+  (check (for-all ((datum (lambda (rng) (random-datum rng 3))))
+           (same-datum-p (read-back datum) datum)))
+  ;; the generator makes every kind of datum (counted over 300 draws)
+  (let ((rng (make-rng *property-seed*)) (strings 0) (floats 0) (doubles 0) (ratios 0) (lists 0) (vectors 0) (dotted 0))
+    (dotimes (i 300)
+      (let ((d (random-datum rng 3)))
+        (typecase d
+          (string (incf strings)) (single-float (incf floats)) (double-float (incf doubles))
+          (ratio (incf ratios)) (cons (if (and (consp d) (cdr (last d))) (incf dotted) (incf lists)))
+          (vector (incf vectors)))))
+    (check (every (lambda (n) (> n 5)) (list strings floats doubles ratios lists vectors dotted))))
+  ;; and it nests, for each kind of container separately (with the seed: 15 of 27 lists, 24 of 52
+  ;; vectors and 7 of 18 dotted pairs have a container inside them)
+  (let ((rng (make-rng *property-seed*)) (in-list 0) (in-vector 0) (in-pair 0))
+    (flet ((container-p (x) (or (consp x) (and (vectorp x) (not (stringp x))))))
+      (dotimes (i 300)
+        (let ((d (random-datum rng 3)))
+          (cond ((and (consp d) (null (cdr (last d))))
+                 (when (some #'container-p d) (incf in-list)))
+                ((consp d)
+                 (when (container-p (car d)) (incf in-pair)))
+                ((and (vectorp d) (not (stringp d)))
+                 (when (some #'container-p d) (incf in-vector)))))))
+    (check (> in-list 5))
+    (check (> in-vector 5))
+    (check (> in-pair 2)))
+  ;; the comparison itself: case matters, a single float is not a double, parts are compared
+  (check (and (same-datum-p "a" "a") (not (same-datum-p "a" "A"))))
+  (check (not (same-datum-p 1.0f0 1.0d0)))
+  (check (and (same-datum-p #(1 "x" (2 . 3)) #(1 "x" (2 . 3))) (not (same-datum-p #(1 "x") #(1 "y")))))
+  (check (and (not (same-datum-p '(1 2) '(1 2 3))) (not (same-datum-p 'alpha 'beta))))
+  ;; the generator makes the strings that are hard to print: with a quote, a backslash, a newline
+  (let ((rng (make-rng *property-seed*)) (quote-count 0) (backslash-count 0) (newline-count 0))
+    (dotimes (i 300)
+      (let ((d (random-datum rng 3)))
+        (when (stringp d)
+          (when (find #\" d) (incf quote-count))
+          (when (find #\\ d) (incf backslash-count))
+          (when (find #\Newline d) (incf newline-count)))))
+    (check (and (> quote-count 2) (> backslash-count 2) (> newline-count 2))))
+  ;; PRIN1 escapes, PRINC does not
+  (check (equal (list (write-to-string "a\"b" :escape nil) (write-to-string "a\"b" :escape t))
+                (list "a\"b" "\"a\\\"b\"")))
+  ;; READ-FROM-STRING returns the datum and the position after it
+  (check (equal (multiple-value-list (let ((*package* (find-package :cs))) (read-from-string "alpha beta")))
+                '(alpha 6)))
+  (check (equal (multiple-value-list (read-from-string "a b" t nil :start 1)) (list (intern "B") 3)))
+  ;; where the round trip is NOT the identity:
+  ;; (1) a float printed under one default format and read under another changes type
+  (check (and (string= (let ((*read-default-float-format* 'double-float)) (prin1-to-string 1.5d0)) "1.5")
+              (typep (read-from-string "1.5") 'single-float)))
+  ;; (2) an uninterned symbol comes back as another uninterned symbol
+  (let ((g (make-symbol "X")))
+    (let ((back (read-back g)))
+      (check (and (string= (symbol-name back) "X") (not (eq back g)) (null (symbol-package back))))))
+  ;; (3) *PRINT-READABLY* refuses what cannot be read back, in SBCL a function, a stream, a package
+  (check (equal (mapcar (lambda (object)
+                          (handler-case (let ((*print-readably* t)) (prin1-to-string object))
+                            (print-not-readable () :refused)))
+                        (list #'car (make-string-output-stream) (find-package :cl)))
+                '(:refused :refused :refused)))
+  ;; (4) a circular list needs *PRINT-CIRCLE* to print at all, and reads back circular
+  (let* ((x (list 1 2)))
+    (setf (cddr x) x)
+    (let* ((text (let ((*print-circle* t)) (prin1-to-string x)))
+           (back (let ((*read-eval* nil)) (read-from-string text))))
+      (check (string= text "#1=(1 2 . #1#)"))
+      (check (eq (cddr back) back))))
+  ;; READ evaluates #. unless *READ-EVAL* is false: never read untrusted text with it true
+  (check (eql (let ((*read-eval* t)) (read-from-string "#.(+ 1 2)")) 3))
+  (check (eq (handler-case (let ((*read-eval* nil)) (read-from-string "#.(+ 1 2)")) (reader-error () :refused))
+             :refused)))
+```
+
+The first property is the round trip on random data. The generator's coverage is checked too: the test requires each of seven kinds (strings, single and double floats, ratios, lists, vectors, dotted pairs) to occur more than five times in 300 draws. With the seed of the tests the counts are 52 vectors, 36 small integers, 32 single floats, 29 strings, 27 lists, 22 bignums, 22 characters, 20 doubles, 20 ratios, 18 dotted pairs and 16 symbols. The test also requires that some strings contain a quote, a backslash and a newline, and that **each kind of container nests separately** (15 of the 27 lists, 24 of the 52 vectors and 7 of the 18 dotted pairs contain another container): a single pooled count of nesting passed when one kind never nested, as a mutation probe showed. And `same-datum-p`, which is test infrastructure, has tests of its own: case matters, a single float is not a double, parts are compared. Then the **exceptions**, each demonstrated.
+
+1. **The float format.** `1.5d0` printed while `*read-default-float-format*` is `double-float` is `"1.5"`, and read where the default is `single-float` it is a *single* float. Print and read in the same context.
+2. **Uninterned symbols.** `#:X` reads back as a different uninterned symbol with the same name (Chapter 17 showed the same thing for gensyms).
+3. **Unreadable objects.** With `*print-readably*` true, SBCL refuses to print a function, a stream or a package (`print-not-readable`).
+4. **Circular data.** A circular list needs `*print-circle*` to print at all, as `#1=(1 2 . #1#)`, and reads back circular.
+5. **`#.`.** `read` evaluates `#.(+ 1 2)` while `*read-eval*` is true, which is why **untrusted text must never be read with `*read-eval*` true** (Chapter 11); with it false the reader signals a `reader-error`.
+
+## 20.15 End of file and the other stream errors
+
+```lisp
+;;; [tested] lisp/ch20-streams.lisp
+(deftest test-end-of-file-and-stream-errors
+  (let ((s (make-string-input-stream "")))
+    ;; at the end of a stream READ-CHAR signals END-OF-FILE, which knows its stream...
+    (check (equal (handler-case (read-char s) (end-of-file (c) (list :eof (eq (stream-error-stream c) s))))
+                  '(:eof t)))
+    ;; ...unless you say what to return instead
+    (check (eq (read-char s nil :none) :none))
+    (check (eq (read-line s nil :none) :none))
+    (check (eq (peek-char nil s nil :none) :none)))
+  ;; READ on text that stops in the middle of a form, or on no text at all
+  (check (eq (handler-case (read-from-string "(1 2") (end-of-file () :incomplete)) :incomplete))
+  (check (eq (handler-case (read-from-string "") (end-of-file () :empty)) :empty))
+  (check (eq (read-from-string "" nil :nothing) :nothing))
+  ;; a closed stream is a STREAM-ERROR
+  (let ((s (make-string-input-stream "a")))
+    (close s)
+    (check (eq (handler-case (read-line s) (stream-error () :closed)) :closed))
+    (check (not (open-stream-p s))))
+  ;; the directions of a stream
+  (check (and (input-stream-p (make-string-input-stream "")) (not (output-stream-p (make-string-input-stream "")))))
+  (check (and (output-stream-p (make-string-output-stream)) (not (input-stream-p (make-string-output-stream)))))
+  (check (eq (stream-element-type (make-string-input-stream "a")) 'character)))
+```
+
+At the end of a stream, `read-char` and `read-line` signal `end-of-file`, a `stream-error` that knows its stream (`stream-error-stream`); the optional arguments `eof-error-p` and `eof-value` turn that into a return value. Note the marker discipline of Chapter 18: the test that expects an end of file returns a list that only the handler can produce, not a value that the normal path could also return. `read` on a text that stops in the middle of a form, or on an empty text, also signals `end-of-file`. A closed stream is a `stream-error`. And `input-stream-p`, `output-stream-p` and `stream-element-type` say what a stream is.
+
+## 20.16 Correctness
+
+* **The line model** agrees with real streams on seven hand cases (each checked in model and stream) and 200 random texts for string streams, on random texts through real files (200 trials), and on random pieces for concatenated streams. Theorem 1 and Proposition 2 are proved by hand and tested as properties.
+* **Closing** is tested by capturing the stream and asking `open-stream-p` after normal return, after an error, and after `return-from`; **what is left on disk** after failure is tested for three cases in three implementations of the bracket (the standard macro, ours, and the naive one).
+* **Atomic writing** is tested for failure (old file intact, no temporary left) and for success.
+* **Binary I/O** is tested for random byte vectors, for the position operations, and for UTF-8.
+* **The printer and reader** are tested on 200 random data, with the exceptions demonstrated one at a time.
+* **Not covered:** `:io` streams and `:overwrite`; `file-position` on character streams; other external formats and the `:replacement` options; line terminators other than newline (carriage return is kept in the line, tested); `directory`, `probe-file` and pathnames beyond what the tests need; terminal streams and `*terminal-io*`; Gray streams (user-defined stream classes, not part of ANSI); threads; other implementations; and the durability of a write (`finish-output` does not mean the data reached the disk).
+
+## 20.17 Complexity
+
+Reading or writing *n* elements is linear in *n*. `read-line` is linear in the length of the line; reading a file by lines is linear in its size. `tail-lines` of Exercise 20.4 keeps only *n* lines in memory whatever the file's size, where reading all the lines and taking the last *n* would keep them all. `write-file-atomically` writes the data once and renames. These are read from the definitions and **not measured**.
+
+## 20.18 Practical applications
+
+Importing and exporting data (the importer of Chapter 18 reads lines from a file in Exercise 20.6); logs; configuration files; capturing the output of a function in a test; copying and transforming files; saving and loading Lisp data with `prin1` and `read` (with `*read-eval*` false when the data is not yours); sending output to several places at once with a broadcast stream; and reading several sources as one with a concatenated stream.
+
+## 20.19 Alternatives and comparisons
+
+| Need | Tool | Note |
+|---|---|---|
+| a small text file, whole | read lines into a list, or read the characters into a string | simple; the whole file is in memory |
+| a large file | `map-lines` or chunked `read-sequence` | one line or chunk at a time |
+| exact bytes | a binary stream | no character decoding |
+| data between Lisp programs | `prin1` and `read` | only for data you trust, and in one context |
+| data between programs in general | a standard format and a library | not covered here |
+| capturing output | rebinding `*standard-output*`, or `with-output-to-string` | the function must write to the stream variable or take a stream |
+| a custom kind of stream | Gray streams (not ANSI; `sb-gray` in SBCL) | not covered here |
+| conveniences for whole files | UIOP, which comes with ASDF | not used or tested here |
+
+## 20.20 Common mistakes
+
+* **Not closing a file**, or closing it by hand without `unwind-protect`: use `with-open-file`.
+* **Closing normally when the write failed**, which keeps a partial file (tested with the naive function).
+* **Superseding the only copy of data**: in SBCL, a failure after `:supersede` leaves no file at all (tested). Write to a temporary file and rename.
+* **Expecting an empty line after a final newline**, or forgetting that a last line without a newline still counts (tested: `lines("a⏎")` is one line and `lines("a")` is one line).
+* **Assuming `lines(s₁ ++ s₂)` is the lines of each**: the last line of the first text is joined with the first of the second (Theorem 1, tested).
+* **Using `file-length` as a character count** for text: it counts bytes (tested).
+* **Reading binary data with `read-char`**, or writing a byte to a character stream (tested).
+* **Printing in one context and reading in another**: a different float format changes the type, a different package changes the symbol (tested).
+* **Reading untrusted text with `*read-eval*` true** (tested).
+* **Testing an end-of-file handler with a return value that the normal path can also return** (Chapter 18).
+* **Writing a `\u` escape in a Lisp string**: there is none; `"h\u00e9llo"` is the characters `hu00e9llo`. My first draft of the UTF-8 test had exactly this mistake. Build non-ASCII text with `code-char`.
+* **Using `print` where `format` or `write-line` is meant**: `print` adds a newline before and a space after (tested).
+
+## 20.21 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `with-open-file`, `with-output-to-string`, `with-input-from-string` | The standard's own macros: they bind a variable around a body and guarantee cleanup, which a function can only do with a `lambda`. |
+| `do-lines` | **Thin macro over `map-lines`.** It hides a `lambda` and gives `(return)`; the function is the abstraction. |
+| `call-with-open-file` | **A function**, the shape of Chapters 16-18: the bracket with the abort flag is logic, and a macro would only hide the `lambda`. |
+| `capture-output`, `write-file-atomically`, `copy-file` | **Functions.** |
+
+## 20.22 Exercises
+
+1. **(Beginner)** Predict the result of a loop of `read-line` (the lines and their flags) for five strings of your choice, including `"   "` (only spaces) and a string with a blank line between two lines. Check with the model and with a real stream.
+2. **(Beginner)** Write `count-lines (pathname)`, the number of lines `read-line` finds, using `do-lines`. Test it on the empty file, a file without a final newline, and files that end in one or two newlines, and against the model on random texts.
+3. **(Intermediate)** Write `copy-file (from to &key chunk)`, a byte-for-byte copy in chunks, that does not create the destination when the source is missing. Test sizes on both sides of the chunk size.
+4. **(Intermediate)** Write `tail-lines (pathname n)`, the last *n* lines, reading the file once and keeping only *n* lines at a time (a ring buffer). Test against `(last lines n)` on random texts, and for `n` of 0 and for `n` larger than the number of lines.
+5. **(Intermediate)** Write `lines-of-output (function)`, the lines that `function` writes to the standard output, as `read-line` would read them, and test it on output with and without a final newline.
+6. **(Advanced)** Write `import-file (pathname &key policy)` that reads a file and imports its rows with the importer of Chapter 18, with the policies `:skip` and `:strict`. A missing file must be a `file-error` and not a malformed row.
+7. **(Advanced)** Demonstrate cases in which `read` of `prin1` output is **not** the datum, beyond those in the chapter: an infinity (SBCL-specific), and a symbol printed under one package and read under another; and two cases that look like failures and are not (a symbol that needs escaping, and `*print-case*`).
+8. **(Advanced)** Write `read-in-chunks (stream sizes)`, which calls `read-sequence` once for each size, and a model of it, and compare them on random texts and random sizes (including 0).
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 20.23 Further reading
+
+* *Common Lisp HyperSpec*: chapter 21 (Streams), chapter 22 (Printer), chapter 23 (Reader), chapter 20 (Files); the dictionary entries for `open`, `close`, `with-open-file`, `read-line`, `read-sequence`, `file-position`, `make-broadcast-stream` and its relatives, and `*read-eval*`.
+* Seibel, P., *Practical Common Lisp*, Apress, 2005, chapter 14 (files and file I/O).
+* Steele, G. L., *Common Lisp the Language*, 2nd edition, chapters 21 (streams), 22 (input/output) and 23 (file system interface).
+* The ASDF manual, for UIOP's file utilities (not used here).
+
+## 20.24 Chapter summary
+
+* A stream is a source or sink of elements with a position; every I/O operation works on any stream. Rebinding the standard-stream variables, or using string streams, captures output for tests.
+* `read-line` returns a line and a flag that says it ended at the end of the stream; the empty text has no lines; a final newline does not start another line. The lines of a concatenation are the lines of the parts only when the first part is empty or ends in a newline, or the second is empty.
+* `with-open-file` closes however control leaves, and aborts the file when control leaves by an error. In SBCL an aborted `:supersede` leaves **no file**, so writing in place can lose the old data; write a temporary file and rename it.
+* `file-length` counts bytes. Binary streams use `read-byte` and `read-sequence`; UTF-8 uses more than one byte for non-ASCII characters.
+* Composite streams are built from other streams; a concatenated stream reads lines across the boundaries of its components.
+* `read` of `prin1` is the identity only in one context, for data that can be printed readably: float formats, packages, uninterned symbols, unreadable objects, circularity and `#.` are the exceptions, and untrusted text must be read with `*read-eval*` false.
+* End of file is an `end-of-file` condition that knows its stream, or a value you chose.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 230   files generated: 39   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 255   files generated: 41   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 280 tests, 8765 checks, 0 failures
-mode compile : 280 tests, 8765 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 298 tests, 8967 checks, 0 failures
+mode compile : 298 tests, 8967 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -13133,8 +14039,15 @@ Notes, for honesty:
   5. **Other mistakes of mine.** `safe-eval-outcome` returns `(:value v)`, not `(:value (v))` (I assumed the Chapter 17 shape). A shallow-copy test mutated a list after `push` had replaced the slot, which proved nothing; it now shows both cases in the right order.
   6. **Facts confirmed by running (SBCL 2.2.9).** The precedence list is computed at `defclass`; a `defmethod` on `initialize-instance` without `&key` is rejected at definition; the form in an `eql` specializer is evaluated; `defstruct` checks slot types at construction at default safety (the standard does not require it); accessors of classes are generic functions and those of structures are not; class redefinition updates existing instances at their next use, and `change-class` keeps same-named slots; an `:around` method that does not call the next method stops everything, while a primary method that stops still lets the `:after` methods run (Exercise 19.8, tested against SBCL on 40 random tables).
 * **What is and is not established in chapter 19.** (a) Theorems 1-2 (existence of the list; the tie-break always has an answer) are proved by hand; the second is *tested* only by making the model's fallback an error that never fires. (b) Agreement of the models with SBCL is evidence by random and hand-built testing, not a proof about the language, and on the tie-break rule the random part is weak (item 3). (c) `class-precedence-names` and `applicable-method-descriptions` use the Metaobject Protocol of SBCL (`sb-mop`), which is not ANSI; both are marked SBCL-specific and behind `#+sbcl`; `closer-mop` was not used. (d) Not covered: the rest of the MOP, long-form `define-method-combination`, `:argument-precedence-order` with more than two arguments, `eql` specializers in the random model, slot `:type` in classes, `make-load-form`, class redefinition that discards slots, threads, other implementations. (e) The cost statements (19.5, 19.18, 19.20) are read from the definitions and **not measured**, and nothing compares the speed of structures and classes. (f) The two Mermaid diagrams were written by hand and **not rendered** here.
+* **Installment 17 (chapter 20: streams and input/output).** Environment: SBCL 2.2.9. Code and tests were written in a scratch file first (9 tests) and the solutions separately (8 tests), then spliced into the book (16 chapter blocks, 8 solution blocks) and run through the real extract-and-build pipeline.
+  1. **Facts probed before they were written down (SBCL 2.2.9).** With `with-open-file` (and `close :abort t`), a failed body leaves *no file* for a new file, **no file at all for an aborted `:supersede`** (the old contents are gone; I checked that no backup file is left in the directory), and the old contents for an aborted `:append`. A plain `close` keeps what was written (`"new"`, `"new"`, `"oldnew"`). `file-length` of a UTF-8 file counts bytes. `*print-readably*` makes SBCL refuse a function, a stream or a package, but **not** a hash table, which I had assumed it would. A concatenated stream reads a line across the boundary of its components. These are tested and stated as SBCL's behavior; the standard does not say that an aborted `:supersede` restores the old file.
+  2. **Mistakes of mine in the first drafts, found by running.** A misplaced parenthesis closed a `for-all` after its bindings (so `check` received two forms). A test of `call-with-open-file` with `:if-does-not-exist nil` used a file that *did* exist. **A Lisp string has no `\u` escape**: my first UTF-8 test wrote `"h\u00e9llo"`, which is the characters `hu00e9llo`, and failed; the tests now build non-ASCII text with `code-char`, so they do not depend on the encoding of the source file either. A solution test of mine also interned a symbol into `CS` permanently; it now uses a scratch package.
+  3. **Generators were measured.** `random-text` (200 draws): 23 empty, 69 ending in a newline, 37 with no newline, 44 with a blank line, 14 made only of newlines; `random-datum` (300 draws): 52 vectors, 36 small integers, 32 single floats, 29 strings, 27 lists, 22 bignums, 22 characters, 20 doubles, 20 ratios, 18 dotted pairs, 16 symbols, 6 `nil`. The tests check these coverages themselves.
+  4. **The harness was hardened because of a mutant.** Mutating `call-with-open-file` so that it always aborts made an error escape a test body *outside any `check`*; the runner had no handler, so the process died with a backtrace and no later test ran. A different mutant made the model's loop allocate without end. This closes the item open since Chapter 18: `run-one-test` now reports an escaped error as `ERROR escaped from TEST` and a time-out as `TIMEOUT in TEST`, counts each as a failure, and goes on; the limit (`*test-time-limit*`, default 120 seconds, SBCL only, via `sb-ext:with-timeout`) is checked by a self-test that interrupts a real infinite loop. The mutation runner sets the limit to 5 seconds, after checking that the unmutated suite passes under it. **One failure mode remains un-nameable:** an infinite loop that exhausts the heap kills the process before any timer can act (mutant 2 below).
+  5. **Mutation testing.** 28 mutants on the extracted code (21 in the chapter, one of them a deliberate wrong-expectation control, and 7 in the solutions): **26 caught by a named failing check, 1 caught by a crash (heap exhaustion), 1 survived as an equivalent mutant** (`equal` instead of `eql` on numbers in `same-datum-p`: in Common Lisp `equal` compares numbers with `eql`). Seven hand-picked probes at suspected gaps: 2 caught at once (a `call-with-open-file` that does not call its function when there is no file; a `read-bytes` that returns a general vector), and **2 survived**: a datum generator that never nests lists, and one that never nests vectors and pairs. The cause was my coverage check, which pooled all kinds of container into one count, so one kind could stop nesting and another would satisfy it. It now counts per kind (15 of 27 lists, 24 of 52 vectors, 7 of 18 dotted pairs, measured), and three separate nesting probes are all caught. Gaps predicted by reading and closed before the sweep: rewriting a file with `write-bytes` (a mutant that appends survived the first tests), the comparator `same-datum-p` itself (it had no tests of its own), the special characters in generated strings, and the deletion of temporary files. The sweep ran before the last two additions (the type of the result of `read-bytes`, and the per-kind nesting); only the probes were rerun after them.
+  6. **Not covered, stated plainly.** The cleanup of `write-file-atomically` after a failed *rename* is not exercised, because a writer that fails aborts the temporary file and leaves nothing to delete; a mutant that removes that branch would survive, and it is an uncovered path, not an equivalent mutant. Also: `:io` and `:overwrite`, other external formats, line terminators other than newline (a carriage return is kept in the line, tested), the durability of writes (`finish-output` does not mean the data reached the disk), terminal streams, Gray streams, threads, pathnames beyond what the tests use, and any implementation but SBCL 2.2.9. UIOP is mentioned and was not used. The proof of Theorem 1 and Proposition 2 is by hand; the statement about `read` and `prin1` is a description of what the tests check, not a theorem. The two Mermaid diagrams were written by hand and **not rendered** here. Cost statements (20.5, 20.17) are read from the definitions and **not measured**.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 16. Next: Chapter 20 (streams and I/O).*
+*End of installment 17. Next: Chapter 21 (testing, debugging, and profiling).*

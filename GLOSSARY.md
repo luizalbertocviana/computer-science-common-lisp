@@ -150,3 +150,8 @@
 **Multiple dispatch.** Choosing a method from the classes of several arguments; the leftmost differing argument decides unless `:argument-precedence-order` says otherwise (Ch. 19).
 **Slot.** A named part of an instance of a class (or of a structure) (Ch. 19).
 **Metaobject Protocol (MOP).** The classes and generic functions that CLOS is itself built from; it is not part of ANSI Common Lisp and is provided by implementations (SBCL: package `sb-mop`) (Ch. 19).
+**Stream.** An object that is a source or sink of elements (characters or bytes) with a position; all input and output operations work on streams (Ch. 20).
+**Missing newline.** The second value of `read-line`: true when the line ended at the end of the stream and not at a newline (Ch. 20).
+**Abort (of a stream).** Closing a file stream with `:abort t`, which discards what was written; `with-open-file` does so when control leaves its body abnormally (Ch. 20).
+**Atomic write.** Writing a file by writing a temporary file and renaming it over the target, so that a failure leaves the old file intact (Ch. 20).
+**Composite stream.** A stream made from other streams: broadcast, concatenated, echo, two-way or synonym (Ch. 20).
