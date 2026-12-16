@@ -39,11 +39,54 @@ An ERROR inside FORM counts as a failure and is reported."
          (format t "~&  FAIL in ~A: ~S~%" *current-test* ',form))
        ,result)))
 
+(defvar *test-time-limit* 120
+  "How many seconds one test may run. It is enforced only in SBCL; NIL means no limit.")
+
+(defun call-with-time-limit (seconds function)
+  "Call FUNCTION. If it runs longer than SECONDS, interrupt it and return :TIMED-OUT instead;
+otherwise return what FUNCTION returned. SBCL-SPECIFIC (it uses SB-EXT:WITH-TIMEOUT); in other
+implementations, and when SECONDS is NIL, there is no limit."
+  (if (null seconds)
+      (funcall function)
+      #+sbcl (handler-case (sb-ext:with-timeout seconds (funcall function))
+               (sb-ext:timeout () :timed-out))
+      #-sbcl (funcall function)))
+
+(defun run-one-test (name)
+  "Run the test NAME. An ERROR that escapes the test body (not one inside a CHECK, which CHECK
+handles), or a time-out, counts as a failure and is reported by name, and the run goes on: a
+test that crashes or hangs must not take the other tests down with it."
+  (handler-case
+      (when (eq (call-with-time-limit *test-time-limit* (lambda () (funcall name) :finished))
+                :timed-out)
+        (incf *failures*)
+        (format t "~&  TIMEOUT in ~A: it ran for more than ~D seconds~%" name *test-time-limit*))
+    (error (e)
+      (incf *failures*)
+      (format t "~&  ERROR escaped from ~A:~%    ~A~%" name e))))
+
 (defun run-tests ()
   "Run every registered test. Returns true when there are no failures."
   (setf *checks* 0 *failures* 0)
   (dolist (name *tests*)
-    (funcall name))
+    (run-one-test name))
   (format t "~&~D tests, ~D checks, ~D failures~%"
           (length *tests*) *checks* *failures*)
   (zerop *failures*))
+(deftest test-the-runner-survives-bad-tests
+  (let ((escaped (make-symbol "ESCAPES")))
+    (setf (symbol-function escaped) (lambda () (error "an error outside any check")))
+    ;; an escaped error is one failure, and the call returns
+    (let ((*failures* 0) (*standard-output* (make-broadcast-stream)))
+      (run-one-test escaped)
+      (check (eql *failures* 1))))
+  (check (eql (call-with-time-limit 5 (lambda () 42)) 42))
+  (check (eql (call-with-time-limit nil (lambda () 7)) 7))
+  #+sbcl
+  (progn
+    (check (eq (call-with-time-limit 1 (lambda () (loop))) :timed-out))
+    (let ((forever (make-symbol "FOREVER")))
+      (setf (symbol-function forever) (lambda () (loop)))
+      (let ((*failures* 0) (*standard-output* (make-broadcast-stream)) (*test-time-limit* 1))
+        (run-one-test forever)
+        (check (eql *failures* 1))))))
