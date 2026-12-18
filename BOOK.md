@@ -13937,15 +13937,2070 @@ Importing and exporting data (the importer of Chapter 18 reads lines from a file
 
 ---
 
+# Chapter 21: Testing, Debugging, and Profiling
+
+## 21.1 Learning objectives
+
+* explain what each part of this book's test harness does, and test the harness itself;
+* write property tests, and **shrink** a failing input to a small one by a method whose guarantee you can state exactly;
+* test a stateful program against a model, and check that the random inputs reach the interesting states;
+* replace a function for the duration of a test, and know when the replacement has no effect;
+* test conditions, output, and macros;
+* use `trace`, backtraces, `describe`, `apropos` and the debugger hooks, knowing which parts are portable;
+* measure time and allocation without being misled, and read a profile;
+* run **mutation testing**: judge a test suite by the bugs it detects.
+
+## 21.2 Motivation
+
+Every chapter so far has claimed that its code was verified. This chapter is about what that claim is worth. A passing test shows that the program did what the test asked on the inputs the test tried. It says nothing about inputs not tried, or about properties not asked. Three questions follow. *Which inputs?* (property tests, generators, coverage). *Is the question sharp enough?* (mutation testing). *When a test fails, or the program is slow, where do I look?* (debugging and profiling).
+
+## 21.3 Intuitive explanation
+
+A test suite is a net. Running the program through it shows which faults the net catches, but not the size of its holes. To learn the size of the holes, put faults in deliberately and count how many are caught. That is mutation testing: change one thing in the program, run the tests, and expect a failure.
+
+```mermaid
+flowchart TD
+    A["program and tests pass"] --> B["make one textual change: a mutant"]
+    B --> C["run the tests in a fresh Lisp"]
+    C -->|"a check fails"| K["killed: the tests see this fault"]
+    C -->|"all checks pass"| S["survived: a gap, or an equivalent mutant"]
+    C -->|"does not load"| I["invalid: says nothing about the tests"]
+    C -->|"dies or does not finish"| H["crash or hang: detected, but not by a named check"]
+```
+
+## 21.4 Formal definition
+
+**Test.** A program that runs another program on chosen inputs and compares what happens with what should happen. The comparison is the *oracle*. Its forms here are an expected value, a property that every output must have, and a *model*: a second, simpler program that must agree.
+
+**Mutant.** A program obtained from the original by one small change. It is **killed** by a suite if some test fails on it. It is **equivalent** if it behaves like the original on every input, so no test can kill it. If *k* mutants are killed out of *v* valid, non-equivalent mutants, the **mutation score** is *k / v*. Whether a mutant is equivalent is undecidable in general (it is a question about the behavior of programs, Part X), so in practice a person judges each survivor.
+
+**1-minimal.** A failing list is *1-minimal* for a predicate *fails* if *fails* holds of it and does not hold of any list obtained by deleting exactly one element.
+
+## 21.5 Mathematical foundations
+
+**Theorem 1 (greedy shrinking).** *Starting from a failing list, repeatedly delete one element as long as the result still fails. This terminates, and the result is 1-minimal.* *Proof.* Each step shortens the list by one, and a list has finite length, so there are at most *n* steps. It stops only when every single deletion passes, which is the definition of 1-minimal. ∎ (The predicate must give the same answer each time it is asked about the same list; a flaky test breaks this.)
+
+**1-minimal is not minimal.** Let *fails(l)* mean "*l* has a positive, even number of elements". The list of four elements is 1-minimal, since every deletion leaves three, yet a shorter failing list, of length two, exists. A test below pins this.
+
+**Cost.** A list of length *n* needs at most *n* successful deletions, each found after at most *n* tries, so *O(n²)* calls of the predicate.
+
+**Why report the minimum of several timings.** Suppose an observed time is *tᵢ = t + eᵢ*, where *t* is the cost we want and every disturbance *eᵢ* is **non-negative** (interrupts, other processes, a garbage collection). Then *min tᵢ ≥ t*, and it is the observation closest to *t*. The assumption matters: a processor that changes its clock frequency, or a cache warm on the second run, gives "noise" that is not of this form. And a minimum hides costs that are part of the program, such as collections that its own allocation causes. Report the spread too.
+
+## 21.6 How it works: pseudocode
+
+```text
+shrink(list, fails):
+    repeat
+        for each position i of list:
+            candidate := list without element i
+            if fails(candidate): list := candidate; restart
+    until no position worked
+    return list
+
+classify(run):
+    if the run did not finish in time:     hang
+    else if the mutant never loaded:       invalid
+    else if there is no summary line:      crash
+    else if the summary has 0 failures:    survived
+    else:                                  killed
+```
+
+The order of the questions matters. A file that does not load prints no summary, and a script that reads "no summary" as "the bug was caught" counts its own mistake as a success. That happened while Chapter 19 was verified (see the Verification Record).
+
+## 21.7 Common Lisp implementation: the harness, tested
+
+The harness used since Chapter 1 has four parts. `deftest` defines a function and registers its name. `check` evaluates its form **once**, counts it, and records a failure if it returns `nil` or signals an error. `run-one-test` catches errors that escape a test body and, in SBCL, enforces a time limit. `run-tests` runs every registered test and prints one summary line.
+
+How do we test `check` with `check`? Run the inner checks with the counters rebound and the output caught. One rule follows: **never call the outer `check` while the counters are rebound**. A failure there is printed and then forgotten, and the run reports success. A mutation run on this chapter found exactly that in one of its tests.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(in-package :cs)
+
+(defun checks-made-by (function)
+  "Call FUNCTION with fresh counters. Returns the number of checks it made, the number that
+failed, and what they printed. The counters of the surrounding run are not touched."
+  (let ((*checks* 0)
+        (*failures* 0))
+    (let ((output (capture-output function)))
+      (values *checks* *failures* output))))
+
+(deftest test-21-check-itself
+  (let ((evaluations 0))
+    (multiple-value-bind (checks failures)
+        (checks-made-by (lambda () (check (incf evaluations))))
+      (check (eql evaluations 1))
+      (check (eql checks 1))
+      (check (eql failures 0))))
+  (multiple-value-bind (checks failures output)
+      (checks-made-by (lambda ()
+                        (check (eq 'a 'b))
+                        (check (error "boom"))
+                        (check t)))
+    (check (eql checks 3))
+    (check (eql failures 2))
+    ;; a failure names its form, and an error shows its message
+    (check (search "FAIL" output))
+    (check (search "boom" output)))
+  ;; failures already counted outside do not leak in
+  ;; The CHECK is OUTSIDE the LET: inside it, a failure would be counted in the temporary
+  ;; variable and forgotten
+  (check (eql (let ((*failures* 5))
+                (nth-value 1 (checks-made-by (lambda () nil))))
+              0)))
+```
+
+`check` is a macro because it needs the *form*, to print it, and must delay it, to handle its errors. A function would receive the value, after any error had already escaped.
+
+## 21.8 Property tests and shrinking
+
+`for-all` (Chapter 3) runs a body on generated values and prints the first counterexample. It **does not shrink**: the counterexample is whatever the generator happened to produce. So we shrink separately. Take a function with a classic fault, a maximum that starts from zero:
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun naive-maximum (numbers)
+  "Intended: the largest of NUMBERS, a non-empty list. WRONG when all of them are negative."
+  (reduce #'max numbers :initial-value 0))
+
+(defun maximum-correct-p (numbers)
+  "The property: the maximum of a non-empty list is one of its elements."
+  (or (null numbers)
+      (and (member (naive-maximum numbers) numbers) t)))
+
+(defun find-failing (generator property &key (trials 200) (seed 20240101))
+  "Draw values from GENERATOR until PROPERTY is false. Returns the value and T, or NIL and NIL."
+  (let ((rng (make-rng seed)))
+    (dotimes (i trials (values nil nil))
+      (let ((value (funcall generator rng)))
+        (unless (funcall property value)
+          (return (values value t)))))))
+
+(defun delete-position (position list)
+  (append (subseq list 0 position) (nthcdr (1+ position) list)))
+
+(defun shrink-list (fails list)
+  "A 1-minimal sublist of LIST, which must satisfy FAILS (Theorem 1)."
+  (loop for i below (length list)
+        for candidate = (delete-position i list)
+        when (funcall fails candidate)
+          return (shrink-list fails candidate)
+        finally (return list)))
+
+(defun shrink-integer (fails n)
+  "Move the failing integer N toward zero while it still fails. Halving does the long jumps, a
+step of one does the last. The result fails, and its neighbour toward zero does not (or it is 0)."
+  (if (zerop n)
+      n
+      (let ((half (truncate n 2))
+            (step (- n (signum n))))
+        (cond ((funcall fails half) (shrink-integer fails half))
+              ((funcall fails step) (shrink-integer fails step))
+              (t n)))))
+
+(deftest test-21-shrinking
+  (flet ((fails (list) (not (maximum-correct-p list))))
+    (multiple-value-bind (found foundp)
+        (find-failing (gen-list (gen-integer -100 10)) #'maximum-correct-p)
+      (check foundp)
+      (check (fails found))
+      (let ((small (shrink-list #'fails found)))
+        (check (eql (length small) 1))
+        ;; then shrink the one element: the smallest counterexample is (-1)
+        (check (eql (shrink-integer (lambda (n) (fails (list n))) (first small)) -1)))))
+  ;; a property that never fails finds nothing
+  (check (equal (multiple-value-list (find-failing (gen-integer 0 9) #'integerp)) '(nil nil)))
+  (check (eql (shrink-integer (lambda (n) (> n 57)) 1000) 58))
+  (check (eql (shrink-integer (lambda (n) (< n -3)) -1000) -4))
+  (check (eql (shrink-integer (lambda (n) (declare (ignore n)) t) 9) 0))
+  ;; 1-minimal is not minimal
+  (flet ((even-and-positive (l) (and l (evenp (length l)))))
+    (check (equal (shrink-list #'even-and-positive '(1 2 3 4)) '(1 2 3 4)))
+    (check (funcall #'even-and-positive '(1 2)))))
+```
+
+## 21.9 Model-based testing
+
+A function of its arguments is tested on arguments. A *stateful* object is tested on **sequences of operations**: run the same sequence on the real object and on a model, and compare every answer. Here the object is a bounded queue in a circular vector, where index arithmetic is easy to get wrong, and the model is a plain list.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun make-ring (capacity)
+  "A first-in first-out queue of at most CAPACITY items in a circular vector. Returns a
+closure taking (:PUSH x), answering T or :FULL, or (:POP), answering the item or :EMPTY."
+  (let ((items (make-array capacity))
+        (head 0)
+        (size 0))
+    (lambda (operation)
+      (ecase (first operation)
+        (:push (cond ((= size capacity) :full)
+                     (t (setf (aref items (mod (+ head size) capacity)) (second operation))
+                        (incf size)
+                        t)))
+        (:pop (cond ((= size 0) :empty)
+                    (t (prog1 (aref items head)
+                         (setf head (mod (1+ head) capacity))
+                         (decf size)))))))))
+
+(defun ring-answers (capacity operations)
+  (let ((ring (make-ring capacity)))
+    (mapcar ring operations)))
+
+(defun model-answers (capacity operations)
+  "The model: the queue is a list, oldest first."
+  (let ((queue '()))
+    (loop for (kind item) in operations
+          collect (ecase kind
+                    (:push (if (= (length queue) capacity)
+                               :full
+                               (progn (setf queue (append queue (list item))) t)))
+                    (:pop (if queue (pop queue) :empty))))))
+
+(defun gen-operations (&key (max-length 30))
+  "Operation sequences with pushes a little more likely than pops."
+  (lambda (rng)
+    (loop repeat (random-below rng (1+ max-length))
+          collect (if (< (random-below rng 5) 3)
+                      (list :push (random-below rng 100))
+                      (list :pop)))))
+
+(defun wraps-around-p (capacity operations)
+  "Do these operations make the ring reuse its first cell? True when more items are accepted
+than the vector holds. Computed from the MODEL, so it does not trust the code under test."
+  (> (loop for operation in operations
+           for answer in (model-answers capacity operations)
+           count (and (eq (first operation) :push) (eq answer t)))
+     capacity))
+
+(defun coverage-count (generator predicate &key (trials 200) (seed 20240101))
+  "How many of TRIALS values drawn from GENERATOR satisfy PREDICATE."
+  (let ((rng (make-rng seed)))
+    (loop repeat trials count (funcall predicate (funcall generator rng)))))
+
+(deftest test-21-ring-against-model
+  (check (equal (ring-answers 2 '((:pop) (:push 1) (:push 2) (:push 3) (:pop) (:push 4) (:pop) (:pop) (:pop)))
+                '(:empty t t :full 1 t 2 4 :empty)))
+  (dolist (capacity '(1 2 3 7))
+    (check (for-all ((operations (gen-operations)))
+             (equal (ring-answers capacity operations) (model-answers capacity operations)))))
+  ;; the property is worth only as much as the states it reaches
+  (dolist (capacity '(1 2 3 7))
+    (check (> (coverage-count (gen-operations)
+                              (lambda (ops) (wraps-around-p capacity ops)))
+              50)))
+  (check (not (wraps-around-p 2 '((:push 1) (:push 2)))))
+  ;; a REFUSED push does not count
+  (check (not (wraps-around-p 1 '((:push 1) (:push 2)))))
+  (check (eql (coverage-count (gen-integer 0 9) #'integerp :trials 7) 7))
+  (check (wraps-around-p 2 '((:push 1) (:pop) (:push 2) (:pop) (:push 3)))))
+```
+
+The coverage test is not decoration. If the generator produced mostly pops, the queue would rarely wrap, the property would still pass, and it would be testing almost nothing.
+
+## 21.10 Fixtures: replacing things for the duration of a test
+
+A *fixture* puts the world in a known state and restores it. For a special variable, `let` does both (Chapter 14). For a resource, `unwind-protect` (Chapter 18). To replace a **global function**, for instance a clock or a network call, set its `fdefinition` and restore it:
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun call-with-stub (name replacement function)
+  "Call FUNCTION while the global function NAME is REPLACEMENT. The old definition, or the lack
+of one, is restored however control leaves."
+  (let ((old (and (fboundp name) (fdefinition name))))
+    (setf (fdefinition name) replacement)
+    (unwind-protect (funcall function)
+      (if old
+          (setf (fdefinition name) old)
+          (fmakunbound name)))))
+
+(defmacro with-stub ((name replacement) &body body)
+  `(call-with-stub ',name ,replacement (lambda () ,@body)))
+
+(defun current-temperature () (error "No sensor in a test run."))
+(declaim (notinline current-temperature))     ; needed: see the second trap below
+
+(defun clothing-advice ()
+  (if (< (current-temperature) 10) :coat :shirt))
+
+(declaim (inline sensor-offset))
+(defun sensor-offset () 3)
+(defun adjusted-reading (raw)
+  (declare (inline sensor-offset))
+  (+ raw (sensor-offset)))
+
+(deftest test-21-stubs
+  (with-stub (current-temperature (lambda () 5))
+    (check (eq (clothing-advice) :coat)))
+  (with-stub (current-temperature (lambda () 25))
+    (check (eq (clothing-advice) :shirt)))
+  ;; restored after a normal exit and after an error
+  (check (eq (handler-case (clothing-advice) (simple-error () :restored)) :restored))
+  (check (eq (handler-case (with-stub (current-temperature (lambda () 0)) (error "out"))
+               (simple-error () :left))
+             :left))
+  (check (eq (handler-case (clothing-advice) (simple-error () :restored)) :restored))
+  ;; a name with no definition has none again afterwards
+  (let ((name (make-symbol "NOBODY")))
+    (call-with-stub name (lambda () 1) (lambda () (check (eql (funcall name) 1))))
+    (check (not (fboundp name))))
+  ;; NO EFFECT on a call that was compiled inline (SBCL)
+  (with-stub (sensor-offset (lambda () 1000))
+    (check (eql (funcall 'sensor-offset) 1000))
+    #+sbcl (check (eql (adjusted-reading 1) 4))))
+```
+
+The last check is the first trap. Once a function has been compiled **inline**, the caller no longer looks up the name, and the stub silently does nothing.
+
+The second trap needs no declaration. A **file compiler may assume** things about a function defined in the file it is compiling (HyperSpec 3.2.2.3). SBCL infers its **result type** and relies on it at the calls in the same file. My first version of the test above had no `notinline` declaration: it passed when the source was loaded and **failed after `compile-file`**. The real `current-temperature` only signals an error, so SBCL had concluded that it never returns, and when the stub returned a number, SBCL signaled an error of its own. The stub *was* called; its answer was rejected. The `notinline` declaration withdraws the assumption. Here is the difference, on two small files:
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun stubbed-answer-after-compile-file (declaration)
+  "Compile and load a file in which SAME-FILE-CALLER calls SAME-FILE-CALLEE, preceded by
+DECLARATION (a string). Then stub the callee with another kind of answer and return what the
+caller answers, or :REJECTED if the call signals an error."
+  (let ((source (format nil "(in-package :cs)~%~A~%~
+                             (defun same-file-callee () :real)~%~
+                             (defun same-file-caller () (values (same-file-callee)))~%"
+                        declaration)))
+    (call-with-temporary-source
+     source
+     (lambda (source-file fasl-file)
+       (compile-file-quietly source-file fasl-file)
+       (load fasl-file)
+       (unwind-protect
+            (call-with-stub 'same-file-callee (lambda () :stub)
+                            (lambda ()
+                              (handler-case (funcall 'same-file-caller)
+                                (error () :rejected))))
+         (fmakunbound 'same-file-caller)
+         (fmakunbound 'same-file-callee))))))
+
+(deftest test-21-same-file-calls
+  #+sbcl (check (eq (stubbed-answer-after-compile-file "") :rejected))
+  (check (eq (stubbed-answer-after-compile-file "(declaim (notinline same-file-callee))")
+             :stub)))
+```
+
+The standard allows more than this: a file compiler may also call the function directly, so that the stub is not reached at all. A test that passes with a stub that is never called is not testing what it says, so **check that the stub was used** (count its calls, Exercise 5), or pass the dependency in, as an argument (Chapter 15) or a special variable, which cannot fail this way.
+
+## 21.11 Testing conditions, output, and macros
+
+A test that asks "was a condition of this type signaled?" must be able to tell yes from no, whatever the normal path returns (the lesson of Chapter 18). So return the **condition object** itself, or a marker that nothing else produces:
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun condition-signaled (type function)
+  "The condition of TYPE signaled by FUNCTION, or :NONE if it returned normally. A serious
+condition of another type is not handled here, so CHECK reports it."
+  (handler-case (progn (funcall function) :none)
+    (condition (c)
+      (if (typep c type) c (error c)))))
+
+(defmacro signals (type form)
+  "True when FORM signals a condition of TYPE."
+  `(typep (condition-signaled ',type (lambda () ,form)) ',type))
+
+(deftest test-21-conditions-output-macros
+  (check (signals division-by-zero (/ 1 (eval 0))))
+  (check (signals arithmetic-error (/ 1 (eval 0))))
+  (check (not (signals error (+ 1 1))))
+  (check (eq (condition-signaled 'error (lambda () :a-value)) :none))
+  ;; a different error is not swallowed
+  (check (eq (handler-case (signals type-error (error "something else"))
+               (simple-error () :passed-through))
+             :passed-through))
+  ;; inspect the condition, not only its type
+  (check (eql (arithmetic-error-operation
+               (condition-signaled 'division-by-zero (lambda () (/ 1 (eval 0)))))
+              '/))
+  ;; output: capture it (Chapter 20) and compare
+  (check (string= (capture-output (lambda () (format t "~D item~:P" 2))) "2 items"))
+  ;; macros: test the shape (Chapter 16), the capture behavior (Chapter 17), and the behavior
+  (check (equal-modulo-gensyms (macroexpand-1 '(signals error (f)))
+                               '(typep (condition-signaled 'error (lambda () (f))) 'error)))
+  (check (equal (getf (hygiene-report 'signals 'error '(f c type)) :capture) '())))
+```
+
+Note `(eval 0)`: it hides the zero from the compiler, which would otherwise report the division while compiling the test.
+
+## 21.12 Mutation testing
+
+A mutation tool needs four things: make a mutant, run it, stop it if it does not stop, and classify what happened. The first and last are pure functions.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(define-condition invalid-mutant (error)
+  ((reason :initarg :reason :reader invalid-mutant-reason))
+  (:report (lambda (c s) (format s "Invalid mutant: ~A" (invalid-mutant-reason c)))))
+
+(defun occurrences (needle haystack)
+  "The positions at which NEEDLE occurs in HAYSTACK, overlapping ones included."
+  (loop for position = (search needle haystack)
+          then (search needle haystack :start2 (1+ position))
+        while position
+        collect position))
+
+(defun mutate-source (source old new)
+  "SOURCE with OLD replaced by NEW. OLD must occur exactly once and differ from NEW: otherwise
+the mutant is not the one the author had in mind."
+  (let ((positions (if (string= old "") '() (occurrences old source))))
+    (cond ((string= old new)
+           (error 'invalid-mutant :reason "the replacement changes nothing"))
+          ((/= (length positions) 1)
+           (error 'invalid-mutant
+                  :reason (format nil "~S occurs ~D times" old (length positions))))
+          (t (let ((start (first positions)))
+               (concatenate 'string
+                            (subseq source 0 start) new
+                            (subseq source (+ start (length old)))))))))
+
+(defparameter *loaded-marker* "MUTANT-LOADED")
+
+(defun summary-failures (output)
+  "The failure count on the LAST line of the form `N tests, M checks, K failures`, or NIL."
+  (let ((result nil))
+    (with-input-from-string (stream output)
+      (loop for line = (read-line stream nil)
+            while line
+            do (let ((end (search " failures" line))
+                     (comma (position #\, line :from-end t)))
+                 (when (and (search " tests, " line) (search " checks, " line) end comma)
+                   (setf result (parse-integer line :start (1+ comma) :end end
+                                                    :junk-allowed t))))))
+    result))
+
+(defun classify-run (output timed-out)
+  "One of :HANG, :INVALID, :CRASH, :SURVIVED, :KILLED (Section 21.6)."
+  (cond (timed-out :hang)
+        ((not (search *loaded-marker* output)) :invalid)
+        (t (let ((failures (summary-failures output)))
+             (cond ((null failures) :crash)
+                   ((zerop failures) :survived)
+                   (t :killed))))))
+
+(deftest test-21-mutation-functions
+  (check (equal (occurrences "aa" "aaaa") '(0 1 2)))
+  (check (string= (mutate-source "(< a b)" "<" "<=") "(<= a b)"))
+  (check (signals invalid-mutant (mutate-source "(< a b)" ">" "<")))
+  (check (signals invalid-mutant (mutate-source "(f x x)" "x" "y")))
+  (check (signals invalid-mutant (mutate-source "(f x)" "x" "x")))
+  (check (signals invalid-mutant (mutate-source "(f x)" "" "y")))
+  (flet ((run (&rest lines) (format nil "~{~A~%~}" lines)))
+    (check (eq (classify-run (run "MUTANT-LOADED" "3 tests, 9 checks, 0 failures") nil) :survived))
+    (check (eq (classify-run (run "MUTANT-LOADED" "3 tests, 9 checks, 2 failures") nil) :killed))
+    (check (eq (classify-run (run "MUTANT-LOADED" "3 tests, 9 checks, 10 failures") nil) :killed))
+    (check (eq (classify-run (run "MUTANT-LOADED" "debugger...") nil) :crash))
+    (check (eq (classify-run (run "end of file") nil) :invalid))
+    (check (eq (classify-run (run "MUTANT-LOADED") t) :hang))
+    ;; the last summary is the one that counts
+    (check (eql (summary-failures (run "1 tests, 1 checks, 0 failures"
+                                       "2 tests, 2 checks, 1 failures"))
+                1))))
+```
+
+Running is where the implementation matters. ANSI Common Lisp has no processes, so this uses `sb-ext:run-program`. The mutant runs in a **fresh** Lisp: loading it into the current one would leave its definitions behind.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+#+sbcl
+(defun run-lisp-script (path &key (timeout 10))
+  "Run the file PATH in a fresh SBCL. Returns its output and whether it was killed for taking
+more than TIMEOUT seconds. SBCL-SPECIFIC."
+  (call-with-temporary-file
+   (lambda (log)
+     (let ((process (sb-ext:run-program
+                     sb-ext:*runtime-pathname*
+                     (list "--core" (sb-ext:native-namestring sb-ext:*core-pathname*)
+                           "--script" (namestring path))
+                     :output log :error :output :wait nil))
+           (deadline (+ (get-internal-real-time)
+                        (* timeout internal-time-units-per-second)))
+           (timed-out nil))
+       (loop while (sb-ext:process-alive-p process)
+             do (when (> (get-internal-real-time) deadline)
+                  (setf timed-out t)
+                  (sb-ext:process-kill process 9)
+                  (return))
+                (sleep 0.01))
+       (sb-ext:process-wait process)
+       (values (or (read-file-string log) "") timed-out)))
+   :type "log"))
+
+(defparameter *mini-harness*
+  "(defvar *n* 0) (defvar *bad* 0)
+(defmacro expect (form)
+  `(progn (incf *n*) (unless (ignore-errors ,form) (incf *bad*))))
+"
+  "Enough of a harness for a self-contained subject program.")
+
+#+sbcl
+(defun run-mutant (code tests old new &key (timeout 10))
+  "Mutate the string CODE, run it with the string TESTS in a fresh Lisp, classify the result."
+  (let ((mutant (mutate-source code old new)))
+    (call-with-temporary-file
+     (lambda (script)
+       (write-file-string script
+                          (format nil "~A~A~%(write-line ~S)~%~A~%~
+                                       (format t \"1 tests, ~~D checks, ~~D failures~~%\" *n* *bad*)~%"
+                                  *mini-harness* mutant *loaded-marker* tests))
+       (multiple-value-bind (output timed-out) (run-lisp-script script :timeout timeout)
+         (classify-run output timed-out)))
+     :type "lisp")))
+```
+
+The tool's own tests must show that it can report **every** verdict, including the two that flatter nobody: a mutant that survives, and a mutant that is invalid. A tool that only ever says "killed" is indistinguishable from a broken one.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defparameter *subject-code* "(defun clamp (x low high) (max low (min x high)))")
+
+(defparameter *weak-tests*
+  "(expect (= (clamp 5 0 10) 5)) (expect (= (clamp -5 0 10) 0))"
+  "These never try a value above HIGH.")
+
+#+sbcl
+(deftest test-21-mutation-runs
+  (flet ((verdict (old new &optional (tests *weak-tests*) (timeout 10))
+           (run-mutant *subject-code* tests old new :timeout timeout)))
+    (check (eq (verdict "(max low" "(max high") :killed))
+    ;; a KNOWN SURVIVOR: the upper bound is never exercised
+    (check (eq (verdict "(min x high)" "x") :survived))
+    ;; one more expectation kills it
+    (check (eq (verdict "(min x high)" "x"
+                        (concatenate 'string *weak-tests* "(expect (= (clamp 50 0 10) 10))"))
+               :killed))
+    ;; a KNOWN INVALID mutant: a lost parenthesis
+    (check (eq (verdict "high)))" "high))") :invalid))
+    (check (eq (verdict "(min x high)" "(sb-ext:exit :code 3)") :crash))
+    (check (eq (verdict "(min x high)" "(loop)" "(clamp 1 0 2)" 1) :hang))
+    ;; an ERROR inside EXPECT is a failed expectation, not a crash
+    (check (eq (verdict "(min x high)" "(error \"inside\")") :killed))))
+
+#+sbcl
+(deftest test-21-run-lisp-script
+  ;; what a script writes to either output stream comes back
+  (call-with-temporary-file
+   (lambda (script)
+     (write-file-string script "(write-line \"to-out\") (write-line \"to-err\" *error-output*)")
+     (multiple-value-bind (output timed-out) (run-lisp-script script)
+       (check (search "to-out" output))
+       (check (search "to-err" output))
+       (check (not timed-out))))
+   :type "lisp"))
+```
+
+The last case has no `expect` around the call: the subject's `ignore-errors` cannot stop a loop, so only the process limit does.
+
+The project tool `tools/mutate.lisp` applies these functions to the book's own code: it takes a list of `(file old new)` mutants, loads every file of the manifest with one of them replaced, and classifies each run.
+
+```text
+$ sbcl --script tools/mutate.lisp tools/mutants/ch21.sexp
+```
+
+## 21.13 Debugging
+
+A good order of work: **reproduce** with the smallest input (shrink it), **locate** the first place where the actual state differs from the expected one, **explain** why, then fix and keep the input as a test.
+
+| Tool | What it does | Portability |
+|---|---|---|
+| `trace`, `untrace` | print each call and return on `*trace-output*` | standard macros, output format is the implementation's |
+| `break`, `invoke-debugger` | enter the debugger | standard, debugger commands are not |
+| `step` | single-step a form | standard macro, behavior implementation-specific |
+| `inspect`, `describe` | look inside an object | standard, output implementation-specific |
+| `apropos`, `apropos-list` | find symbols by part of a name | standard |
+| restarts | resume from the point of failure (Chapter 18) | standard |
+| `macroexpand-1` | see what a macro made (Chapter 16) | standard |
+| backtrace | the chain of active calls | **not** in the standard (SBCL: `sb-debug`) |
+
+Interactive use cannot be tested by a script. What can be tested is shown here.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun countdown (n)
+  (if (zerop n) :done (values (countdown (1- n)))))
+(declaim (notinline countdown))
+
+(deftest test-21-trace-and-lookup
+  (let ((output (with-output-to-string (stream)
+                  (let ((*trace-output* stream))
+                    (trace countdown)
+                    (unwind-protect (countdown 2)
+                      (untrace countdown))))))
+    (check (search "COUNTDOWN" output))
+    (check (search "returned" output)))          ; SBCL's wording
+  ;; untraced again: silent
+  (check (string= (with-output-to-string (stream)
+                    (let ((*trace-output* stream)) (countdown 2)))
+                  ""))
+  (check (member 'countdown (apropos-list "COUNTDOWN" :cs)))
+  (check (search "COUNTDOWN" (with-output-to-string (s) (describe 'countdown s)))))
+```
+
+**The debugger hooks.** `invoke-debugger` first calls the function in `*debugger-hook*`, if there is one, which may transfer control. SBCL has an earlier hook of its own, `sb-ext:*invoke-debugger-hook*`, and `--script` and `--non-interactive` set it to "print a backtrace and exit". A test of `*debugger-hook*` must therefore rebind SBCL's variable, or the test run ends.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defun debugger-would-receive (function)
+  "Call FUNCTION; if it enters the debugger, leave at once and return the condition. An error
+must not be handled on the way, so call this where no handler is in force."
+  (block debugger
+    (let (#+sbcl (sb-ext:*invoke-debugger-hook* nil)
+          (*debugger-hook* (lambda (condition hook)
+                             (declare (ignore hook))
+                             (return-from debugger condition))))
+      (funcall function)
+      :no-debugger)))
+
+(deftest test-21-debugger-hook
+  (let ((condition (debugger-would-receive
+                    (lambda () (invoke-debugger (make-condition 'simple-error
+                                                                :format-control "halt"))))))
+    (check (typep condition 'simple-error)))
+  (check (eq (debugger-would-receive (lambda () 1)) :no-debugger)))
+```
+
+**Backtraces.** Read from the innermost frame outward, and find the first frame in *your* code. A frame can be **missing**: if the last thing a function does is to call another, SBCL may replace the caller's frame instead of adding one.
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+#+sbcl
+(progn
+  (defun frame-names ()
+    (mapcar (lambda (frame) (if (consp frame) (first frame) frame))
+            (sb-debug:list-backtrace :count 8)))
+
+  (defun calls-in-tail-position ()
+    (declare (optimize (debug 1)))
+    (frame-names))
+
+  (defun calls-and-then-returns ()
+    (declare (optimize (debug 1)))
+    (let ((names (calls-in-tail-position)))
+      (values names)))
+  (declaim (notinline frame-names calls-in-tail-position calls-and-then-returns))
+
+  (deftest test-21-missing-frames
+    (let ((names (calls-and-then-returns)))
+      (check (member 'calls-and-then-returns names))
+      (check (not (member 'calls-in-tail-position names))))))
+```
+
+In a separate probe of the same two functions (not one of the tests), the missing frame was still missing at `(debug 2)` and was present at `(debug 3)`. Do not conclude that a function was not called because it is not in the backtrace.
+
+## 21.14 Profiling
+
+A naive timing can lie in four ways:
+
+1. **Dead code.** If the result is unused, the compiler may remove the work. Store every result.
+2. **Constant folding.** A computation on literals may be done at compile time. Use inputs the compiler cannot see.
+3. **Noise.** One run measures the program plus everything else the machine did. Repeat.
+4. **Policy.** `speed`, `safety` and `debug` change the code. State them, and measure what you ship.
+
+The first two are descriptions of what a compiler is allowed to do; this chapter does not demonstrate them. A measuring function can be tested without timing anything, by giving it the clock as an argument:
+
+```lisp
+;;; [tested] lisp/ch21-testing.lisp
+(defvar *sink* nil "Where measured results go, so that they are used.")
+
+(defun measure (thunk &key (trials 5) (clock #'get-internal-real-time))
+  "Call THUNK TRIALS times. Returns the shortest and the longest duration, in CLOCK's units."
+  (let ((durations (loop repeat trials
+                         collect (let ((start (funcall clock)))
+                                   (setf *sink* (funcall thunk))
+                                   (- (funcall clock) start)))))
+    (values (reduce #'min durations) (reduce #'max durations))))
+
+#+sbcl
+(defun bytes-consed-by (thunk)
+  "Approximate bytes allocated while THUNK runs (SBCL-specific; coarse for small amounts)."
+  (let ((before (sb-ext:get-bytes-consed)))
+    (setf *sink* (funcall thunk))
+    (- (sb-ext:get-bytes-consed) before)))
+
+(deftest test-21-measure
+  (let ((ticks (list 0 7 10 13 20 29))
+        (calls 0))
+    ;; the three durations are 7, 3 and 9
+    (multiple-value-bind (best worst)
+        (measure (lambda () (incf calls)) :trials 3 :clock (lambda () (pop ticks)))
+      (check (eql best 3))
+      (check (eql worst 9))
+      (check (eql calls 3))
+      (check (eql *sink* 3))))
+  #+sbcl
+  (progn
+    (check (> (bytes-consed-by (lambda () (make-list 100000))) 1500000))
+    ;; a difference, not a running total
+    (check (< (bytes-consed-by (lambda () nil)) 1000000))))
+```
+
+The standard macro `time` prints a report on `*trace-output*`; in SBCL it includes the bytes allocated, which is often the more useful number, because it is more repeatable than the time.
+
+**A microbenchmark** times one operation in a loop. **A profile** samples a whole program while it does real work and says where the time goes. Use a profile to decide *what* to optimize, and a microbenchmark to compare two versions of that part.
+
+### One measured run
+
+The numbers below come from one script on one machine (SBCL 2.2.9, x86-64, a shared virtual machine with one processor, default compiler policy, functions compiled with `compile`). They are **not tests** and will differ elsewhere. Each timing sums a list of 100,000 fixnums 100 times; `measure` ran 7 trials, and the whole experiment was run 3 times. The ranges are over those 3 runs.
+
+| Function | Shortest trial | Longest trial | Allocated per trial |
+|---|---|---|---|
+| `dolist` loop with `incf` | 12-16 ms | 16-24 ms | 0 bytes reported |
+| `(reduce #'+ list)` | 52-56 ms | 64-68 ms | 0 bytes reported |
+| `(reduce #'+ (mapcar #'identity list))` | 132-168 ms | 168-208 ms | about 160 million bytes |
+
+The allocation is what the code predicts: 100 × 100,000 new cons cells of 16 bytes (Chapter 13). "0 bytes reported" is at the coarse resolution of the counter. The loop was about four times faster than `reduce` **in this setting**, with no type declarations; that is not a statement about `reduce` in general.
+
+A statistical profile (`sb-sprof`, flat report, interval 5 ms) of a second program, which counts 200,000 formatted string keys in an `equal` hash table and sums a short list each time, took only 127 samples, so its percentages are rough. The largest **self** shares were string comparison (16%), `equal` table lookup (12%), string hashing (12%) and integer printing (9%). The list summation had 2%. The lesson of this profile: optimizing the loop, the part measured above, would have done almost nothing for this program. The keys are the cost.
+
+```text
+;; SBCL-specific; the form used, not a tested block. WORKLOAD was:
+;; (defun workload ()
+;;   (let ((h (make-hash-table :test 'equal)) (total 0))
+;;     (dotimes (i 200000 total)
+;;       (incf (gethash (format nil "k~D" (mod i 5000)) h 0))
+;;       (incf total (sum-loop (list 1 2 3 i))))))
+(require :sb-sprof)
+(sb-sprof:with-profiling (:max-samples 40000 :sample-interval 0.005 :report :flat)
+  (dotimes (i 20) (workload)))
+```
+
+## 21.15 Correctness
+
+`shrink-list` is correct by Theorem 1, for a deterministic predicate. `classify-run` is a decision list over three facts, each tested in both directions. `run-mutant` rests on two assumptions that the tests can only sample: the subject prints no line that looks like a summary after the real one, and a mutant that damages the harness itself is caught as a crash or invalid. The model tests of 21.9 show agreement on the sequences tried, not on all sequences.
+
+## 21.16 Complexity
+
+`shrink-list` calls the predicate *O(n²)* times in the worst case. `shrink-integer` halves while it can and otherwise steps by one, so it can take *O(|n|)* calls when halving never works. A mutation run costs one run of the whole suite per mutant: *m* mutants and a suite of *s* seconds cost about *m · s* seconds, which is why serious tools run only the tests that reach the changed code. These are read from the code and **not measured**.
+
+## 21.17 Practical applications
+
+Regression tests; property tests for parsers, serializers and data structures (round trips and invariants); model tests for caches, queues and storage engines; delta debugging of large failing inputs; mutation testing to audit a suite that protects something important.
+
+## 21.18 Alternatives and comparisons
+
+| Approach | Finds | Misses |
+|---|---|---|
+| Example tests | the cases you thought of | the ones you did not |
+| Property tests | violations on generated inputs | rare configurations, wrong properties |
+| Model tests | differences from a simpler program | faults the model shares |
+| Mutation testing | weaknesses of the tests | faults unlike the mutants |
+| Proof (Chapter 6) | every case of what was proved | faults in the specification |
+
+Libraries such as FiveAM and Parachute (testing) and cl-quickcheck (properties) offer more reporting and organization. They are mentioned from memory and were **not used or tested** here; this book stays dependency-free.
+
+## 21.19 Common mistakes
+
+* **A test that cannot fail**: a handler whose value the normal path also returns (tested in Chapter 18).
+* **Counting a load failure as a detected mutant** (tested: the verdict `:invalid`).
+* **A generator that never reaches the interesting state** (measure it, 21.9).
+* **A model that calls the code it checks.**
+* **Stubbing an inlined function** and believing the stub was used (tested).
+* **Stubbing a function called from its own compiled file** with a different kind of answer (tested).
+* **Testing `*debugger-hook*` without rebinding SBCL's earlier hook.**
+* **Trusting a backtrace to be complete** (tested: tail calls).
+* **Timing one run**, or timing code whose result is thrown away.
+* **Turning a measured time into a test.** Timings differ between machines and runs; test behavior, and keep timings in reports.
+
+## 21.20 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `check` | **Macro needed**: it must print the form and delay it inside a handler. |
+| `signals`, `with-stub` | **Thin macros** over functions; they hide a `lambda` (and `with-stub` a quote). |
+| `shrink-list`, `measure`, `classify-run`, `run-mutant`, `call-with-stub` | **Functions.** |
+| `trace`, `time`, `step` | The standard's own macros: each needs the unevaluated form. |
+
+## 21.21 Exercises
+
+1. **(Beginner)** Write `approximately= (a b &optional tolerance)`, a comparison for floats with a *relative* tolerance that also works near zero. Show a case where `=` fails and it succeeds.
+2. **(Beginner)** Write `warnings-from (function)`: the messages of the warnings it signals, in order, without printing them.
+3. **(Intermediate)** Write a generator of sorted integer lists, and measure how often it produces the empty list, and a list with a repeated element.
+4. **(Intermediate)** Write `shrink-elements (fails list)`, which shrinks each integer of a failing list toward zero with `shrink-integer`, and use it after `shrink-list`.
+5. **(Intermediate)** Write `count-calls (name function)`: how many times the global function `name` is called while `function` runs. Restore the definition. Explain what it cannot see.
+6. **(Intermediate)** Write `median-duration` in the style of `measure`, and test it with a fake clock.
+7. **(Advanced)** Write `operator-mutants (form)`: every form obtained by swapping **one** operator (`<` and `<=`, `>` and `>=`, `+` and `-`, `and` and `or`), leaving quoted data alone. Mutating forms cannot produce an unbalanced file: what else does it gain and lose compared with replacing text?
+8. **(Advanced)** `shrink-list` deletes one element at a time. Write `shrink-chunks (fails list)`, which first tries to delete large blocks, then smaller ones, in the spirit of delta debugging. Count the calls of the predicate and compare on a long list.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 21.22 Further reading
+
+* DeMillo, R. A., Lipton, R. J., and Sayward, F. G. "Hints on test data selection: help for the practicing programmer." *Computer* 11(4), 1978.
+* Jia, Y., and Harman, M. "An analysis and survey of the development of mutation testing." *IEEE Transactions on Software Engineering* 37(5), 2011.
+* Claessen, K., and Hughes, J. "QuickCheck: a lightweight tool for random testing of Haskell programs." *ICFP*, 2000.
+* Zeller, A., and Hildebrandt, R. "Simplifying and isolating failure-inducing input." *IEEE Transactions on Software Engineering* 28(2), 2002.
+* *Common Lisp HyperSpec*, chapter 25 (Environment): `trace`, `step`, `time`, `inspect`, `describe`, `apropos`.
+* *SBCL User Manual*: the debugger, and the statistical profiler `sb-sprof`.
+
+## 21.23 Chapter summary
+
+* The harness is code and is tested like code.
+* `for-all` does not shrink. Greedy deletion gives a 1-minimal input, which need not be a smallest one.
+* Stateful code is tested on operation sequences against a model, and the generator's coverage is measured.
+* A stub replaces a function looked up by name; an inlined call does not look.
+* The debugger's tools are partly standard, mostly implementation-specific; a backtrace may omit frames.
+* Measure with repeated runs, used results and a stated policy; report allocation; never make a timing a test.
+* Mutation testing asks whether the tests can fail. Classify survived, killed, crash, hang and **invalid** separately.
+
+---
+
+
+# Chapter 22: ASDF and Project Organization
+
+## 22.1 Learning objectives
+
+* say what a **system**, a **component** and a **dependency** are, and write a system definition;
+* order files by their dependencies, and compute what must be rebuilt after a change, with proofs;
+* check that model against ASDF on random projects;
+* recognize the two ways an incremental build leaves **stale** code behind;
+* wire tests to `test-system` so that a failure is actually reported;
+* organize packages, versions and compiled files;
+* generate a system definition from a file list, so the two cannot drift apart.
+
+## 22.2 Motivation
+
+The code of this book has been loaded from a list, `code/MANIFEST.sexp`, by a script of our own. That works for one reader of one repository. It does not let another project say "I depend on this", it rebuilds everything every time, and it knows nothing about which file needs which. **ASDF** (Another System Definition Facility) is the tool the Common Lisp community uses for this. It is not part of the ANSI standard; SBCL ships it, and `(require :asdf)` loads it. Everything here was run with SBCL 2.2.9 and the ASDF it ships, version 3.3.1.
+
+## 22.3 Intuitive explanation
+
+A system definition is a **parts list with arrows**. The parts are files. An arrow says "compile and load that one before this one, and if that one changes, redo this one".
+
+```mermaid
+flowchart LR
+    P["package"] --> M["macros"]
+    P --> O["other"]
+    M --> U["uses the macros"]
+```
+
+If `macros` changes, `macros` and `uses` must be rebuilt; `package` and `other` need not. Leave out the arrow from `macros` to `uses` and the build still succeeds the first time, which is what makes the mistake hard to see.
+
+## 22.4 Formal definition
+
+A **dependency graph** is a set of components *C* and a relation *d(c) ⊆ C*, "the components *c* depends on directly". A **build order** is a listing of *C* in which every component comes after all of *d(c)*. A component *c* is **affected** by a change to *x* if *c = x* or some member of *d(c)* is affected by the change to *x*.
+
+In ASDF's words: a **system** is a named collection of **components** (files and modules) with `:depends-on` arrows; an **operation** such as `load-op` or `test-op` applied to a component is an **action**; and ASDF plans the actions in an order that respects the arrows.
+
+## 22.5 Mathematical foundations
+
+**Theorem 1 (build orders).** *A finite dependency graph has a build order if and only if it has no cycle.* *Proof.* If there is a cycle, each of its members must come after another member, so the first of them in any listing comes before something it depends on. Conversely, suppose there is no cycle and some components remain unlisted. If every remaining one depended on a remaining one, following those arrows would give an arbitrarily long path in a finite set, which must repeat a component: a cycle. So some remaining component has all its dependencies listed; list it and continue. ∎ This is the topological sorting of a finite partial order (Chapter 5).
+
+**Theorem 2 (what to rebuild).** *Suppose the compiled form of a component depends only on its own source and on the components it declares, directly or indirectly. Then after a change to x, rebuilding the affected components in build order gives the same result as rebuilding everything.* *Proof.* By induction along the build order. An unaffected component has unchanged source, and every component it depends on is unaffected, so by induction unchanged; by the assumption its compiled form is unchanged. An affected one is rebuilt after all its dependencies are up to date. ∎ The assumption is the whole point: **if a file uses something it does not declare, the theorem does not apply to it.**
+
+## 22.6 How it works: pseudocode
+
+```text
+order(graph):
+    listed := empty
+    while something is unlisted:
+        pick the first unlisted component whose dependencies are all listed
+        if there is none: signal a cycle
+        add it to listed
+
+affected(graph, x):
+    result := {x}
+    for c in order(graph):
+        if some dependency of c is in result: add c to result
+    return result
+```
+
+One pass suffices in `affected` because the components are visited in build order.
+
+## 22.7 Common Lisp implementation: the model
+
+A graph is a list of entries `(name dependency...)`.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(in-package :cs)
+
+(define-condition dependency-problem (error)
+  ((names :initarg :names :reader dependency-problem-names)))
+(define-condition dependency-cycle (dependency-problem) ()
+  (:report (lambda (c s) (format s "No build order for ~A" (dependency-problem-names c)))))
+(define-condition unknown-dependency (dependency-problem) ()
+  (:report (lambda (c s) (format s "Unknown components: ~A" (dependency-problem-names c)))))
+
+(defun dependency-order (graph)
+  "The names of GRAPH in a build order, earlier entries first where there is a choice."
+  (let* ((names (mapcar #'first graph))
+         (unknown (remove-duplicates
+                   (loop for entry in graph
+                         append (remove-if (lambda (d) (member d names :test #'equal))
+                                           (rest entry)))
+                   :test #'equal)))
+    (when unknown (error 'unknown-dependency :names unknown))
+    (let ((listed '())
+          (waiting (copy-list graph)))
+      (loop while waiting
+            do (let ((ready (find-if (lambda (entry)
+                                       (subsetp (rest entry) listed :test #'equal))
+                                     waiting)))
+                 (unless ready
+                   (error 'dependency-cycle :names (mapcar #'first waiting)))
+                 (push (first ready) listed)
+                 (setf waiting (remove ready waiting))))
+      (nreverse listed))))
+
+(defun affected-components (graph changed)
+  "CHANGED and everything that depends on it, directly or indirectly, in build order."
+  (let ((result '()))
+    (dolist (name (dependency-order graph) (nreverse result))
+      (let ((dependencies (rest (assoc name graph :test #'equal))))
+        (when (or (equal name changed)
+                  (intersection dependencies result :test #'equal))
+          (push name result))))))
+
+(defun respects-dependencies-p (order graph)
+  "Does ORDER list every component once, after everything it depends on?"
+  (and (= (length order) (length graph))
+       (loop for entry in graph
+             always (let ((position (position (first entry) order :test #'equal)))
+                      (and position
+                           (loop for d in (rest entry)
+                                 always (member d (subseq order 0 position)
+                                                :test #'equal)))))))
+
+(defun gen-dependency-graph (&key (size 5))
+  "A random graph without cycles on \"f0\" ... \"fN\": a component may depend only on lower
+numbers. The entries are then listed in a random order, so the listing is no hint."
+  (lambda (rng)
+    (let ((graph (loop for i below size
+                       collect (cons (format nil "f~D" i)
+                                     (loop for j below i
+                                           when (< (random-below rng 3) 1)
+                                             collect (format nil "f~D" j))))))
+      (mapcar #'cdr
+              (sort (mapcar (lambda (entry) (cons (random-below rng 1000) entry)) graph)
+                    #'< :key #'car)))))
+
+(deftest test-22-dependency-model
+  (let ((graph '(("use" "macros") ("other" "package") ("macros" "package") ("package"))))
+    (check (equal (dependency-order graph) '("package" "other" "macros" "use")))
+    (check (equal (affected-components graph "macros") '("macros" "use")))
+    (check (equal (affected-components graph "use") '("use")))
+    (check (equal (affected-components graph "package") '("package" "other" "macros" "use"))))
+  (check (equal (dependency-order '(("b") ("a"))) '("b" "a")))
+  (check (null (dependency-order '())))
+  (let ((c (condition-signaled 'dependency-cycle
+                               (lambda () (dependency-order '(("x") ("a" "b") ("b" "a")))))))
+    (check (equal (dependency-problem-names c) '("a" "b"))))
+  (check (signals dependency-cycle (dependency-order '(("a" "a")))))
+  (check (equal (dependency-problem-names
+                 (condition-signaled 'unknown-dependency
+                                     (lambda () (dependency-order '(("a" "z") ("b" "z"))))))
+                '("z")))
+  (check (not (respects-dependencies-p '("a" "b") '(("a" "b") ("b")))))
+  (check (not (respects-dependencies-p '("b") '(("a" "b") ("b")))))
+  (check (not (respects-dependencies-p '("b" "a" "b") '(("a" "b") ("b")))))
+  (check (for-all ((graph (gen-dependency-graph :size 7)))
+           (respects-dependencies-p (dependency-order graph) graph))))
+```
+
+## 22.8 A system definition
+
+A definition lives in a file `name.asd`:
+
+```text
+(asdf:defsystem "demo"
+  :version "1.2.3"
+  :components ((:file "package")
+               (:file "macros" :depends-on ("package"))
+               (:file "use"    :depends-on ("macros"))
+               (:file "other"  :depends-on ("package"))))
+```
+
+* A `:file` is named without its `.lisp` type, relative to the directory of the `.asd` file. It may contain a slash (`"lisp/ch11-reader"`).
+* `:serial t` means "each component depends on all the earlier ones". It is simple and safe, and it rebuilds more than necessary.
+* A system's own `:depends-on` names **other systems**.
+* Name the file after the system. A further system in the same file should be called `demo/something`. SBCL's ASDF **warns** about any other name (observed; not in the tests).
+
+`asdf:load-asd` reads a definition by pathname and `asdf:load-system` builds and loads it. How ASDF finds systems by name, through its *source registry* or `asdf:*central-registry*`, depends on the installation; this chapter always loads the definition by pathname.
+
+## 22.9 A laboratory: projects in temporary directories
+
+To test claims about a build tool, build real projects. Each experiment writes files into a fresh directory and runs a **fresh Lisp** (Chapter 21), so no state is left over. Compiled files are redirected into that directory, so nothing is written to the user's cache.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(defvar *ch22-counter* 0)
+
+#+sbcl
+(defun call-with-temporary-project (files function)
+  "FILES is a list of (relative-name . contents). Write them into a new directory, call
+FUNCTION with the directory's name (ending in a slash), then delete the directory."
+  (let ((directory (format nil "/tmp/cs-ch22-~D-~D/" (get-universal-time) (incf *ch22-counter*))))
+    (unwind-protect
+         (progn
+           (loop for (name . contents) in files
+                 for path = (concatenate 'string directory name)
+                 do (ensure-directories-exist path)
+                    (write-file-string path contents))
+           (funcall function directory))
+      (sb-ext:delete-directory directory :recursive t))))
+
+(defparameter *asdf-preamble*
+  "(require :asdf)
+(require :sb-posix)
+(asdf:initialize-output-translations
+ '(:output-translations (t (~S :**/ :*.*.*)) :ignore-inherited-configuration))
+(setf *compile-verbose* nil *load-verbose* nil *compile-print* nil)
+(defvar cl-user::*compiled* '())
+(defun emit (value)
+  (with-standard-io-syntax
+    (let ((*print-readably* nil) (*print-pretty* nil))
+      (format t \"~~&RESULT ~~S~~%\" value)
+      (finish-output))))
+(defun date-source (source seconds)
+  \"Set SOURCE's modification time to that of its compiled file plus SECONDS.\"
+  (let ((stamp (+ (- (file-write-date (asdf:apply-output-translations
+                                       (compile-file-pathname source)))
+                     2208988800)
+                  seconds)))
+    (sb-posix:utime source stamp stamp)))
+")
+
+(defun result-lines (output)
+  "The values on the lines of OUTPUT that start with `RESULT `, read back as data."
+  (with-input-from-string (stream output)
+    (loop for line = (read-line stream nil)
+          while line
+          when (eql (search "RESULT " line) 0)
+            collect (let ((*read-eval* nil))
+                      (read-from-string line t nil :start 7)))))
+
+#+sbcl
+(defun run-asdf-script (directory forms &key (timeout 60))
+  "Run FORMS (a string) after the preamble in a fresh SBCL. Returns the emitted values and
+the whole output."
+  (let ((script (concatenate 'string directory "run-script.lisp")))
+    (write-file-string script
+                       (format nil "~?~%~A~%"
+                               *asdf-preamble*
+                               (list (concatenate 'string directory "fasl/"))
+                               forms))
+    (multiple-value-bind (output timed-out) (run-lisp-script script :timeout timeout)
+      (when timed-out (error "The build did not finish."))
+      (values (result-lines output) output))))
+
+#+sbcl
+(deftest test-22-laboratory
+  ;; the files are there during the call and gone afterwards, also after an error
+  (let ((seen nil))
+    (handler-case (call-with-temporary-project
+                   '(("a/b.txt" . "hello"))
+                   (lambda (directory)
+                     (setf seen (concatenate 'string directory "a/b.txt"))
+                     (check (equal (read-file-string seen) "hello"))
+                     (error "leave")))
+      (simple-error () nil))
+    (check (and seen (not (probe-file seen)))))
+  (call-with-temporary-project
+   (list (cons "s.asd" (system-source "s" '(("x"))))
+         (cons "x.lisp" ""))
+   (lambda (directory)
+     ;; compiled files go under the project's own directory
+     (let ((fasl (first (run-asdf-script
+                         directory
+                         (format nil "(emit (namestring (asdf:apply-output-translations
+                                       (compile-file-pathname \"~Ax.lisp\"))))" directory)))))
+       (check (eql (search (concatenate 'string directory "fasl/") fasl) 0)))
+     ;; a result is found even after output that did not end its line
+     (check (equal (run-asdf-script directory "(write-string \"partial\") (emit 1)") '(1)))
+     ;; a script that does not finish is an error, not a short list of results
+     (check (signals simple-error (run-asdf-script directory "(loop)" :timeout 3))))))
+
+(deftest test-22-result-lines
+  (check (equal (result-lines (format nil "noise~%RESULT (:A 1)~%x RESULT 2~%RESULT \"s\"~%"))
+                '((:a 1) "s")))
+  (check (null (result-lines "")))
+  ;; output is data: it is never evaluated
+  (check (signals reader-error (result-lines "RESULT #.(+ 1 2)"))))
+```
+
+### The model against ASDF
+
+For each random graph: build a system with exactly those arrows, change one file, rebuild, and record which files were compiled. Each source file announces itself at compile time. To make the change visible without waiting, the script dates the changed source ten seconds after its compiled file.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(defun system-source (name graph)
+  "The text of a system definition NAME with one file per entry of GRAPH."
+  (format nil "(asdf:defsystem ~S~%  :components (~{~A~^~%               ~}))~%"
+          name
+          (loop for (file . dependencies) in graph
+                collect (format nil "(:file ~S~@[ :depends-on (~{~S~^ ~})~])"
+                                file dependencies))))
+
+(defun announcing-source (name)
+  (format nil "(eval-when (:compile-toplevel) (push ~S cl-user::*compiled*))~%" name))
+
+(defun project-files (system graph)
+  (cons (cons (format nil "~A/~A.asd" system system) (system-source system graph))
+        (loop for (file) in graph
+              collect (cons (format nil "~A/~A.lisp" system file) (announcing-source file)))))
+
+#+sbcl
+(defun compiled-by-asdf (cases)
+  "CASES is a list of (graph changed-file). For each, the list (first second third) of files
+compiled by: the first build; a rebuild with nothing changed; a rebuild after CHANGED-FILE
+was modified."
+  (let ((systems (loop for i below (length cases) collect (format nil "g~D" i))))
+    (call-with-temporary-project
+     (loop for system in systems
+           for (graph) in cases
+           append (project-files system graph))
+     (lambda (directory)
+       (run-asdf-script
+        directory
+        (format nil "(defun build (name)
+  (setf cl-user::*compiled* '())
+  (asdf:load-system name)
+  (sort (copy-list cl-user::*compiled*) #'string<))
+(loop for (name changed) in '~S
+      do (let ((directory (format nil \"~A~~A/\" name)))
+           (asdf:load-asd (format nil \"~~A~~A.asd\" directory name))
+           (let ((first (build name))
+                 (second (build name)))
+             (date-source (format nil \"~~A~~A.lisp\" directory changed) 10)
+             (emit (list first second (build name))))))"
+                (loop for system in systems
+                      for (nil changed) in cases
+                      collect (list system changed))
+                directory))))))
+
+(defun gen-change-cases (count &key (seed 20240101))
+  "COUNT pairs (graph changed-file)."
+  (let ((rng (make-rng seed))
+        (graphs (gen-dependency-graph :size 5)))
+    (loop repeat count
+          collect (list (funcall graphs rng) (format nil "f~D" (random-below rng 5))))))
+
+#+sbcl
+(deftest test-22-asdf-agrees-with-the-model
+  (let* ((cases (gen-change-cases 12))
+         (results (compiled-by-asdf cases))
+         (all '("f0" "f1" "f2" "f3" "f4")))
+    (check (= (length results) 12))
+    (loop for (graph changed) in cases
+          for (first second third) in results
+          do (check (equal first all))
+             (check (null second))
+             (check (equal third (sort (copy-list (affected-components graph changed))
+                                       #'string<))))
+    ;; the cases are not all trivial: some rebuild only the changed file, some more,
+    ;; and at least one of those not everything
+    (let ((sizes (loop for (graph changed) in cases
+                       collect (length (affected-components graph changed)))))
+      (check (member 1 sizes))
+      (check (some (lambda (n) (< 1 n 5)) sizes)))))
+```
+
+The agreement is evidence on twelve graphs of five files, not a proof about ASDF.
+
+## 22.10 Two ways to get stale code
+
+Now let one file define a macro and another use it (Chapter 16: the use is replaced by the expansion **when it is compiled**).
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(defun macro-source (value)
+  (format nil "(defmacro ch22-value () ~D)~%" value))
+
+#+sbcl
+(defun answer-after-macro-change (&key (declared t) (seconds 10))
+  "Build a macro file and a file that uses it; change the macro from 1 to 2, date the new
+source SECONDS after the old compiled file, rebuild, and return what the user answers."
+  (call-with-temporary-project
+   (list (cons "s.asd" (system-source "s" (list '("mac")
+                                                (if declared '("use" "mac") '("use")))))
+         (cons "mac.lisp" (macro-source 1))
+         (cons "use.lisp" (format nil "(defun ch22-answer () (ch22-value))~%")))
+   (lambda (directory)
+     (first
+      (run-asdf-script
+       directory
+       (format nil "(asdf:load-asd \"~As.asd\")
+(asdf:load-system \"s\")
+(with-open-file (out \"~Amac.lisp\" :direction :output :if-exists :supersede)
+  (write-string ~S out))
+(date-source \"~Amac.lisp\" ~D)
+(asdf:load-system \"s\")
+(emit (funcall 'ch22-answer))"
+               directory directory (macro-source 2) directory seconds))))))
+
+#+sbcl
+(deftest test-22-stale-code
+  (check (eql (answer-after-macro-change) 2))
+  ;; 1. a dependency that is not declared
+  (check (eql (answer-after-macro-change :declared nil) 1))
+  ;; 2. a new source that is not NEWER than the compiled file
+  (check (eql (answer-after-macro-change :seconds 0) 1))
+  (check (eql (answer-after-macro-change :seconds -100) 1)))
+```
+
+1. **Undeclared dependency.** `use` was not rebuilt, so it still contains the old expansion. The first build worked only because the list happened to put `mac` first. A clean build on another machine hides the fault again.
+2. **Timestamps.** ASDF decides by comparing modification times. A source dated the same second as its compiled file, or earlier, is taken as up to date. I first met this by accident: an edit made immediately after a build was ignored. It also happens when a file is replaced by an older copy that keeps its old date, as some archive and version tools can do.
+
+The cure for both is a rebuild from nothing: `(asdf:load-system "name" :force t)`, or deleting the compiled files. Do that before believing a surprising result.
+
+## 22.11 Testing through ASDF
+
+A system says how it is tested with a `:perform` method on `test-op`. The trap: **the value the method returns is not the value of `test-system`**. A test function that returns `nil` for failure is silently ignored. Signal an error.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+#+sbcl
+(defun test-system-outcome (perform)
+  "Run TEST-SYSTEM on an empty system whose test method has the body PERFORM (a string)."
+  (call-with-temporary-project
+   (list (cons "t.asd" (format nil "(asdf:defsystem \"t\"~%  ~
+                                    :perform (asdf:test-op (o c) ~A))~%" perform)))
+   (lambda (directory)
+     (first
+      (run-asdf-script
+       directory
+       (format nil "(asdf:load-asd \"~At.asd\")
+(emit (handler-case (if (asdf:test-system \"t\") :true :false)
+        (error () :signaled)))" directory))))))
+
+#+sbcl
+(deftest test-22-test-op
+  (check (eq (test-system-outcome "t") :true))
+  (check (eq (test-system-outcome "nil") :true))       ; the failure is lost
+  (check (eq (test-system-outcome "(error \"failed\")") :signaled)))
+```
+
+A larger project keeps tests in a second system, `name/test`, and links them with `:in-order-to ((asdf:test-op (asdf:test-op "name/test")))`, so that users of the library do not load the test framework. This book keeps each test beside the code it tests, so it has one system.
+
+## 22.12 Errors a build reports
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+#+sbcl
+(defun build-outcomes ()
+  "What loading each of several broken systems signals."
+  (flet ((asd (name body) (cons (format nil "~A.asd" name)
+                                (format nil "(asdf:defsystem ~S ~A)~%" name body))))
+    (call-with-temporary-project
+     (list (asd "cyc" ":components ((:file \"x\" :depends-on (\"y\")) (:file \"y\" :depends-on (\"x\")))")
+           (cons "x.lisp" "") (cons "y.lisp" "")
+           (asd "old" ":version \"1.0\"")
+           (asd "needs-new" ":depends-on ((:version \"old\" \"2.0\"))")
+           (asd "warns" ":components ((:file \"w\"))")
+           (cons "w.lisp" "(defun ch22-w () (+ 1 \"a\"))")
+           (asd "style" ":components ((:file \"st\"))")
+           (cons "st.lisp" "(defun ch22-st (unused) 1)"))
+     (lambda (directory)
+       (run-asdf-script
+        directory
+        (format nil "(dolist (name '(\"old\" \"cyc\" \"needs-new\" \"warns\" \"style\"))
+  (asdf:load-asd (format nil \"~A~~A.asd\" name)))
+(dolist (name '(\"cyc\" \"needs-new\" \"no-such-system\" \"warns\" \"style\"))
+  (emit (handler-case (progn (asdf:load-system name) :loaded)
+          (error (e) (intern (symbol-name (type-of e)) :keyword)))))" directory))))))
+
+#+sbcl
+(deftest test-22-build-errors
+  (check (equal (build-outcomes)
+                '(:circular-dependency
+                  :missing-dependency-of-version
+                  :missing-component
+                  :compile-file-error
+                  :loaded))))
+```
+
+With these versions, a file whose compilation produces a full **warning** fails the build, while a **style warning** (an unused variable) does not. The behavior is configurable (`uiop:*compile-file-failure-behaviour*`); treat warnings as errors to fix.
+
+## 22.13 Versions
+
+`:version "1.2.3"` records a version, and `(:version "name" "1.2")` in `:depends-on` asks for **at least** that one. Versions compare as lists of numbers, so `1.10` is newer than `1.9`, and `1.0` is *older* than `1.0.0`.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(defun version-numbers (string)
+  "\"1.10.2\" => (1 10 2)."
+  (loop with start = 0
+        for dot = (position #\. string :start start)
+        collect (parse-integer string :start start :end dot)
+        while dot
+        do (setf start (1+ dot))))
+
+(defun version-at-least-p (version required)
+  "A model of the comparison: lexicographic, and a proper prefix is older."
+  (loop for v = (version-numbers version) then (rest v)
+        for r = (version-numbers required) then (rest r)
+        do (cond ((null r) (return t))
+                 ((null v) (return nil))
+                 ((/= (first v) (first r)) (return (> (first v) (first r)))))))
+
+(defun gen-version ()
+  (lambda (rng)
+    (format nil "~{~D~^.~}" (loop repeat (1+ (random-below rng 3))
+                                  collect (nth (random-below rng 4) '(0 1 9 10))))))
+
+#+sbcl
+(defun asdf-version-answers (pairs)
+  "For each (version required) in PAIRS, what ASDF:VERSION-SATISFIES says."
+  (call-with-temporary-project
+   '()
+   (lambda (directory)
+     (ensure-directories-exist directory)
+     (first (run-asdf-script
+             directory
+             (format nil "(emit (mapcar (lambda (p) (and (asdf:version-satisfies (first p) (second p)) t))
+              '~S))" pairs))))))
+
+(deftest test-22-versions
+  (check (equal (version-numbers "1.10.2") '(1 10 2)))
+  (check (version-at-least-p "1.10" "1.9"))
+  (check (not (version-at-least-p "1.9" "1.10")))
+  (check (version-at-least-p "2.0" "1.0"))
+  (check (version-at-least-p "1.0.0" "1.0"))
+  (check (not (version-at-least-p "1.0" "1.0.0")))
+  #+sbcl
+  (let* ((rng (make-rng 7))
+         (generator (gen-version))
+         (pairs (loop repeat 200 collect (list (funcall generator rng) (funcall generator rng))))
+         (answers (asdf-version-answers pairs)))
+    (check (equal answers (loop for (v r) in pairs collect (version-at-least-p v r))))
+    (check (< 40 (count t answers) 160))
+    ;; the cases that separate comparing numbers from comparing strings do occur
+    (check (> (loop for (v r) in pairs
+                    count (and (search "10" v) (search "9" r)))
+              5))))
+```
+
+A newer version **satisfies** the request even across a major number: ASDF 3.3.1 accepts `2.0` where `1.0` was asked. If your major versions break compatibility, ASDF's check will not protect users.
+
+## 22.14 Packages and project layout
+
+A common layout:
+
+```text
+mylib/
+  mylib.asd
+  src/package.lisp     the defpackage forms, loaded first
+  src/macros.lisp      before everything that uses them
+  src/core.lisp
+  test/tests.lisp      in the system mylib/test
+  README.md
+```
+
+* **One place for `defpackage`**, at the root of the dependency graph. Every other file starts with `in-package`.
+* **Export the interface and nothing else.** A user who writes `mylib::internal` is relying on what you may change.
+* **`:use` few packages.** A `:use`d package that later exports a new symbol can collide with one of yours. `:import-from`, or writing the prefix, is safer. SBCL also has package-local nicknames, an extension that is not ANSI (not used or tested here).
+* **A system and a package are different things.** A system is files; a package is a namespace for symbols (Chapter 12). Loading a system does not change your current package.
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(deftest test-22-packages
+  (let ((library (make-package (symbol-name (gensym "LIB")) :use '()))
+        (user (make-package (symbol-name (gensym "USER")) :use '())))
+    (unwind-protect
+         (let ((public (intern "PUBLIC" library))
+               (private (intern "PRIVATE" library)))
+           (export public library)
+           (use-package library user)
+           (check (equal (multiple-value-list (find-symbol "PUBLIC" user))
+                         (list public :inherited)))
+           (check (null (find-symbol "PRIVATE" user)))
+           (check (eq (nth-value 1 (find-symbol "PRIVATE" library)) :internal))
+           (check (not (eq private (intern "PRIVATE" user)))))
+      (delete-package user)
+      (delete-package library))))
+```
+
+ASDF also offers *package-inferred systems*, where each file declares its package and the arrows are derived from the declarations. They were not tried here.
+
+## 22.15 The book as a system
+
+The book's files have an order, the manifest. A small function turns it into a definition:
+
+```lisp
+;;; [tested] lisp/ch22-projects.lisp
+(defun component-name (file)
+  "\"lisp/a.lisp\" => \"lisp/a\"."
+  (let ((dot (position #\. file :from-end t))
+        (slash (position #\/ file :from-end t)))
+    (if (and dot (or (null slash) (> dot slash)))
+        (subseq file 0 dot)
+        file)))
+
+(defun asd-text (name files &key (version "0.1.0") test-call)
+  "A serial system definition for FILES. TEST-CALL, a string, is a form that returns false
+when the tests fail; the generated test method turns that into an error."
+  (format nil "(asdf:defsystem ~S~%  :version ~S~%  :serial t~%  ~
+               :components (~{(:file ~S)~^~%               ~})~
+               ~@[~%  :perform (asdf:test-op (operation component)~%             ~
+               (unless ~A~%               (error \"Tests failed.\")))~])~%"
+          name version (mapcar #'component-name files) test-call))
+
+#+sbcl
+(defun generated-system-outcome (result)
+  "Generate a two-file system whose test call returns RESULT, then build and test it."
+  (call-with-temporary-project
+   (list (cons "g.asd" (asd-text "g" '("src/b.lisp" "src/a.lisp")
+                                 :test-call "(uiop:symbol-call \"CL-USER\" \"CH22-CHECK\")"))
+         (cons "src/b.lisp" (format nil "(defparameter *ch22-result* ~S)~%" result))
+         (cons "src/a.lisp" (format nil "(defun ch22-check () *ch22-result*)~%")))
+   (lambda (directory)
+     (first (run-asdf-script
+             directory
+             (format nil "(asdf:load-asd \"~Ag.asd\")
+(emit (handler-case (progn (asdf:test-system \"g\") :passed) (error () :failed)))"
+                     directory))))))
+
+(deftest test-22-asd-text
+  (check (string= (component-name "lisp/a.lisp") "lisp/a"))
+  (check (string= (component-name "v1.0/readme") "v1.0/readme"))
+  (check (search "(:file \"lisp/a\")" (asd-text "s" '("lisp/a.lisp"))))
+  (check (search ":serial t" (asd-text "s" '("a.lisp"))))
+  (check (not (search ":perform" (asd-text "s" '("a.lisp")))))
+  #+sbcl (check (eq (generated-system-outcome t) :passed))
+  #+sbcl (check (eq (generated-system-outcome nil) :failed)))
+```
+
+A trap in the test call: the forms of a `.asd` file are read in the package `ASDF-USER`. My first version of the test above used `(funcall 'ch22-check)`, which named a symbol in that package, not the function that had been loaded. The "failing tests" case still passed, for the wrong reason; only the "passing tests" case showed the fault. Name a function by strings, with `uiop:symbol-call`, and test **both** outcomes.
+
+`tools/generate-asd.lisp` applies `asd-text` to `code/MANIFEST.sexp` and writes `code/cs-book.asd`. The build script regenerates it every time, so it cannot drift from the manifest, and then runs `test-system` from an empty cache as a third mode beside `load` and `compile`. In that mode a few extra warnings appear after the test summary: `test-system` runs inside one compilation unit, so warnings from tests that compile faulty code on purpose are collected and reported at the end. `:serial t` is the honest choice here: the chapters use each other freely and the true arrows were never recorded.
+
+```text
+(asdf:load-asd #p"/path/to/code/cs-book.asd")
+(asdf:test-system "cs-book")
+```
+
+## 22.16 Correctness
+
+`dependency-order` is correct by Theorem 1: it lists a component only when its dependencies are listed, and gives up only when none is ready, which implies a cycle. It does not report *which* components form the cycle: the names in the condition are all the unlisted ones, including any that merely depend on the cycle (Exercise 3). `affected-components` follows the definition in 22.4 in one pass over a build order.
+
+## 22.17 Complexity
+
+For *n* components and *e* arrows, the simple `dependency-order` above searches the waiting list once per component and tests each candidate with `subsetp` on lists, so its cost grows at least quadratically in *n*. A queue of ready components with a count of unmet dependencies does it in *O(n + e)* (Kahn's algorithm). For the sizes of a build, the difference does not matter. These statements are read from the code and **not measured**.
+
+## 22.18 Practical applications
+
+Libraries with dependencies; continuous integration that builds from an empty cache; a `test-system` that fails a pipeline; generating definitions for projects whose file list is produced by another tool.
+
+## 22.19 Alternatives and comparisons
+
+| Approach | Good for | Weak at |
+|---|---|---|
+| A script of `load` calls | a few files | rebuilding, reuse by others |
+| ASDF, `:serial t` | small libraries | rebuilds more than needed |
+| ASDF, explicit arrows | larger code, parallel reading of structure | arrows can be wrong silently |
+| ASDF package-inferred | arrows derived from declarations | one package per file (not tried here) |
+
+**Quicklisp** is a separate tool that downloads libraries and then uses ASDF to load them. It is not used in this book, which has no external dependencies.
+
+## 22.20 Common mistakes
+
+* **An undeclared dependency** that works by the accident of order (tested).
+* **Trusting an incremental build** after files were replaced or edited within a second (tested with set dates).
+* **Returning `nil` from the test method** (tested).
+* **Extra systems in one `.asd` with unrelated names** (warned).
+* **A cycle between files**, usually a sign that a definition belongs in a third, earlier file (tested: the error).
+* **Expecting `:version` to reject a newer major version** (tested: it does not).
+* **Putting `defpackage` in several files.**
+
+## 22.21 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `asdf:defsystem` | A macro, rightly: a declaration with unevaluated names and clauses. |
+| `dependency-order`, `affected-components`, `asd-text`, `version-at-least-p` | **Functions.** |
+| `call-with-temporary-project` | **Function**; a `with-` macro would only hide a `lambda`. |
+
+## 22.22 Exercises
+
+1. **(Beginner)** Write `direct-dependents (graph name)`: who names `name` in its dependencies?
+2. **(Beginner)** Write `serial-graph (names)`, the graph that `:serial t` means, and say what `affected-components` gives for the *k*-th of *n* files.
+3. **(Intermediate)** Write `find-cycle (graph)`, which returns the members of one cycle in order, or `nil`.
+4. **(Intermediate)** Write `build-levels (graph)`: groups of components that could be compiled at the same time, earliest first.
+5. **(Intermediate)** Write `redundant-arrows (graph)`: the declared dependencies already implied by others. Is removing them always harmless under Theorem 2?
+6. **(Advanced)** Write `undeclared-uses (graph uses)`, where `uses` lists what each file really refers to. Report the references not covered by declared dependencies, direct or indirect.
+7. **(Advanced)** Model timestamp-based rebuilding: given source and output times, which files does a tool rebuild? Reproduce both failures of 22.10 in the model.
+8. **(Advanced)** Write `manifest-problems (manifest existing)`: files listed twice, listed but missing, present but not listed.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 22.23 Further reading
+
+* The ASDF manual, distributed with ASDF (`defsystem` grammar, `test-op`, output translations, the source registry).
+* *SBCL User Manual*: the section on ASDF.
+* Kahn, A. B. "Topological sorting of large networks." *Communications of the ACM* 5(11), 1962.
+* Feldman, S. I. "Make: a program for maintaining computer programs." *Software: Practice and Experience* 9(4), 1979.
+
+## 22.24 Chapter summary
+
+* A system is files with arrows. A build order exists exactly when the arrows have no cycle.
+* After a change, rebuild the affected files. This is enough only if every real dependency is declared.
+* Stale code comes from a missing arrow or from dates that do not say what changed. When in doubt, build from nothing.
+* `test-system` ignores what a test method returns: signal an error.
+* A file warning fails the build; a style warning does not.
+* `:version` asks for "at least", compared number by number.
+* Generate what can be generated, and build it in a fresh image to see that it works.
+
+---
+
+
+# Chapter 23: Places, `setf`, and Symbol Macros
+
+## 23.1 Learning objectives
+
+* say what a **place** is, and read the five values of a **setf expansion**;
+* state the order in which the parts of a place are evaluated, and keep it in your own macros;
+* define new places with `(setf name)` functions, `defsetf` and `define-setf-expander`;
+* define modifying macros with `define-modify-macro` and by hand;
+* use symbol macros, and avoid their two traps: repeated evaluation and capture.
+
+## 23.2 Motivation
+
+`(setf (car x) 1)`, `(incf (gethash key table 0))`, `(push item (aref bins i))`: one operator, `setf`, assigns to anything that can be read, and `incf` or `push` work on all of them. A library can join this scheme, so that *its* accessors work with every one of those operators. The difficulty is doing it without evaluating anything twice (the problem of Chapter 17's swap).
+
+## 23.3 Intuitive explanation
+
+A place is an **address written as a reading expression**. `(aref v i)` read in a value position means "what is there"; given to `setf` it means "that spot". To both read and write the same spot, first write down the coordinates (`v` and `i`), once, then use the notes.
+
+```mermaid
+flowchart LR
+    F["(incf (aref v (next)))"] --> A["note the coordinates: v, (next)"]
+    A --> R["read with the notes"]
+    R --> N["compute the new value"]
+    N --> W["write with the same notes"]
+```
+
+## 23.4 Formal definition
+
+A **place** is a form that `setf` accepts as a target: a variable, a call of a function or macro that has a setf method, a symbol macro or macro form that expands into a place, and some special forms (`the`, `apply` of `aref`, `values`). The **setf expansion** of a place is five values, returned by `get-setf-expansion`:
+
+| Value | Name here | Meaning |
+|---|---|---|
+| 1 | *temporaries* | fresh variables |
+| 2 | *value forms* | the place's subforms, one per temporary |
+| 3 | *store variables* | variables to hold the new value (usually one) |
+| 4 | *writer* | a form that stores the store variables and returns the new value |
+| 5 | *reader* | a form that reads the current value |
+
+Writer and reader use only temporaries and store variables, so executing them evaluates no subform again.
+
+## 23.5 Mathematical foundations: a model of memory
+
+Let memory be a function *m* from locations to values. A place consists of subforms that compute a location *ℓ*; reading gives *m(ℓ)*, writing *v* gives *m[ℓ ↦ v]*, which agrees with *m* except at *ℓ*. An update with *f* is *m[ℓ ↦ f(m(ℓ))]*. If the subforms are evaluated twice and have effects, the two evaluations may give *ℓ* and *ℓ′ ≠ ℓ*, and the result is *m[ℓ′ ↦ f(m(ℓ))]*, which is not an update of any location.
+
+Two laws are expected of a place, and a definition of your own should obey both: **reading after writing gives what was written**, and **writing does not change what other places read**. The second fails for places that overlap, such as two bits of one integer with the same index, or `(getf p :a)` and `p`.
+
+## 23.6 How it works: pseudocode
+
+```text
+update(place, f, arguments):
+    (temps, forms, stores, writer, reader) := setf expansion of place
+    bind each temp to its form, left to right
+    bind stores to f(reader, arguments)
+    execute writer
+```
+
+## 23.7 Common Lisp implementation: looking at expansions
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(in-package :cs)
+
+(defun expansion-shape (place &optional environment)
+  "The number of temporaries, the subforms, and the number of store variables of PLACE."
+  (multiple-value-bind (temporaries forms stores) (get-setf-expansion place environment)
+    (list (length temporaries) forms (length stores))))
+
+(deftest test-23-expansion-shapes
+  (check (equal (expansion-shape 'x) '(0 () 1)))
+  (check (equal (second (expansion-shape '(aref v (incf i)))) '(v (incf i))))
+  (check (equal (third (expansion-shape '(gethash k table 0))) 1))
+  (check (equal (expansion-shape '(values a b)) '(0 () 2)))
+  ;; the reader reads through the temporaries, so (INCF I) is not repeated
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion '(aref v (incf i)))
+    (declare (ignore forms stores writer))
+    (check (eq (first reader) 'aref))
+    (check (equal (rest reader) temporaries))))
+```
+
+The exact temporaries and writer differ between implementations, so tests look at shapes and behavior, not at the text of an expansion.
+
+## 23.8 Writing a modifying macro
+
+Chapter 17 exchanged two places. Here is the general update, with any number of store variables:
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defmacro update-place (place function &rest arguments &environment environment)
+  "Store (FUNCTION old... ARGUMENTS...) in PLACE, evaluating PLACE's subforms once, before
+the arguments. With one store variable, old is the reader's PRIMARY value; with several, the
+function receives all the reader's values and returns that many."
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (operator)
+      `(let* (,@(mapcar #'list temporaries forms)
+              (,operator ,function))
+         (multiple-value-bind ,stores
+             ,(if (rest stores)
+                  `(multiple-value-call ,operator ,reader
+                                        ,@(mapcar (lambda (a) `(values ,a)) arguments))
+                  `(funcall ,operator ,reader ,@arguments))
+           (declare (ignorable ,@stores))
+           ,writer)))))
+
+(deftest test-23-update-place
+  (let ((v (vector 10 20 30)))
+    (setf *ch17-trace* '())
+    (check (eql (update-place (aref v (ch17-note :index 1)) #'+ (ch17-note :argument 5)) 25))
+    (check (equalp v #(10 25 30)))
+    (check (equal (reverse *ch17-trace*) '(:index :argument))))
+  ;; arguments keep their order, and the function form runs after the place's subforms
+  (let ((v (vector 10)))
+    (setf *ch17-trace* '())
+    (update-place (aref v (ch17-note :index 0)) (progn (ch17-note :function 0) #'-) 3 2)
+    (check (equalp v #(5)))
+    (check (equal (reverse *ch17-trace*) '(:index :function))))
+  (let ((x :old))
+    (update-place x #'list :first :second)       ; an order that can be seen
+    (check (equal x '(:old :first :second))))
+  (let ((table (make-hash-table)))
+    (update-place (gethash :k table 100) #'1+)
+    (check (eql (gethash :k table) 101)))
+  (let ((n #x00ff))
+    (update-place (ldb (byte 4 0) n) (lambda (old) (- old 5)))
+    (check (eql n #xfa)))
+  ;; two store variables: the function receives both values and returns two new ones
+  (let ((a 3) (b 4))
+    (update-place (values a b) (lambda (x y) (values y x)))
+    (check (equal (list a b) '(4 3)))))
+```
+
+My first version passed **all** the reader's values to the function in every case. `gethash` returns two, so `1+` received two arguments; the compiler warned and the test failed. A reader form may return more values than the place stores.
+
+`define-modify-macro` writes such a macro for a fixed function:
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(define-modify-macro maxf (&rest numbers) max
+  "Store in PLACE the largest of its value and NUMBERS.")
+
+(deftest test-23-maxf
+  (let ((v (vector 1 2))
+        (i 0))
+    (maxf (aref v (incf i)) 9 4)
+    (check (equalp v #(1 9)))
+    (check (eql i 1))
+    (maxf (aref v i) 0)
+    (check (equalp v #(1 9)))))
+```
+
+**Do not change the place inside the other arguments.** In a probe, SBCL 2.2.9 evaluated `(let ((x 1)) (incf x (progn (setf x 10) 1)) x)` to `11`: the old value was read *after* the argument had run. Whatever the rules say for your implementation and operator, a reader of such code cannot tell. It is not tested here.
+
+### Several places at once
+
+`shiftf` moves values one place to the left; `rotatef` does the same in a circle. Writing `shiftf` shows the required order: subforms of all places left to right, then the new value, then the stores.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defmacro shift-places (&rest places-and-value &environment environment)
+  "Like SHIFTF for places with one store variable."
+  (let ((places (butlast places-and-value))
+        (new (first (last places-and-value)))
+        (bindings '())
+        (entries '()))
+    (dolist (place places)
+      (multiple-value-bind (temporaries forms stores writer reader)
+          (get-setf-expansion place environment)
+        (unless (= (length stores) 1)
+          (error "SHIFT-PLACES: ~S has several store variables" place))
+        (setf bindings (append bindings (mapcar #'list temporaries forms)))
+        (let ((old (gensym "OLD")))
+          (setf bindings (append bindings (list (list old reader))))
+          (push (list (first stores) writer old) entries))))
+    (setf entries (nreverse entries))
+    (with-gensyms (last)
+      `(let* (,@bindings (,last ,new))
+         ,@(loop for (entry next) on entries
+                 for (store writer) = entry
+                 collect `(let ((,store ,(if next (third next) last))) ,writer))
+         ,(third (first entries))))))
+
+(defun gen-shift-case ()
+  "A vector and two to four indexes into it, repetitions allowed, plus a new value."
+  (lambda (rng)
+    (list (coerce (loop repeat 4 collect (random-below rng 100)) 'vector)
+          (loop repeat (+ 2 (random-below rng 3)) collect (random-below rng 4))
+          (random-below rng 100))))
+
+(defun run-shift (operator contents indexes new)
+  "Apply OPERATOR to the places (AREF V i). Returns the result, the vector and the trace."
+  (setf *ch17-trace* '())
+  (let ((function (compile nil `(lambda (v)
+                                  (,operator
+                                   ,@(loop for i in indexes
+                                           for n from 0
+                                           collect `(aref v (ch17-note ,n ,i)))
+                                   (ch17-note :new ,new)))))
+        (v (copy-seq contents)))
+    (let ((result (funcall function v)))
+      (list result v (reverse *ch17-trace*)))))
+
+(deftest test-23-shift-places
+  (let ((a 1) (b 2) (c 3))
+    (check (eql (shift-places a b c 4) 1))
+    (check (equal (list a b c) '(2 3 4))))
+  (check (for-all ((spec (gen-shift-case)))
+           (destructuring-bind (contents indexes new) spec
+             (equalp (run-shift 'shift-places contents indexes new)
+                     (run-shift 'shiftf contents indexes new)))))
+  ;; the random cases include a repeated index, where the order of the stores shows
+  (check (> (coverage-count (gen-shift-case)
+                            (lambda (spec)
+                              (let ((indexes (second spec)))
+                                (/= (length indexes) (length (remove-duplicates indexes))))))
+            50))
+  (check (> (coverage-count (gen-shift-case)
+                            (lambda (spec)
+                              (let ((indexes (second spec)))
+                                (= (length indexes) (length (remove-duplicates indexes))))))
+            50))
+  ;; the contents differ, so that a wrong move shows
+  (check (> (coverage-count (gen-shift-case)
+                            (lambda (spec) (= 4 (length (remove-duplicates (first spec))))))
+            50))
+  ;; the helper really reports the order of evaluation
+  (check (equal (third (run-shift 'shiftf #(1 2 3 4) '(0 1) 9)) '(0 1 :new))))
+```
+
+### Why `&environment` matters
+
+A place can be a local macro or a symbol macro. Without the environment, `get-setf-expansion` cannot see it.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defmacro increment-without-environment (place)
+  "DELIBERATELY WRONG: the call to GET-SETF-EXPANSION gets no environment."
+  (multiple-value-bind (temporaries forms stores writer reader) (get-setf-expansion place)
+    `(let* (,@(mapcar #'list temporaries forms)
+            (,(first stores) (1+ ,reader)))
+       ,writer)))
+
+(deftest test-23-environment
+  ;; HEAD stands for (AREF V (INCF I)). Seen as a plain variable, it is expanded once for
+  ;; the read and again for the write
+  (let ((v (vector 0 10 20))
+        (i 0))
+    (symbol-macrolet ((head (aref v (incf i))))
+      (increment-without-environment head))
+    (check (eql i 2))
+    (check (equalp v #(0 10 11))))
+  (let ((v (vector 0 10 20))
+        (i 0))
+    (symbol-macrolet ((head (aref v (incf i))))
+      (update-place head #'1+))
+    (check (eql i 1))
+    (check (equalp v #(0 11 20)))))
+```
+
+The wrong version read element 1 and wrote element 2, and raised no error at all.
+
+## 23.9 Defining places
+
+### A setf function
+
+`(defun (setf name) (new-value args...) ...)`. The **new value comes first**, and the function should **return it**, because that is the value of the `setf` form. Nothing else is needed for `incf`, `push` or `rotatef` to work.
+
+Here is a sparse vector: only entries that differ from the default are stored.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defstruct (sparse (:constructor make-sparse (&key (default 0))))
+  (default 0)
+  (entries (make-hash-table)))
+
+(declaim (notinline sparse-ref sparse-count))  ; so that a test can stub them (Chapter 21)
+
+(defun sparse-ref (vector index)
+  (values (gethash index (sparse-entries vector) (sparse-default vector))))
+
+(defun (setf sparse-ref) (new vector index)
+  (if (eql new (sparse-default vector))
+      (remhash index (sparse-entries vector))
+      (setf (gethash index (sparse-entries vector)) new))
+  new)
+
+(defun sparse-count (vector)
+  (hash-table-count (sparse-entries vector)))
+
+(defun gen-sparse-operations ()
+  (lambda (rng)
+    (loop repeat (random-below rng 30)
+          collect (list (nth (random-below rng 3) '(:set :add :swap))
+                        (random-below rng 5)
+                        (random-below rng 5)))))
+
+(defun sparse-agrees-with-dense-p (operations)
+  "Apply OPERATIONS to a sparse vector and to an ordinary one; compare after each step."
+  (let ((sparse (make-sparse))
+        (dense (make-array 5 :initial-element 0)))
+    (loop for (kind i j) in operations
+          always (progn
+                   (ecase kind
+                     (:set (setf (sparse-ref sparse i) (- j 2)
+                                 (aref dense i) (- j 2)))
+                     (:add (incf (sparse-ref sparse i) (- j 2))
+                           (incf (aref dense i) (- j 2)))
+                     (:swap (rotatef (sparse-ref sparse i) (sparse-ref sparse j))
+                            (rotatef (aref dense i) (aref dense j))))
+                   (and (loop for k below 5
+                              always (eql (sparse-ref sparse k) (aref dense k)))
+                        (= (sparse-count sparse) (count-if-not #'zerop dense)))))))
+
+(deftest test-23-sparse
+  (let ((s (make-sparse)))
+    (check (eql (setf (sparse-ref s 1000000) 7) 7))
+    (incf (sparse-ref s 1000000) -7)
+    (check (eql (sparse-count s) 0))
+    ;; the value of SETF is the new value, also when it is the default
+    (check (eql (setf (sparse-ref s 3) 0) 0)))
+  (let ((s (make-sparse :default :none)))
+    (check (eq (sparse-ref s 5) :none)))
+  ;; the comparison with the model can fail: break the reader, then the count
+  (with-stub (sparse-ref (lambda (vector index) (declare (ignore vector index)) 0))
+    (check (not (sparse-agrees-with-dense-p '((:set 0 3))))))
+  (with-stub (sparse-count (lambda (vector) (declare (ignore vector)) -1))
+    (check (not (sparse-agrees-with-dense-p '((:set 0 3))))))
+  ;; and every kind of operation occurs
+  (dolist (kind '(:set :add :swap))
+    (check (> (coverage-count (gen-sparse-operations)
+                              (lambda (ops) (find kind ops :key #'first)))
+              100)))
+  (check (for-all ((operations (gen-sparse-operations)))
+           (sparse-agrees-with-dense-p operations))))
+```
+
+A setf function does not *check* that it returns the new value. One that returns something else makes `setf` return that:
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defun middle-element (vector)
+  (aref vector (floor (length vector) 2)))
+
+(defun (setf middle-element) (new vector)
+  (setf (aref vector (floor (length vector) 2)) new)
+  :careless)                            ; should be NEW
+
+(deftest test-23-careless-setf-function
+  (let ((v (vector 1 2 3)))
+    (check (eq (setf (middle-element v) 9) :careless))
+    (check (equalp v #(1 9 3)))))
+```
+
+### `defsetf`
+
+The short form names an existing update function: `(defsetf reader updater)` makes `(setf (reader a b) v)` call `(updater a b v)`, new value **last**. The long form is a small template; the subforms are already bound, once and in order, when its body runs.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defun window-item (vector start offset)
+  "Element OFFSET of the window of VECTOR that begins at START."
+  (aref vector (+ start offset)))
+
+(defsetf window-item (vector start offset) (new)
+  `(setf (aref ,vector (+ ,start ,offset)) ,new))
+
+(deftest test-23-defsetf
+  (let ((v (vector 0 1 2 3 4)))
+    (setf *ch17-trace* '())
+    (incf (window-item (ch17-note :vector v) (ch17-note :start 2) (ch17-note :offset 1)) 10)
+    (check (equalp v #(0 1 2 13 4)))
+    (check (equal (reverse *ch17-trace*) '(:vector :start :offset)))))
+```
+
+### `define-setf-expander`
+
+Both forms above write *somewhere else*. Some places write *into another place*: setting one bit of an integer means storing a new integer wherever the old one was. That needs the inner place's expansion, so it needs the full mechanism.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defun flag (integer index)
+  "Is bit INDEX of INTEGER set?"
+  (logbitp index integer))
+
+(define-setf-expander flag (place index &environment environment)
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (bit new)
+      (values (append temporaries (list bit))
+              (append forms (list index))
+              (list new)
+              `(let ((,(first stores) (dpb (if ,new 1 0) (byte 1 ,bit) ,reader)))
+                 ,writer
+                 ,new)
+              `(flag ,reader ,bit)))))
+
+(deftest test-23-flag
+  (let ((n 0))
+    (check (eq (setf (flag n 3) t) t))
+    (check (eql n 8))
+    (setf (flag n 3) nil)
+    (check (eql n 0)))
+  ;; the inner place may be any place, and its subforms run once, before the index
+  (let ((v (vector 0 0))
+        (table (make-hash-table)))
+    (setf *ch17-trace* '())
+    (setf (flag (aref v (ch17-note :where 1)) (ch17-note :index 4)) t)
+    (check (equalp v #(0 16)))
+    (check (equal (reverse *ch17-trace*) '(:where :index)))
+    (update-place (flag (gethash :k table 1) 2) #'not)
+    (check (eql (gethash :k table) 5))))
+```
+
+## 23.10 Symbol macros
+
+A **symbol macro** makes a symbol, used as a variable, stand for a form. `symbol-macrolet` defines one lexically, `define-symbol-macro` globally (Chapter 12 used the global one). `setq` of a symbol macro behaves as `setf` of its expansion, so it can be a place.
+
+`with-slots` and `with-accessors` (Chapter 19) work this way. Here is the same idea for a hash table:
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defmacro with-table-entries ((&rest names) table &body body)
+  "In BODY, each NAME is the entry of TABLE under the keyword of the same name."
+  (with-gensyms (held)
+    `(let ((,held ,table))
+       (declare (ignorable ,held))
+       (symbol-macrolet
+           ,(mapcar (lambda (name)
+                      `(,name (gethash ,(intern (symbol-name name) :keyword) ,held)))
+                    names)
+         ,@body))))
+
+(deftest test-23-table-entries
+  (let ((table (make-hash-table))
+        (made 0))
+    (setf (gethash :width table) 3)
+    (with-table-entries (width height) (progn (incf made) table)
+      (setf height (* 2 width))
+      (incf width))
+    (check (eql made 1))
+    (check (eql (gethash :width table) 4))
+    (check (eql (gethash :height table) 6))))
+```
+
+### Two traps
+
+**Every use evaluates the expansion again.** **And the expansion is evaluated where the symbol is used**, so a binding there can capture the names inside it.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(deftest test-23-symbol-macro-traps
+  (let ((count 0))
+    (symbol-macrolet ((tick (incf count)))
+      (check (equal (list tick tick tick) '(1 2 3)))))
+  (let ((items (list :outer)))
+    (symbol-macrolet ((head (car items)))
+      (let ((items (list :inner)))
+        (check (eq head :inner)))
+      (check (eq head :outer))
+      ;; an inner binding of the symbol itself shadows the macro
+      (let ((head 1))
+        (check (eql head 1))))))
+```
+
+`with-table-entries` binds the table to a **gensym** for both reasons: the table form runs once, and no binding in the body can capture the name.
+
+Special variables and symbol macros do not mix: binding a name proclaimed special with `symbol-macrolet`, or defining a global symbol macro for it, is an error.
+
+```lisp
+;;; [tested] lisp/ch23-places.lisp
+(defvar *ch23-special* 0)
+
+(deftest test-23-special-conflict
+  (check (signals error (eval '(symbol-macrolet ((*ch23-special* 1)) *ch23-special*))))
+  (check (signals error (eval '(define-symbol-macro *ch23-special* 1)))))
+```
+
+## 23.11 Correctness
+
+`update-place` and `shift-places` are correct by construction of the setf expansion, *provided* the expansion of each place is correct. Their tests compare behavior with the standard operators: the random `shiftf` comparison checks result, final vector and evaluation trace on the cases generated, which is evidence and not a proof. For a place of your own, test the two laws of 23.5 and compare with a model, as the sparse vector does.
+
+## 23.12 Complexity
+
+A setf expansion is computed at compile time and adds no run-time cost beyond the temporaries. `shift-places` uses `append` in its expander, quadratic in the number of places, which is a handful. Run-time cost is that of the reader and writer. These statements are read from the code and **not measured**.
+
+## 23.13 Practical applications
+
+Accessors of containers (sparse arrays, ring buffers, matrices); packed fields in an integer; caches whose writes must be recorded; short names for deeply nested data.
+
+## 23.14 Alternatives and comparisons
+
+| Need | Use |
+|---|---|
+| Writing is one function call | `(setf name)` function |
+| An update function already exists | short `defsetf` |
+| The write is a fixed form of the subforms | long `defsetf` |
+| The place lives inside another place | `define-setf-expander` |
+| Read, apply a fixed function, write | `define-modify-macro` |
+| Name a form inside a body | `symbol-macrolet`, or a local function if only reading |
+
+Returning a **new** value instead of assigning (Chapter 13) is often better than any of these: no order, no aliasing.
+
+## 23.15 Common mistakes
+
+* **Evaluating a place's subforms twice** (tested in Chapter 17 and here).
+* **Forgetting `&environment`**, which failed silently (tested).
+* **A setf function with the new value in the wrong position**, or not returning it (the return is tested).
+* **Assuming one store variable.** `shift-places` signals an error instead.
+* **Modifying a literal constant**: the consequences are undefined (Chapter 13).
+* **A symbol macro with side effects or captured names** (tested).
+
+## 23.16 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `update-place`, `shift-places`, `maxf` | **Macros needed**: they must assign to the caller's place. |
+| `(setf sparse-ref)` | **Function**, the preferred way to add a place. |
+| `define-setf-expander flag` | Needed only because the write goes into another place. |
+| `with-table-entries` | **Convenience**; `gethash` written out is clearer for one or two uses. |
+
+## 23.17 Exercises
+
+1. **(Beginner)** Define `second-from-end` of a list, readable and writable.
+2. **(Beginner)** Define `togglef` with `define-modify-macro`, negating a boolean place.
+3. **(Intermediate)** Write `my-push` with `get-setf-expansion`. The item must be evaluated before the place's subforms.
+4. **(Intermediate)** Write `my-pop`.
+5. **(Intermediate)** Define a place `(magnitude x)`: reading gives `(abs x)`, writing replaces the size and keeps the sign, where `x` is any place.
+6. **(Intermediate)** Write `with-saved-value (place) body`, which restores the place's value however the body is left, evaluating its subforms once.
+7. **(Advanced)** Write `my-psetf`: assign several places "in parallel".
+8. **(Advanced)** Define a place `(endpoints v)` with **two** store variables, the first and last elements of a vector, so that `(setf (values ...))`-style code and `update-place` work on it.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 23.18 Further reading
+
+* *Common Lisp HyperSpec*, section 5.1 (Generalized Reference), and the entries for `get-setf-expansion`, `define-setf-expander`, `defsetf`, `define-modify-macro` and `symbol-macrolet`.
+* Graham, P. *On Lisp*, the chapter on generalized variables. Prentice Hall, 1993.
+
+## 23.19 Chapter summary
+
+* A place is read and written through a setf expansion, which evaluates its subforms once.
+* Pass `&environment` to `get-setf-expansion`.
+* Prefer `(setf name)` functions; return the new value.
+* Use an expander when the write goes into another place.
+* A symbol macro is a form in disguise: it is re-evaluated, and can capture.
+
+---
+
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 255   files generated: 41   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 313   files generated: 47   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 298 tests, 8967 checks, 0 failures
-mode compile : 298 tests, 8967 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 357 tests, 9286 checks, 0 failures
+mode compile : 357 tests, 9286 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -14046,8 +16101,20 @@ Notes, for honesty:
   4. **The harness was hardened because of a mutant.** Mutating `call-with-open-file` so that it always aborts made an error escape a test body *outside any `check`*; the runner had no handler, so the process died with a backtrace and no later test ran. A different mutant made the model's loop allocate without end. This closes the item open since Chapter 18: `run-one-test` now reports an escaped error as `ERROR escaped from TEST` and a time-out as `TIMEOUT in TEST`, counts each as a failure, and goes on; the limit (`*test-time-limit*`, default 120 seconds, SBCL only, via `sb-ext:with-timeout`) is checked by a self-test that interrupts a real infinite loop. The mutation runner sets the limit to 5 seconds, after checking that the unmutated suite passes under it. **One failure mode remains un-nameable:** an infinite loop that exhausts the heap kills the process before any timer can act (mutant 2 below).
   5. **Mutation testing.** 28 mutants on the extracted code (21 in the chapter, one of them a deliberate wrong-expectation control, and 7 in the solutions): **26 caught by a named failing check, 1 caught by a crash (heap exhaustion), 1 survived as an equivalent mutant** (`equal` instead of `eql` on numbers in `same-datum-p`: in Common Lisp `equal` compares numbers with `eql`). Seven hand-picked probes at suspected gaps: 2 caught at once (a `call-with-open-file` that does not call its function when there is no file; a `read-bytes` that returns a general vector), and **2 survived**: a datum generator that never nests lists, and one that never nests vectors and pairs. The cause was my coverage check, which pooled all kinds of container into one count, so one kind could stop nesting and another would satisfy it. It now counts per kind (15 of 27 lists, 24 of 52 vectors, 7 of 18 dotted pairs, measured), and three separate nesting probes are all caught. Gaps predicted by reading and closed before the sweep: rewriting a file with `write-bytes` (a mutant that appends survived the first tests), the comparator `same-datum-p` itself (it had no tests of its own), the special characters in generated strings, and the deletion of temporary files. The sweep ran before the last two additions (the type of the result of `read-bytes`, and the per-kind nesting); only the probes were rerun after them.
   6. **Not covered, stated plainly.** The cleanup of `write-file-atomically` after a failed *rename* is not exercised, because a writer that fails aborts the temporary file and leaves nothing to delete; a mutant that removes that branch would survive, and it is an uncovered path, not an equivalent mutant. Also: `:io` and `:overwrite`, other external formats, line terminators other than newline (a carriage return is kept in the line, tested), the durability of writes (`finish-output` does not mean the data reached the disk), terminal streams, Gray streams, threads, pathnames beyond what the tests use, and any implementation but SBCL 2.2.9. UIOP is mentioned and was not used. The proof of Theorem 1 and Proposition 2 is by hand; the statement about `read` and `prin1` is a description of what the tests check, not a theorem. The two Mermaid diagrams were written by hand and **not rendered** here. Cost statements (20.5, 20.17) are read from the definitions and **not measured**.
+* **Installment 18 (chapter 21: testing, debugging, and profiling).** Environment: SBCL 2.2.9. The chapter and solutions were written as two Markdown fragments, spliced into the book, and run through the extract-and-build pipeline.
+  1. **Found by running.** (a) The new files lacked `(in-package :cs)`. (b) A stub test passed under `load` and failed after `compile-file`. My first explanation (the caller bypasses the function name) was **wrong**: a probe showed that SBCL 2.2.9 does call the stub, but relies on the result type it inferred for the same-file function and signals an error when the answer does not fit. The text and test state that. (c) I had written that `(debug 2)` keeps tail-call frames; a probe showed the frame still missing at 2 and present at 3, and the sentence was corrected.
+  2. **Mutation testing, with the chapter's own tool** (`tools/mutate.lisp`, load mode). First sweep of 38 mutants: 5 survived and 1 was invalid (my unbalanced replacement, correctly reported as INVALID). The survivors were real gaps: refused pushes counted by the coverage predicate, `bytes-consed-by` returning a running total, a warning not muffled, arguments dropped by a wrapper, and a shrinker that lost 1-minimality. Seven probes aimed at the test infrastructure then found 5 survivors, 4 of them gaps. The fifth, a longer polling interval, is **equivalent** in behavior. One of the new tests was itself wrong: its `check` sat inside a `let` rebinding `*failures*`, so it printed FAIL and the run reported success. After the fixes the 38 mutants were run again on the final text: **all 38 killed**. Of the 7 probes, 6 are killed.
+  3. **Not established.** Dead-code elimination and constant folding (21.14) are described, not demonstrated. `step`, `break`, `inspect` are not tested. The mutation tool runs load mode only, so faults visible only after `compile-file` are not measured by it. The measurements and profile of 21.14 are from one shared one-processor virtual machine and are not tests. The Mermaid diagram was not rendered. Libraries named in 21.18 are from memory. References were written from memory and not checked against the sources. SBCL only.
+* **Installment 19 (chapter 22: ASDF and project organization).** Environment: SBCL 2.2.9 with ASDF 3.3.1. The build now has a third mode: `tools/generate-asd.lisp` writes `code/cs-book.asd` from the manifest, and `tools/asdf-test.lisp` builds it from an empty fasl directory and runs the tests. All three modes: 357 tests, 9286 checks, 0 failures. An injected failing check made the ASDF mode exit with status 1.
+  1. **Found by running.** (a) An edit made within a second of a build was not rebuilt. (b) A test form `'ch22-check` in a generated `.asd` was read in `ASDF-USER`; the "failing tests" case passed for the wrong reason and the "passing tests" case exposed it.
+  2. **Mutation testing** (32 mutants): the first sweep left 8 survivors, 6 of them real gaps. Final sweep on the final text: **30 killed, 2 equivalent survivors** (the direction of a random shuffle; the memo of the cycle search, which changes speed only). Six probes of the laboratory code: 3 survived at first, 2 of them gaps; now 5 killed and 1 survivor that changes only console output.
+  3. **Not established.** The model and ASDF agree on 12 random graphs of 5 files, which is not a proof. `asdf:*central-registry*`, the source registry, package-inferred systems, `:force`, package-local nicknames and Quicklisp were not tried. The warning for unrelated system names in one `.asd` was observed in a probe, not tested. The claim that some archive or version tools keep old dates is general knowledge, not tested. Complexity statements are read from the code. The Mermaid diagram was not rendered. References were written from memory and not checked. SBCL only.
+* **Installment 20 (chapter 23: places, `setf`, symbol macros).** Environment: SBCL 2.2.9. All three modes: 357 tests, 9286 checks, 0 failures.
+  1. **Found by running.** (a) My first `update-place` passed *all* the reader's values to the function; `gethash` returns two, so `1+` received two arguments (the compiler warned, the test failed). (b) I had put a deliberately wrong macro in a tested block, and a nested `&environment` is a load-time error; both are now explained in the text, and the wrong one is no longer code. (c) The duplicate-name checker read `(defun (setf x) ...)` as a definition named `setf`; fixed, and checked with a deliberate duplicate. (d) A probe showed SBCL 2.2.9 reading a variable place *after* an argument that changed it (`(incf x (progn (setf x 10) 1))` gave 11); the chapter reports this as an observation to avoid, and no test depends on it.
+  2. **Mutation testing** (30 mutants): first sweep 8 survivors, 7 of them real gaps (argument order, when the function form is evaluated, a non-zero sparse default, repeated places in `my-psetf`, the second value of an expander's writer, and generators that could silently stop varying). Final sweep on the final text: **29 killed, 1 equivalent** (a removal of duplicates over fresh symbols). Six probes of the test helpers and generators: 5 survived at first, all now killed; two were my own invalid or weak mutants and tests.
+  3. **Not established.** The agreement of `shift-places` with `shiftf` is on random vectors of four elements and up to four places. Multi-store places other than `values` and the example expander, `defsetf` with `&optional` or `&rest`, `with-slots`, and `setf` of `apply` were not tested. The order of reading for `incf` on a variable place is implementation behavior and was not established beyond the one probe. The Mermaid diagram was not rendered. The two further-reading references were written from memory. SBCL only.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 17. Next: Chapter 21 (testing, debugging, and profiling).*
+*End of installment 20. Next: Chapter 24 (see PROGRESS.md).*

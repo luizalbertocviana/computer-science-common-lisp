@@ -1,0 +1,8 @@
+(("lisp/ch22-projects.lisp" "(let ((*read-eval* nil))" "(let ((*read-eval* t))")
+ ("lisp/ch22-projects.lisp" "(concatenate 'string directory \"fasl/\"))
+                               forms))" "\"/tmp/cs-ch22-elsewhere/\")
+                               forms))")
+ ("lisp/ch22-projects.lisp" "(setf *compile-verbose* nil *load-verbose* nil *compile-print* nil)" "(setf *compile-verbose* t)")
+ ("lisp/ch22-projects.lisp" "(format t \\\"~~&RESULT ~~S~~%\\\" value)" "(format t \\\"RESULT ~~S~~%\\\" value)")
+ ("lisp/ch22-projects.lisp" "(random-below rng 4) '(0 1 9 10)" "(random-below rng 1) '(0 1 9 10)")
+ ("lisp/ch22-projects.lisp" "collect (list (funcall graphs rng) (format nil \"f~D\" (random-below rng 5))))))" "collect (list (funcall graphs rng) \"f4\"))))"))

@@ -8,10 +8,12 @@
  "lisp/ch12-evaluation.lisp" "lisp/ch13-lists.lisp" "lisp/ch14-scope.lisp"
  "lisp/ch15-functions.lisp" "lisp/ch16-macros.lisp" "lisp/ch17-hygiene.lisp"
  "lisp/ch18-conditions.lisp" "lisp/ch19-classes.lisp" "lisp/ch20-streams.lisp"
+ "lisp/ch21-testing.lisp" "lisp/ch22-projects.lisp" "lisp/ch23-places.lisp"
  "solutions/ch01.lisp" "solutions/ch02.lisp" "solutions/ch03.lisp"
  "solutions/ch04.lisp" "solutions/ch05.lisp" "solutions/ch06.lisp"
  "solutions/ch07.lisp" "solutions/ch08.lisp" "solutions/ch09.lisp"
  "solutions/ch10.lisp" "solutions/ch11.lisp" "solutions/ch12.lisp"
  "solutions/ch13.lisp" "solutions/ch14.lisp" "solutions/ch15.lisp"
  "solutions/ch16.lisp" "solutions/ch17.lisp" "solutions/ch18.lisp"
- "solutions/ch19.lisp" "solutions/ch20.lisp")
+ "solutions/ch19.lisp" "solutions/ch20.lisp" "solutions/ch21.lisp"
+ "solutions/ch22.lisp" "solutions/ch23.lisp")

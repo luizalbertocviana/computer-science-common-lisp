@@ -155,3 +155,18 @@
 **Abort (of a stream).** Closing a file stream with `:abort t`, which discards what was written; `with-open-file` does so when control leaves its body abnormally (Ch. 20).
 **Atomic write.** Writing a file by writing a temporary file and renaming it over the target, so that a failure leaves the old file intact (Ch. 20).
 **Composite stream.** A stream made from other streams: broadcast, concatenated, echo, two-way or synonym (Ch. 20).
+**Mutant.** A program obtained from another by one small change, used to judge a test suite (Ch. 21).
+**Equivalent mutant.** A mutant that behaves like the original on every input, so no test can detect it (Ch. 21).
+**1-minimal.** A failing input from which no single element can be removed without the failure disappearing (Ch. 21).
+**Model-based testing.** Comparing a program with a simpler program on the same inputs or operation sequences (Ch. 21).
+**Stub.** A replacement for a function, installed for the duration of a test (Ch. 21).
+**Profile.** A record of where a running program spends its time or allocation (Ch. 21).
+**ASDF.** The system definition facility that SBCL ships; it builds, loads and tests systems (Ch. 22).
+**System.** A named collection of files and modules with their dependencies (Ch. 22).
+**Component.** A part of a system: a file or module (Ch. 22).
+**Build order.** A listing in which every component follows what it depends on (Ch. 22).
+**Stale compiled file.** A compiled file that no longer matches its source or the macros it was built with (Ch. 22).
+**Place.** A form that denotes a storage location and can be read and assigned (Ch. 23).
+**Setf expansion.** The five values (temporaries, value forms, store variables, writer, reader) that describe how to read and write a place with its subforms evaluated once (Ch. 23).
+**Setf function.** A function named `(setf name)` that stores a new value, given first, and returns it (Ch. 23).
+**Symbol macro.** A symbol that stands for a form when used as a variable (Ch. 23).

@@ -66,3 +66,9 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Pitman, K. M. \"Condition handling in the Lisp language family.\" In *Advances in Exception Handling Techniques*, Lecture Notes in Computer Science 2022, Springer, 2001.
 * Keene, S. E. *Object-Oriented Programming in Common Lisp: A Programmer's Guide to CLOS.* Addison-Wesley, 1989.
 * Kiczales, G., des Rivieres, J., and Bobrow, D. G. *The Art of the Metaobject Protocol.* MIT Press, 1991.
+* DeMillo, R. A., Lipton, R. J., and Sayward, F. G. "Hints on test data selection: help for the practicing programmer." *Computer* 11(4), 1978.
+* Jia, Y., and Harman, M. "An analysis and survey of the development of mutation testing." *IEEE Transactions on Software Engineering* 37(5), 2011.
+* Claessen, K., and Hughes, J. "QuickCheck: a lightweight tool for random testing of Haskell programs." *Proceedings of ICFP*, 2000.
+* Zeller, A., and Hildebrandt, R. "Simplifying and isolating failure-inducing input." *IEEE Transactions on Software Engineering* 28(2), 2002.
+* Kahn, A. B. "Topological sorting of large networks." *Communications of the ACM* 5(11), 1962.
+* Feldman, S. I. "Make: a program for maintaining computer programs." *Software: Practice and Experience* 9(4), 1979.

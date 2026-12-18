@@ -18,7 +18,10 @@
                (string= definer line :end2 (length definer)))
       (let* ((start (length definer))
              (start (if (and (< start (length line)) (char= (char line start) #\()) (1+ start) start))
-             (end (position-if (lambda (c) (member c '(#\Space #\( #\) #\Tab))) line :start start)))
+             ;; (DEFUN (SETF NAME) ...) defines "setf NAME", not "setf"
+             (name-start (if (eql (search "setf " line :start2 start) start) (+ start 5) start))
+             (end (position-if (lambda (c) (member c '(#\Space #\( #\) #\Tab)))
+                               line :start name-start)))
         (return (string-downcase (subseq line start (or end (length line)))))))))
 
 (defun code-files ()

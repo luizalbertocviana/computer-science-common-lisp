@@ -1,0 +1,8 @@
+(("lisp/ch23-places.lisp" "(list result v (reverse *ch17-trace*))" "(list result v)")
+ ("lisp/ch23-places.lisp" "always (eql (sparse-ref sparse k) (aref dense k)))" "always t)")
+ ("lisp/ch23-places.lisp" "(= (sparse-count sparse) (count-if-not #'zerop dense))" "t")
+ ("lisp/ch23-places.lisp" "(nth (random-below rng 3) '(:set :add :swap))" "(nth (random-below rng 1) '(:set :add :swap))")
+ ("lisp/ch23-places.lisp" "(loop repeat (random-below rng 30)" "(loop repeat (random-below rng 2)")
+ ("lisp/ch23-places.lisp" "(coerce (loop repeat 4 collect (random-below rng 100)) 'vector)
+          (loop repeat (+ 2" "(vector 0 0 0 0)
+          (loop repeat (+ 2"))

@@ -3132,3 +3132,623 @@ strings read (each as long as the count READ-SEQUENCE returned)."
            (destructuring-bind (text sizes) case-data
              (equal (read-in-chunks (make-string-input-stream text) sizes) (model-chunks text sizes))))))
 ```
+
+## Chapter 21
+
+**21.1** A tolerance relative to the larger magnitude fails near zero, where every relative difference is large, so the tolerance also serves as an absolute floor.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+(in-package :cs)
+
+;; 21.1
+(defun approximately= (a b &optional (tolerance 1d-9))
+  (<= (abs (- a b)) (* tolerance (max 1 (abs a) (abs b)))))
+
+(deftest test-solution-21-1
+  (check (not (= (+ 0.1d0 0.2d0) 0.3d0)))
+  (check (approximately= (+ 0.1d0 0.2d0) 0.3d0))
+  (check (approximately= 1d12 (+ 1d12 1d0)))
+  (check (approximately= 0d0 1d-12))
+  (check (not (approximately= 1d0 1.001d0))))
+```
+
+**21.2** The handler records and then muffles, so the computation continues.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.2
+(defun warnings-from (function)
+  (let ((messages '()))
+    (handler-bind ((warning (lambda (w)
+                              (push (princ-to-string w) messages)
+                              (muffle-warning w))))
+      (funcall function))
+    (nreverse messages)))
+
+(deftest test-solution-21-2
+  (check (equal (warnings-from (lambda () (warn "one") (warn "two ~D" 2))) '("one" "two 2")))
+  (check (null (warnings-from (lambda () 1))))
+  ;; muffled: nothing reaches a handler further out
+  (let ((escaped 0))
+    (handler-bind ((warning (lambda (w) (incf escaped) (muffle-warning w))))
+      (warnings-from (lambda () (warn "inner"))))
+    (check (eql escaped 0))))
+```
+
+**21.3** Sorting a random list is the simplest way to get the distribution of lengths you asked for.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.3
+(defun gen-sorted-list (element-generator &key (max-length 8))
+  (let ((lists (gen-list element-generator :max-length max-length)))
+    (lambda (rng) (sort (funcall lists rng) #'<))))
+
+(deftest test-solution-21-3
+  (let ((generator (gen-sorted-list (gen-integer 0 9))))
+    (check (for-all ((list generator)) (equal list (sort (copy-list list) #'<))))
+    (check (> (coverage-count generator #'null) 5))
+    (check (> (coverage-count generator
+                              (lambda (l) (/= (length l) (length (remove-duplicates l)))))
+              50))))
+```
+
+**21.4** Each element is shrunk with the others held fixed, using the current values of those already shrunk.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.4
+(defun shrink-elements (fails list)
+  (let ((current (copy-list list)))
+    (dotimes (i (length current) current)
+      (setf (nth i current)
+            (shrink-integer (lambda (n)
+                              (let ((candidate (copy-list current)))
+                                (setf (nth i candidate) n)
+                                (funcall fails candidate)))
+                            (nth i current))))))
+
+(deftest test-solution-21-4
+  (flet ((fails (l) (>= (count-if (lambda (n) (> n 10)) l) 2)))
+    (let ((input (list 3 500 -7 90 12)))
+      (check (equal (shrink-elements #'fails (shrink-list #'fails input)) '(11 11)))
+      (check (equal input '(3 500 -7 90 12))))))
+```
+
+**21.5** It counts calls that go through the function name. Inlined calls, and calls made through a function object taken before the wrapper was installed (`#'name` saved in a variable), are invisible. A file compiler may also call a function directly from the same file, without looking up its name.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.5
+(defun count-calls (name function)
+  (let ((count 0)
+        (original (fdefinition name)))
+    (call-with-stub name
+                    (lambda (&rest arguments)
+                      (incf count)
+                      (apply original arguments))
+                    function)
+    count))
+
+(defun halve (n) (floor n 2))
+(declaim (notinline halve))
+(defun pack (&rest items) items)
+(declaim (notinline pack))
+
+(deftest test-solution-21-5
+  (check (eql (count-calls 'halve (lambda () (halve 8) (halve (halve 8)))) 3))
+  (check (eql (count-calls 'halve (lambda () nil)) 0))
+  (let ((saved #'halve))
+    ;; all the arguments are passed on
+    (let ((result nil))
+      (count-calls 'pack (lambda () (setf result (pack 1 2 3))))
+      (check (equal result '(1 2 3))))
+    (check (eql (count-calls 'halve (lambda () (funcall saved 8))) 0))
+    (check (eq (fdefinition 'halve) saved))))
+```
+
+**21.6** For an even number of trials this takes the mean of the two middle values.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.6
+(defun median-duration (thunk &key (trials 5) (clock #'get-internal-real-time))
+  (let* ((durations (sort (loop repeat trials
+                                collect (let ((start (funcall clock)))
+                                          (setf *sink* (funcall thunk))
+                                          (- (funcall clock) start)))
+                          #'<))
+         (middle (floor trials 2)))
+    (if (oddp trials)
+        (nth middle durations)
+        (/ (+ (nth middle durations) (nth (1- middle) durations)) 2))))
+
+(deftest test-solution-21-6
+  (flet ((clock (ticks) (lambda () (pop ticks))))
+    (check (eql (median-duration (lambda () 0) :trials 3 :clock (clock (list 0 7 10 13 20 29))) 7))
+    (check (eql (median-duration (lambda () 0) :trials 4
+                                 :clock (clock (list 0 7 10 13 20 29 30 31)))
+                5))))
+```
+
+**21.7** Every mutant is a well-formed program, and comments and strings are never touched, so none is invalid for syntax and none is wasted on a comment. It loses the text: after reading, the original layout and comments are gone, and faults that are not operator swaps cannot be expressed. This walker also treats every occurrence of the symbol as an operator, so a *variable* named `and` or `+` would be swapped too.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.7
+(defparameter *operator-swaps*
+  '((< . <=) (<= . <) (> . >=) (>= . >) (+ . -) (- . +) (and . or) (or . and)))
+
+(defun operator-mutants (form)
+  (cond ((symbolp form)
+         (let ((swap (assoc form *operator-swaps*)))
+           (if swap (list (cdr swap)) '())))
+        ((atom form) '())
+        ((eq (first form) 'quote) '())
+        (t (append (mapcar (lambda (head) (cons head (rest form)))
+                           (operator-mutants (car form)))
+                   (mapcar (lambda (tail) (cons (car form) tail))
+                           (operator-mutants-in-tail (cdr form)))))))
+
+(defun operator-mutants-in-tail (tail)
+  "Mutants of the elements of a list tail; the tail itself is never read as a form."
+  (if (consp tail)
+      (append (mapcar (lambda (head) (cons head (rest tail))) (operator-mutants (car tail)))
+              (mapcar (lambda (rest) (cons (car tail) rest)) (operator-mutants-in-tail (cdr tail))))
+      '()))
+
+(deftest test-solution-21-7
+  (check (equal (operator-mutants '(< a b)) '((<= a b))))
+  (check (equal (operator-mutants '(and (> x 0) (< x 9)))
+                '((or (> x 0) (< x 9)) (and (>= x 0) (< x 9)) (and (> x 0) (<= x 9)))))
+  (check (null (operator-mutants '(list '+ 'and "a < b" 3))))
+  ;; an argument list that happens to begin with QUOTE's name is still walked
+  (check (equal (operator-mutants '(f quote (+ 1 2))) '((f quote (- 1 2))))))
+```
+
+**21.8** With blocks of half the list, then a quarter, and so on down to one, large irrelevant regions go in one call. The last pass, with blocks of one, makes the result 1-minimal by the argument of Theorem 1, because it restarts until no single deletion fails. This is a simplified relative of Zeller and Hildebrandt's *ddmin*, not that algorithm.
+
+```lisp
+;;; [tested] solutions/ch21.lisp
+;; 21.8
+(defun delete-block (start size list)
+  (append (subseq list 0 start) (nthcdr (min (length list) (+ start size)) list)))
+
+(defun shrink-chunks (fails list)
+  (let ((size (max 1 (floor (length list) 2))))
+    (loop
+      (let ((smaller (loop for start below (length list) by size
+                           for candidate = (delete-block start size list)
+                           when (funcall fails candidate) return (list candidate))))
+        (cond (smaller (setf list (first smaller)))
+              ((= size 1) (return list))
+              (t (setf size (floor size 2))))))))
+
+(deftest test-solution-21-8
+  (let* ((input (loop for i below 200 collect i))
+         (calls 0))
+    (flet ((fails (l) (incf calls) (and (member 17 l) (member 150 l) t)))
+      (check (equal (shrink-chunks #'fails input) '(17 150)))
+      (let ((with-chunks calls))
+        (setf calls 0)
+        (check (equal (shrink-list #'fails input) '(17 150)))
+        (check (< (* 5 with-chunks) calls)))))
+  (check (equal (shrink-chunks (lambda (l) (declare (ignore l)) t) '(1 2 3)) '()))
+  ;; no block of two can go, but a single element can: the last pass must use blocks of one
+  (check (eql (length (shrink-chunks (lambda (l) (>= (length l) 3)) '(1 2 3 4))) 3))
+  ;; the failing list can be the empty one only if FAILS says so
+  (check (equal (shrink-chunks (lambda (l) (and l t)) '(1 2 3)) '(3))))
+```
+
+## Chapter 22
+
+**22.1** One filter over the entries.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+(in-package :cs)
+
+;; 22.1
+(defun direct-dependents (graph name)
+  (loop for (file . dependencies) in graph
+        when (member name dependencies :test #'equal) collect file))
+
+(deftest test-solution-22-1
+  (let ((graph '(("a") ("b" "a") ("c" "b") ("d" "a" "c"))))
+    (check (equal (direct-dependents graph "a") '("b" "d")))
+    (check (equal (direct-dependents graph "c") '("d")))
+    (check (null (direct-dependents graph "d")))))
+```
+
+**22.2** Each file depends on all earlier ones, so a change to the *k*-th of *n* (counting from 1) affects it and every later file: *n − k + 1* files.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.2
+(defun serial-graph (names)
+  (loop for name in names
+        for i from 0
+        collect (cons name (subseq names 0 i))))
+
+(deftest test-solution-22-2
+  (let ((graph (serial-graph '("a" "b" "c" "d"))))
+    (check (equal (third graph) '("c" "a" "b")))
+    (check (equal (affected-components graph "b") '("b" "c" "d")))
+    (check (equal (affected-components graph "a") '("a" "b" "c" "d")))))
+```
+
+**22.3** A depth-first search that keeps the current path. Meeting a name already on the path closes a cycle. A name searched without success is remembered, so it is not searched again.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.3
+(defun find-cycle (graph)
+  (let ((done '()))
+    (labels ((visit (name path)
+               (cond ((member name path :test #'equal)
+                      (let ((from (position name (reverse path) :test #'equal)))
+                        (return-from find-cycle (subseq (reverse path) from))))
+                     ((member name done :test #'equal) nil)
+                     (t (dolist (next (rest (assoc name graph :test #'equal)))
+                          (visit next (cons name path)))
+                        (push name done)))))
+      (dolist (entry graph nil)
+        (visit (first entry) '())))))
+
+(deftest test-solution-22-3
+  (check (null (find-cycle '(("a") ("b" "a") ("c" "a" "b")))))
+  (check (equal (find-cycle '(("x" "a") ("a" "b") ("b" "c") ("c" "a"))) '("a" "b" "c")))
+  (check (equal (find-cycle '(("a" "a"))) '("a")))
+  ;; agreement with dependency-order on random graphs that may have cycles
+  (check (for-all ((graph (lambda (rng)
+                            (loop for i below 4
+                                  collect (cons i (loop for j below 4
+                                                        when (< (random-below rng 5) 1)
+                                                          collect j))))))
+           (eq (not (find-cycle graph))
+               (eq (condition-signaled 'dependency-cycle
+                                       (lambda () (dependency-order graph)))
+                   :none)))))
+```
+
+**22.4** The level of a component is one more than the highest level among its dependencies.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.4
+(defun build-levels (graph)
+  (let ((levels (make-hash-table :test 'equal))
+        (top -1))
+    (dolist (name (dependency-order graph))
+      (let ((level (1+ (reduce #'max (rest (assoc name graph :test #'equal))
+                               :key (lambda (d) (gethash d levels))
+                               :initial-value -1))))
+        (setf (gethash name levels) level
+              top (max top level))))
+    (loop for level from 0 to top
+          collect (loop for (name) in graph
+                        when (= (gethash name levels) level) collect name))))
+
+(deftest test-solution-22-4
+  (check (equal (build-levels '(("u" "m") ("o" "p") ("m" "p") ("p")))
+                '(("p") ("o" "m") ("u"))))
+  (check (equal (build-levels '(("a") ("b" "a") ("c" "a" "b"))) '(("a") ("b") ("c"))))
+  (check (null (build-levels '()))))
+```
+
+**22.5** An arrow from *c* to *d* is redundant if another dependency of *c* reaches *d*. Removing it leaves every "affected" set unchanged, because the longer path carries the same change, so it is harmless for rebuilding in this model. It does cost documentation: the file really does use `d`, and if the middle file later stops depending on `d`, the need is silently lost.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.5
+(defun all-dependencies (graph name)
+  "Everything NAME depends on, directly or indirectly (GRAPH without cycles)."
+  (let ((direct (rest (assoc name graph :test #'equal))))
+    (remove-duplicates
+     (append direct (loop for d in direct append (all-dependencies graph d)))
+     :test #'equal)))
+
+(defun redundant-arrows (graph)
+  (loop for (name . direct) in graph
+        append (loop for d in direct
+                     when (some (lambda (other)
+                                  (member d (all-dependencies graph other) :test #'equal))
+                                direct)
+                       collect (list name d))))
+
+(deftest test-solution-22-5
+  (check (equal (redundant-arrows '(("p") ("m" "p") ("u" "p" "m"))) '(("u" "p"))))
+  (check (null (redundant-arrows '(("p") ("m" "p") ("u" "m")))))
+  (check (for-all ((graph (gen-dependency-graph :size 5)))
+           (let* ((redundant (redundant-arrows graph))
+                  (reduced (loop for (name . direct) in graph
+                                 collect (cons name (remove-if
+                                                     (lambda (d)
+                                                       (member (list name d) redundant :test #'equal))
+                                                     direct)))))
+             (loop for (name) in graph
+                   always (null (set-exclusive-or (affected-components graph name)
+                                                  (affected-components reduced name)
+                                                  :test #'equal)))))))
+```
+
+**22.6** A reference is covered if it is among all the dependencies, not only the direct ones. A file referring to itself needs no declaration.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.6
+(defun undeclared-uses (graph uses)
+  "USES is a list of (file referred-file...). Returns (file missing...) for each problem."
+  (loop for (file . referred) in uses
+        for missing = (remove-if (lambda (r)
+                                   (or (equal r file)
+                                       (member r (all-dependencies graph file) :test #'equal)))
+                                 referred)
+        when missing collect (cons file missing)))
+
+(deftest test-solution-22-6
+  (let ((graph '(("p") ("m" "p") ("u" "m") ("o"))))
+    (check (null (undeclared-uses graph '(("u" "m" "p" "u") ("m" "p")))))
+    (check (equal (undeclared-uses graph '(("o" "m") ("u" "o" "m"))) '(("o" "m") ("u" "o"))))))
+```
+
+**22.7** The model rebuilds a file if its source is strictly newer than its output, or if something it depends on was rebuilt.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.7
+(defun stale-components (graph source-times output-times)
+  "The files a date-comparing tool rebuilds. The times are association lists."
+  (let ((result '()))
+    (dolist (name (dependency-order graph) (nreverse result))
+      (when (or (> (cdr (assoc name source-times :test #'equal))
+                   (cdr (assoc name output-times :test #'equal)))
+                (intersection (rest (assoc name graph :test #'equal)) result :test #'equal))
+        (push name result)))))
+
+(deftest test-solution-22-7
+  (let ((declared '(("mac") ("use" "mac")))
+        (undeclared '(("mac") ("use")))
+        (outputs '(("mac" . 100) ("use" . 100))))
+    (flet ((rebuilt (graph mac-time)
+             (stale-components graph (list (cons "mac" mac-time) (cons "use" 50)) outputs)))
+      (check (equal (rebuilt declared 110) '("mac" "use")))
+      (check (equal (rebuilt undeclared 110) '("mac")))      ; use is stale
+      (check (null (rebuilt declared 100)))                  ; same second
+      (check (null (rebuilt declared 0))))))                 ; older copy
+```
+
+**22.8** Three set differences.
+
+```lisp
+;;; [tested] solutions/ch22.lisp
+;; 22.8
+(defun manifest-problems (manifest existing)
+  (list :twice (remove-duplicates
+                (loop for (file . later) on manifest
+                      when (member file later :test #'string=) collect file)
+                :test #'string=)
+        :missing (remove-if (lambda (f) (member f existing :test #'string=))
+                            (remove-duplicates manifest :test #'string=))
+        :unlisted (remove-if (lambda (f) (member f manifest :test #'string=)) existing)))
+
+(deftest test-solution-22-8
+  (check (equal (manifest-problems '("a" "b" "a" "a" "c") '("a" "c" "d"))
+                '(:twice ("a") :missing ("b") :unlisted ("d"))))
+  (check (equal (manifest-problems '("a") '("a")) '(:twice nil :missing nil :unlisted nil)))
+  (check (equal (getf (manifest-problems '("z" "z") '()) :missing) '("z"))))
+```
+
+## Chapter 23
+
+**23.1** A setf function. Both directions need at least two elements.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+(in-package :cs)
+
+;; 23.1
+(defun second-from-end (list)
+  (first (last list 2)))
+
+(defun (setf second-from-end) (new list)
+  (assert (rest list) () "~S has fewer than two elements" list)
+  (setf (first (last list 2)) new))
+
+(deftest test-solution-23-1
+  (let ((l (list 1 2 3)))
+    (check (eql (second-from-end l) 2))
+    (incf (second-from-end l) 10)
+    (check (equal l '(1 12 3))))
+  (check (signals error (setf (second-from-end (list 1)) 0))))
+```
+
+**23.2** `define-modify-macro` needs only the function's name.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.2
+(define-modify-macro togglef () not)
+
+(deftest test-solution-23-2
+  (let ((v (vector nil t))
+        (i -1))
+    (togglef (aref v (incf i)))
+    (check (equalp v #(t t)))
+    (check (eql i 0))))
+```
+
+**23.3** Bind the item first, then the temporaries.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.3
+(defmacro my-push (item place &environment environment)
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (held)
+      `(let* ((,held ,item)
+              ,@(mapcar #'list temporaries forms)
+              (,(first stores) (cons ,held ,reader)))
+         ,writer))))
+
+(deftest test-solution-23-3
+  (let ((v (vector '() '())))
+    (setf *ch17-trace* '())
+    (check (equal (my-push (ch17-note :item 'x) (aref v (ch17-note :index 1))) '(x)))
+    (check (equalp v #(() (x))))
+    (check (equal (reverse *ch17-trace*) '(:item :index))))
+  ;; the item is evaluated before the place is READ
+  (let ((l (list 1)))
+    (my-push (progn (setf l (list 9)) 2) l)
+    (check (equal l '(2 9)))))
+```
+
+**23.4** Read once into a temporary, store the rest, return the first element.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.4
+(defmacro my-pop (place &environment environment)
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (old)
+      `(let* (,@(mapcar #'list temporaries forms)
+              (,old ,reader)
+              (,(first stores) (cdr ,old)))
+         ,writer
+         (car ,old)))))
+
+(deftest test-solution-23-4
+  (let ((v (vector (list 1 2)))
+        (i -1))
+    (check (eql (my-pop (aref v (incf i))) 1))
+    (check (equalp v #((2))))
+    (check (eql i 0)))
+  (let ((l '()))
+    (check (null (my-pop l)))
+    (check (null l))))
+```
+
+**23.5** The new number goes into the inner place, so an expander is needed. For an old value of zero there is no sign to keep, and the result is positive.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.5
+(defun magnitude (x) (abs x))
+
+(define-setf-expander magnitude (place &environment environment)
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (new)
+      (values temporaries forms (list new)
+              `(let ((,(first stores) (if (minusp ,reader) (- ,new) ,new)))
+                 ,writer
+                 ,new)
+              `(abs ,reader)))))
+
+(deftest test-solution-23-5
+  (let ((v (vector -3 4 0))
+        (i -1))
+    (incf (magnitude (aref v (incf i))) 10)
+    (check (equalp v #(-13 4 0)))
+    (check (eql i 0))
+    (setf (magnitude (aref v 1)) 7
+          (magnitude (aref v 2)) 2)
+    (check (equalp v #(-13 7 2)))))
+```
+
+**23.6** The macro is named `with-saved-value` here. `unwind-protect` around the body; the temporaries keep the restore from re-evaluating anything.
+
+My first attempt had the lambda list `((place &environment environment) &body body)`. That is **not allowed**: `&environment` may appear only at the top level of a macro lambda list, and loading the file signaled an error. It goes outside the nested list:
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.6
+(defmacro with-saved-value ((place) &body body &environment environment)
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (with-gensyms (saved)
+      `(let* (,@(mapcar #'list temporaries forms)
+              (,saved ,reader))
+         (unwind-protect (progn ,@body)
+           (let ((,(first stores) ,saved))
+             ,writer))))))
+
+(deftest test-solution-23-6
+  (let ((v (vector 1 2))
+        (i -1))
+    (check (eql (with-saved-value ((aref v (incf i)))
+                  (setf (aref v 0) 100)
+                  (aref v 0))
+                100))
+    (check (equalp v #(1 2)))
+    (check (eql i 0))
+    (handler-case (with-saved-value ((aref v 1))
+                    (setf (aref v 1) 50)
+                    (error "leave"))
+      (simple-error () nil))
+    (check (equalp v #(1 2)))))
+```
+
+**23.7** Collect every temporary and every new value first, then store.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.7
+(defmacro my-psetf (&rest pairs &environment environment)
+  (let ((bindings '())
+        (writes '()))
+    (loop for (place value) on pairs by #'cddr
+          do (multiple-value-bind (temporaries forms stores writer)
+                 (get-setf-expansion place environment)
+               (setf bindings (append bindings
+                                      (mapcar #'list temporaries forms)
+                                      (list (list (first stores) value))))
+               (push writer writes)))
+    `(let* ,bindings ,@(nreverse writes) nil)))
+
+(deftest test-solution-23-7
+  (let ((a 1) (b 2))
+    (check (null (my-psetf a b b a)))
+    (check (equal (list a b) '(2 1))))
+  ;; this macro's choice for a repeated place: the stores run left to right
+  (let ((a 0))
+    (my-psetf a 1 a 2)
+    (check (eql a 2)))
+  (let ((v (vector 10 20))
+        (i 0))
+    (my-psetf i 1 (aref v i) (aref v 1))
+    ;; the subform I of the second place was evaluated after the NEW VALUE 1 was computed
+    ;; but before I was assigned
+    (check (eql i 1))
+    (check (equalp v #(20 20)))))
+```
+
+**23.8** Two store variables, two values from the reader.
+
+```lisp
+;;; [tested] solutions/ch23.lisp
+;; 23.8
+(defun endpoints (vector)
+  (values (aref vector 0) (aref vector (1- (length vector)))))
+
+(define-setf-expander endpoints (vector-form)
+  (with-gensyms (vector first last)
+    (values (list vector)
+            (list vector-form)
+            (list first last)
+            `(progn (setf (aref ,vector 0) ,first
+                          (aref ,vector (1- (length ,vector))) ,last)
+                    (values ,first ,last))
+            `(endpoints ,vector))))
+
+(deftest test-solution-23-8
+  (let ((v (vector 1 2 3)))
+    (check (equal (multiple-value-list (setf (endpoints v) (values 10 30))) '(10 30)))
+    (check (equalp v #(10 2 30)))
+    ;; two store variables, so UPDATE-PLACE passes both values
+    (update-place (endpoints v) (lambda (first last) (values (1+ first) (1- last))))
+    (check (equalp v #(11 2 29)))))
+```

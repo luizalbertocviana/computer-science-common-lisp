@@ -7,3 +7,5 @@ sbcl --noinform --non-interactive --load tools/extract.lisp \
 sbcl --script tools/run.lisp load
 sbcl --script tools/run.lisp compile
 sbcl --script tools/check-duplicates.lisp
+sbcl --script tools/generate-asd.lisp
+sbcl --script tools/asdf-test.lisp
