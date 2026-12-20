@@ -16002,15 +16002,1492 @@ Returning a **new** value instead of assigning (Chapter 13) is often better than
 ---
 
 
+# Chapter 24: Compile-Time Computation: `eval-when`, Compiler Macros
+
+## 24.1 Learning objectives
+
+* tell which definers take effect **while a file is compiled**, and which only when its compiled form is loaded;
+* apply the rules for *top-level* forms, and see why a definition inside `let` is not a macro for the rest of the file;
+* choose between read-time (`#.`), compile-time (a macro), load-time (`load-time-value`) and run-time computation;
+* write a **compiler macro**, and test the two promises it makes: the same meaning, and no repeated evaluation;
+* avoid three traps: `defconstant` with a value that is not `eql` to itself, a path baked in at compile time, and a literal changed at run time.
+
+## 24.2 Motivation
+
+Chapter 16 showed that a macro runs when a form is compiled, and that its helper functions must exist then. This chapter asks the next questions. What *else* exists while the compiler runs? What can the compiler compute once, so that the running program never repeats it? And how can a function be made faster at the call sites where it is used with known arguments, without changing what it means?
+
+## 24.3 Intuitive explanation
+
+A source file goes through three stages, and each has its own "now":
+
+```mermaid
+flowchart LR
+    S["source file"] -->|"read, then compile: the compiler runs your macros"| F["fasl file"]
+    F -->|"load: top-level forms run"| P["running program"]
+    P -->|"calls"| R["run time"]
+```
+
+Something computed in the first stage is paid for once, when you build, and stored in the fasl. Something computed in the second is paid for each time the fasl is loaded. In the third, every time it is needed. The art is to compute each thing at the earliest stage at which its inputs are known, and no earlier.
+
+## 24.4 Formal definition
+
+A **top-level form** is a form that the file compiler processes as a unit of the file: a form not nested in anything, or nested only in `progn`, `locally`, `macrolet`, `symbol-macrolet` or `eval-when`, which pass top-levelness on to their bodies. Forms nested in anything else (`let`, a `defun` body) are not top-level.
+
+`(eval-when (situations) body)` evaluates its body in the stated situations: `:compile-toplevel` (while the file compiler processes it, at top level), `:load-toplevel` (when the compiled file is loaded) and `:execute` (when evaluated directly, for example by `load` of a source file).
+
+A **compiler macro** is a function, attached to the *name* of a function by `define-compiler-macro`, that may rewrite a call to that function. The compiler is *allowed* to call it, and to ignore it. A rewritten call must have the **same meaning** as the original.
+
+## 24.5 Mathematical foundations: the contract of a rewrite
+
+Let *f* be a function, *c(a)* the form a compiler macro returns for a call *f(a)*, and ⟦·⟧ the meaning of a form. The compiler macro is **correct** if ⟦c(a)⟧ = ⟦f(a)⟧ for every call it accepts: the same value (or values), the same effects in the same order, each argument form evaluated exactly once. Two obligations follow:
+
+* **Decline what you cannot rewrite correctly.** Returning the original form is always correct.
+* **"The same value" needs a definition of "same".** For exact numbers it means equal. For floating-point numbers, *x·x·x* rounds twice and a library power function typically rounds once, so the two can differ in the last bit. A compiler macro that unrolls `expt` is correct for integers and ratios and not, strictly, for floats. Section 24.12 measures this.
+
+## 24.6 How it works: pseudocode
+
+```text
+process-toplevel-form(form):
+    if form is a macro form:      expand it; process the expansion as top-level
+    if form is progn, locally, macrolet, symbol-macrolet:
+                                  process each subform as top-level
+    if form is (eval-when (situations) body):
+                                  if :compile-toplevel is among situations: evaluate body now
+                                  if :load-toplevel is among situations:    compile body into the file
+    otherwise:                    compile the form; note the compile-time effects of definers
+```
+
+Everything that follows is a consequence of the last line: what, exactly, a definer does *now*, while it is only being compiled.
+
+## 24.7 A laboratory: compile in a fresh image
+
+These claims are about `compile-file`, so the experiments call it. Each runs in a fresh Lisp (Chapter 21), in a temporary directory (Chapter 22), with a few helpers loaded first: a counter `next`, a log, and `lab-compile` and `lab-load`, which compile and load a named file and keep its output quiet.
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(in-package :cs)
+
+(defparameter *lab-preamble*
+  "(defvar cl-user::*lab-directory* ~S)
+(defvar cl-user::*log* '())
+(defvar cl-user::*n* 0)
+(defun cl-user::next () (incf cl-user::*n*))
+(defun cl-user::emit (value)
+  (with-standard-io-syntax
+    (let ((*print-readably* nil) (*print-pretty* nil))
+      (format t \"~~&RESULT ~~S~~%\" value)
+      (finish-output))))
+(defun cl-user::lab-compile (name &optional (output name))
+  \"Compile NAME.lisp into OUTPUT.fasl. Returns (warnings-p failure-p).\"
+  (let ((*standard-output* (make-broadcast-stream))
+        (*error-output* (make-broadcast-stream)))
+    (multiple-value-bind (fasl warnings failure)
+        (compile-file (format nil \"~~A~~A.lisp\" cl-user::*lab-directory* name)
+                      :output-file (format nil \"~~A~~A.fasl\" cl-user::*lab-directory* output))
+      (declare (ignore fasl))
+      (list (and warnings t) (and failure t)))))
+(defun cl-user::lab-load (name)
+  (let ((*standard-output* (make-broadcast-stream)))
+    (load (format nil \"~~A~~A.fasl\" cl-user::*lab-directory* name))
+    t))
+(defun cl-user::lab-load-source (name)
+  (let ((*standard-output* (make-broadcast-stream)))
+    (load (format nil \"~~A~~A.lisp\" cl-user::*lab-directory* name))
+    t))
+"
+  "Loaded before each experiment. The ~S is the project directory.")
+
+#+sbcl
+(defun call-with-lab (files function)
+  "Write FILES (see CALL-WITH-TEMPORARY-PROJECT) and call FUNCTION with the directory."
+  (call-with-temporary-project (append files '(("other/keep" . ""))) function))
+
+#+sbcl
+(defun lab-run (directory forms &key (timeout 30))
+  "Run FORMS (a string) after the preamble in a fresh SBCL; return the emitted values."
+  (let ((script (concatenate 'string directory "lab-script.lisp")))
+    (write-file-string script (format nil "~?~%~A~%" *lab-preamble* (list directory) forms))
+    (multiple-value-bind (output timed-out) (run-lisp-script script :timeout timeout)
+      (when timed-out (error "The experiment did not finish."))
+      (result-lines output))))
+
+(defun lines (&rest strings)
+  "STRINGS joined, one per line."
+  (format nil "~{~A~%~}" strings))
+```
+
+A laboratory is only useful if it can report bad news. These checks make sure it does:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+#+sbcl
+(deftest test-24-the-laboratory-reports-problems
+  (call-with-lab
+   (list (cons "good.lisp" (lines "(defun fine () 1)"))
+         (cons "warns.lisp" (lines "(defun bad () (+ 1 \"a\"))")))
+   (lambda (directory)
+     (check (equal (lab-run directory "(emit (lab-compile \"good\")) (emit (lab-compile \"warns\"))")
+                   '((nil nil) (t t))))
+     (check (signals simple-error (lab-run directory "(loop)" :timeout 2))))))
+
+(deftest test-24-lines
+  (check (string= (lines "a" "b") (format nil "a~%b~%")))
+  (check (string= (lines) "")))
+```
+
+## 24.8 What a definer does while the file is compiled
+
+After each definition, the file below records what the compiler knows *at that moment*:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *definers-source*
+  (lines
+   "(defmacro note-now (tag &rest forms)"
+   "  `(eval-when (:compile-toplevel) (push (list ,tag ,@forms) cl-user::*log*)))"
+   "(defun f1 () 1)                  (note-now :defun (fboundp 'f1))"
+   "(defmacro m1 () 1)               (note-now :defmacro (and (macro-function 'm1) t))"
+   "(defvar *v1* 5)                  (note-now :defvar (boundp '*v1*))"
+   "(defparameter *p1* 5)            (note-now :defparameter (boundp '*p1*))"
+   "(defconstant +c1+ 7)             (note-now :defconstant (boundp '+c1+) (constantp '+c1+))"
+   "(defstruct s1 a)                 (note-now :defstruct (and (find-class 's1 nil) t)"
+   "                                            (fboundp 'make-s1) (fboundp 's1-a))"
+   "(deftype ty1 () 'integer)        (note-now :deftype (typep 1 'ty1))"
+   "(defclass c1 () ())              (note-now :defclass (and (find-class 'c1 nil) t)"
+   "                                            (and (ignore-errors (make-instance 'c1)) t))"
+   "(define-condition e1 (error) ()) (note-now :define-condition (and (find-class 'e1 nil) t))"
+   "(define-compiler-macro f1 () 2)  (note-now :compiler-macro (and (compiler-macro-function 'f1) t))"
+   "(declaim (inline f2))            (defun f2 () 1) (note-now :inline (fboundp 'f2))"
+   "(defpackage :pk1 (:use :cl))     (note-now :defpackage (and (find-package :pk1) t))"
+   "(defgeneric gf1 (x))             (note-now :defgeneric (fboundp 'gf1))"
+   "(defmethod gf1 ((x integer)) 1)  (note-now :defmethod (fboundp 'gf1))"
+   "(define-symbol-macro sm1 (+ 1 2)) (note-now :symbol-macro (macroexpand 'sm1))"
+   "(defsetf acc1 set-acc1)          (note-now :defsetf (and (get-setf-expansion '(acc1 x)) t))"
+   "(defun g () (eval-when (:compile-toplevel) (push :inside-defun cl-user::*log*)) 1)"
+   "(eval-when (:compile-toplevel) (push :last cl-user::*log*))"))
+
+#+sbcl
+(deftest test-24-what-definers-do-at-compile-time
+  (call-with-lab
+   (list (cons "defs.lisp" *definers-source*))
+   (lambda (directory)
+     (let ((results (lab-run directory "(emit (lab-compile \"defs\")) (emit (reverse cl-user::*log*))")))
+       (check (equal (first results) '(nil nil)))
+       (check (equal (second results)
+                     '((:defun nil)
+                       (:defmacro t)
+                       (:defvar nil)
+                       (:defparameter nil)
+                       (:defconstant t t)
+                       (:defstruct t nil nil)
+                       (:deftype t)
+                       (:defclass nil nil)
+                       (:define-condition t)
+                       (:compiler-macro t)
+                       (:inline nil)
+                       (:defpackage t)
+                       (:defgeneric nil)
+                       (:defmethod nil)
+                       (:symbol-macro (+ 1 2))
+                       (:defsetf t)
+                       :last)))))))
+```
+
+Read the table as SBCL 2.2.9 answered it:
+
+| Definer | Effect while compiling | Consequence |
+|---|---|---|
+| `defmacro`, `define-compiler-macro`, `deftype`, `define-symbol-macro`, `defsetf` | defined | usable by later forms of the same file |
+| `defconstant` | **evaluated**, and defined | later forms may use its value |
+| `defstruct`, `define-condition` | the type is known | the constructor and accessors are **not** callable yet |
+| `defpackage` | created | later `in-package` forms work |
+| `defun`, `defgeneric`, `defmethod` | only noted | not callable at compile time, though the compiler stops warning about it |
+| `defvar`, `defparameter` | the variable is known to be special | it has **no value** yet |
+| `defclass` | nothing visible | no class object yet |
+
+A `defun` *inside* another function is the last row of the experiment: the `eval-when` in the body of `g` never ran, because it is not at top level.
+
+The standard guarantees much less than SBCL did here. Do not rely on any entry beyond the first row: a macro that needs a function at expansion time needs `eval-when` (Chapter 16), and the same holds for variables, structures and constants. That is also the reason for the next section.
+
+## 24.9 Top-level forms
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *top-level-source*
+  (lines
+   "(in-package :cl-user)"
+   "(eval-when (:compile-toplevel) (push (list :before (package-name *package*)) cl-user::*log*))"
+   "(defpackage :pk2 (:use :cl))"
+   "(in-package :pk2)"
+   "(eval-when (:compile-toplevel) (push (list :after (package-name *package*)) cl-user::*log*))"
+   "(in-package :cl-user)"
+   "(let () (eval-when (:compile-toplevel) (push :in-let cl-user::*log*)))"
+   "(progn (eval-when (:compile-toplevel) (push :in-progn cl-user::*log*)))"
+   "(let () (defmacro m2 () 2))"
+   "(defun via-let () (m2))"
+   "(progn (defmacro m3 () 3))"
+   "(defun via-progn () (m3))"
+   "(locally (defmacro m4 () 4))"
+   "(defun via-locally () (m4))"
+   "(macrolet () (defmacro m5 () 5))"
+   "(defun via-macrolet () (m5))"))
+
+#+sbcl
+(deftest test-24-top-level-forms
+  (call-with-lab
+   (list (cons "top.lisp" *top-level-source*))
+   (lambda (directory)
+     (let ((results (lab-run directory
+                             (lines "(emit (lab-compile \"top\"))"
+                                    "(emit (reverse cl-user::*log*))"
+                                    "(lab-load \"top\")"
+                                    "(emit (mapcar (lambda (f)"
+                                    "               (handler-case (funcall f)"
+                                    "                 (undefined-function () :undefined-function)))"
+                                    "             '(via-let via-progn via-locally via-macrolet)))"))))
+       ;; no warning at all for the call of a macro that is not one
+       (check (equal (first results) '(nil nil)))
+       ;; IN-PACKAGE at top level changes *PACKAGE* while the file is compiled; the form
+       ;; inside LET did not run, the one inside PROGN did
+       (check (equal (second results)
+                     '((:before "COMMON-LISP-USER") (:after "PK2") :in-progn)))
+       ;; the macro defined inside LET was never defined for the rest of the file, so
+       ;; (M2) was compiled as a call of a function
+       (check (equal (third results) '(:undefined-function 3 4 5)))))))
+```
+
+The call `(m2)` raised no warning when the file was compiled: to the compiler it was a call of an unknown function. The failure appears only when the code runs. This is the rule to remember: **`defmacro` and its relatives help the rest of the file only at top level**.
+
+## 24.10 Three times for a value
+
+A value can be computed when the source is **read** (`#.`), when the file is **compiled** (in a macro), when the fasl is **loaded** (`load-time-value`), or each time the code **runs**. The experiment counts how often a counter is bumped.
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *times-source*
+  (lines
+   "(defun from-read () #.(next))"
+   "(defun from-load () (load-time-value (next)))"
+   "(defun from-call () (next))"
+   "(defparameter *table* (load-time-value (loop repeat 3 collect (next))))"))
+
+#+sbcl
+(deftest test-24-three-times
+  (call-with-lab
+   (list (cons "times.lisp" *times-source*))
+   (lambda (directory)
+     (let ((results
+             (lab-run directory
+                      (lines "(lab-compile \"times\")"
+                             "(emit (list :after-compile cl-user::*n*))"
+                             "(lab-load \"times\")"
+                             "(let ((n cl-user::*n*))"
+                             "  (emit (list :first-load n (from-read) (from-load) (from-call)"
+                             "              *table* cl-user::*n*)))"
+                             "(lab-load \"times\")"
+                             "(let ((n cl-user::*n*))"
+                             "  (emit (list :second-load n (from-read) (from-load) (from-call)"
+                             "              *table* cl-user::*n*)))"
+                             ";; the same file loaded as SOURCE, with the counter reset"
+                             "(setf cl-user::*n* 100)"
+                             "(lab-load-source \"times\")"
+                             "(let ((n cl-user::*n*))"
+                             "  (emit (list :source n (from-read) (from-load) (from-call)"
+                             "              *table* cl-user::*n*)))"
+                             ";; COMPILE and EVAL"
+                             "(setf cl-user::*n* 200)"
+                             "(let ((f (compile nil '(lambda () (load-time-value (next))))))"
+                             "  (emit (list :compile cl-user::*n* (funcall f) (funcall f))))"
+                             "(emit (list :eval (eval '(load-time-value (next))) cl-user::*n*))"))))
+       ;; reading ran #. once, while the file was compiled; LOAD-TIME-VALUE did not run
+       (check (equal (first results) '(:after-compile 1)))
+       ;; each load runs it again for the table and the one in FROM-LOAD (count 1 + 4 = 5);
+       ;; FROM-READ is a constant from the fasl; FROM-CALL runs at every call
+       (check (equal (second results) '(:first-load 5 1 2 6 (3 4 5) 6)))
+       (check (equal (third results) '(:second-load 10 1 7 11 (8 9 10) 11)))
+       ;; a source file: everything happens while it is loaded, in order
+       (check (equal (fourth results) '(:source 105 101 102 106 (103 104 105) 106)))
+       ;; COMPILE evaluates the form once, at compile time
+       (check (equal (fifth results) '(:compile 201 201 201)))
+       (check (equal (sixth results) '(:eval 202 202)))))))
+```
+
+| Mechanism | Computed | Runs again when the fasl is loaded again? |
+|---|---|---|
+| `#.form` | while **reading** | no: the value is in the fasl |
+| a macro computing a value | while **compiling** | no: the value is in the fasl |
+| `(load-time-value form)` | while **loading** the fasl | **yes** |
+| the form itself | each **call** | yes, at each call |
+
+Use `#.` rarely: it needs `*read-eval*` to be true (Chapter 11) and runs code in a reader. Use `load-time-value` for something that cannot live in a fasl: a hash table, an open handle, the address of a foreign symbol.
+
+## 24.11 Computing a table at compile time
+
+A table that never changes is worth computing once, at build time. Here is the lookup table of the CRC-32 checksum (the one used by zip and PNG): a polynomial division per entry, 256 entries, each used by every byte checksummed. The macro computes the vector while the file is compiled, and the vector becomes a **literal** in the fasl.
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defvar *crc-entries-computed* 0 "How many table entries have been computed.")
+
+  (defun crc-entry (n)
+    "The CRC-32 table entry for the byte N: eight steps of division by the polynomial."
+    (incf *crc-entries-computed*)
+    (let ((c n))
+      (dotimes (step 8 c)
+        (declare (ignorable step))
+        (setf c (if (logbitp 0 c)
+                    (logxor #xEDB88320 (ash c -1))
+                    (ash c -1)))))))
+
+(defmacro crc-table ()
+  "A literal vector of the 256 table entries, computed when the macro is expanded."
+  (make-array 256 :element-type '(unsigned-byte 32)
+                  :initial-contents (loop for n below 256 collect (crc-entry n))))
+
+(defun crc32 (octets)
+  "The CRC-32 of a sequence of bytes."
+  (let ((table (crc-table))
+        (crc #xFFFFFFFF))
+    (declare (type (simple-array (unsigned-byte 32) (256)) table)
+             (type (unsigned-byte 32) crc))
+    (map nil (lambda (byte)
+               (setf crc (logxor (aref table (logand (logxor crc byte) 255))
+                                 (ash crc -8))))
+         octets)
+    (logxor crc #xFFFFFFFF)))
+
+(defun crc32-string (string)
+  (crc32 (map 'vector #'char-code string)))
+
+(deftest test-24-crc32
+  ;; the published check value of CRC-32, and the first and last table entries
+  (check (eql (crc32-string "123456789") #xCBF43926))
+  (check (eql (crc32 #()) 0))
+  (check (eql (aref (crc-table) 1) #x77073096))
+  (check (eql (aref (crc-table) 255) #x2D02EF8D))
+  (check (eql (crc32 (vector 0)) #xD202EF8D))
+  (check (equalp (crc-table) (map 'vector #'crc-entry (loop for n below 256 collect n))))
+  ;; a one-bit change in the input changes the checksum
+  (check (/= (crc32-string "abc") (crc32-string "abd"))))
+```
+
+Two details. `(defvar ...)` is inside `eval-when`: without it the variable would be known to the compiler but have **no value** (section 24.8), and the first expansion would fail with an unbound variable. And the macro returns an object, not a form: a vector evaluates to itself.
+
+Now count, in a laboratory, who computes the table. The same code, with the counter of the laboratory:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *table-source*
+  (lines
+   "(eval-when (:compile-toplevel :load-toplevel :execute)"
+   "  (defun entry (n) (next) (let ((c n)) (dotimes (k 8 c) (setf c (if (logbitp 0 c) (logxor #xEDB88320 (ash c -1)) (ash c -1)))))))"
+   "(defmacro table ()"
+   "  (make-array 256 :element-type '(unsigned-byte 32)"
+   "                  :initial-contents (loop for n below 256 collect (entry n))))"
+   "(defun first-entries () (subseq (table) 0 3))"))
+
+#+sbcl
+(deftest test-24-table-computed-once
+  (call-with-lab
+   (list (cons "table.lisp" *table-source*))
+   (lambda (directory)
+     (let ((results (lab-run directory
+                             (lines "(lab-compile \"table\")"
+                                    "(emit (list :compiled cl-user::*n*))"
+                                    "(lab-load \"table\")"
+                                    "(emit (list :loaded cl-user::*n* (coerce (first-entries) 'list)))"))))
+       (check (equal (first results) '(:compiled 256)))
+       ;; loading the fasl computed nothing: the vector came out of the file
+       (check (equal (second results) '(:loaded 256 (0 #x77073096 #xEE0E612C))))))))
+```
+
+## 24.12 Compiler macros
+
+A function `raise` and a rewrite for calls whose exponent is a small literal:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defvar *compiler-macro-log* '() "The calls a compiler macro was asked about."))
+
+(defun raise (x n)
+  "X to the integer power N."
+  (expt x n))
+
+(define-compiler-macro raise (&whole form x n)
+  (push form *compiler-macro-log*)
+  (if (and (integerp n) (<= 1 n 4))
+      (let ((value (gensym "X")))
+        `(let ((,value ,x))                 ; X is evaluated once, before the product
+           (* ,@(loop repeat n collect value))))
+      form))                                ; decline: return the call itself
+```
+
+The variable is declared inside `eval-when` for the reason of section 24.8. My first version had a plain `defvar`, and it failed under ASDF: the compiler macro also runs on the *later calls of `raise` in this very file* (in the tests below), where the variable was known to be special and had **no value**. The ASDF build reported a warning from the compiler macro's expansion and refused the file; loading the source had hidden it. The mistake the chapter describes, made in the chapter.
+
+Three things to see. `&whole form` binds the entire call, so the macro can return it unchanged. The macro binds `x` to a **gensym** and uses it `n` times, the lesson of Chapter 17: a call `(raise (next) 3)` must call `next` once. And the macro **declines** (returns `form`) for anything it cannot rewrite, such as an exponent that is not a literal.
+
+How do we test something the compiler is allowed to ignore? Compile a call, and look at what the macro was asked:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defun compile-quietly-for-test (lambda-form)
+  (let ((*error-output* (make-broadcast-stream))
+        (*standard-output* (make-broadcast-stream)))
+    (compile nil lambda-form)))
+
+(defun compiler-macro-calls-for (lambda-form)
+  "Compile LAMBDA-FORM; return the calls the compiler macro of RAISE was asked about."
+  (setf *compiler-macro-log* '())
+  (compile-quietly-for-test lambda-form)
+  (reverse *compiler-macro-log*))
+
+(deftest test-24-compiler-macro-use
+  (let ((expected '((raise y 3))))
+    ;; a direct call is offered to the compiler macro
+    #+sbcl (check (equal (compiler-macro-calls-for '(lambda (y) (raise y 3))) expected))
+    ;; so is a call through FUNCALL of a function name; the macro receives the whole FUNCALL form
+    #+sbcl (check (equal (compiler-macro-calls-for '(lambda (y) (funcall #'raise y 3)))
+                         '((funcall #'raise y 3))))
+    ;; declined for an exponent that is not a literal: offered, and returned unchanged
+    #+sbcl (check (equal (compiler-macro-calls-for '(lambda (y n) (raise y n))) '((raise y n))))
+    ;; a NOTINLINE declaration, APPLY, and a function object are NOT offered
+    (check (null (compiler-macro-calls-for '(lambda (y) (declare (notinline raise)) (raise y 3)))))
+    (check (null (compiler-macro-calls-for '(lambda (y) (apply #'raise (list y 3))))))
+    (check (null (compiler-macro-calls-for '(lambda (y) (funcall (symbol-function 'raise) y 3)))))
+    (let ((expander (compiler-macro-function 'raise)))
+      ;; the expansion for a literal exponent is not the call
+      (check (not (equal (funcall expander '(raise y 3) nil) '(raise y 3))))
+      ;; and a declined call is returned EQ to the original
+      (let ((call '(raise y n)))
+        (check (eq (funcall expander call nil) call)))
+      (let ((call '(raise y 9)))
+        (check (eq (funcall expander call nil) call)))
+      (let ((call '(raise y 0)))
+        (check (eq (funcall expander call nil) call))))))
+```
+
+The last three checks use the macro function directly, because the compiler's decision is not part of the standard: **test what you can control** (the expansion) and **observe what you cannot** (whether the compiler asked).
+
+### The two promises, tested
+
+Compare the compiled call with the plain function, over many inputs, and count the evaluations of the argument:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defun compiled-raise (exponent)
+  "A compiled function of X whose body is (RAISE X EXPONENT), with the exponent a literal."
+  (compile-quietly-for-test `(lambda (x) (raise x ,exponent))))
+
+(defun gen-exact-number ()
+  (lambda (rng)
+    (if (zerop (random-below rng 2))
+        (- (random-below rng 2001) 1000)
+        (/ (- (random-below rng 201) 100) (1+ (random-below rng 50))))))
+
+(defun gen-double ()
+  (lambda (rng) (/ (random-below rng 1000000) 99991d0)))
+
+(defun evaluations-of-argument (function-form)
+  "How many times (CH17-NOTE :ARG 2) runs when FUNCTION-FORM, a lambda form, is applied to nothing."
+  (setf *ch17-trace* '())
+  (funcall (compile-quietly-for-test function-form))
+  (length *ch17-trace*))
+
+(deftest test-24-compiler-macro-promises
+  ;; 1. the same value, for exact numbers, for every exponent
+  (dolist (exponent '(0 1 2 3 4 5 9))
+    (let ((compiled (compiled-raise exponent)))
+      (check (for-all ((x (gen-exact-number)))
+               (eql (funcall compiled x) (raise x exponent))))))
+  ;; 2. the argument is evaluated once, whether or not the call was rewritten
+  (dolist (exponent '(1 3 4 7))
+    (check (eql (evaluations-of-argument
+                 `(lambda () (raise (ch17-note :arg 2) ,exponent)))
+                1)))
+  ;;    (and the generator does produce both integers and ratios)
+  (check (> (coverage-count (gen-exact-number) #'integerp) 50))
+  (check (> (coverage-count (gen-exact-number) (lambda (x) (typep x 'ratio))) 20))
+  (check (> (coverage-count (gen-double) (lambda (x) (/= x (ftruncate x)))) 150))
+  ;; 3. for double floats it is NOT the same value: x*x*x rounds twice, EXPT roughly once.
+  ;;    Some of 200 random numbers differ in the last bit.
+  (let ((compiled (compiled-raise 3))
+        (rng (make-rng 24))
+        (generator (gen-double))
+        (different 0))
+    (dotimes (i 200)
+      (let ((x (funcall generator rng)))
+        ;; the plain function, called through its function object so that the compiler
+        ;; macro is not applied to the call
+        (unless (= (funcall compiled x) (funcall (symbol-function 'raise) x 3))
+          (incf different))))
+    (check (> different 10))
+    (check (< different 200))))
+```
+
+The third test is the point of section 24.5. It does not show an error in SBCL; it shows that "same meaning" depends on the type of number, and that the compiler macro has silently made a choice. Whether that is acceptable is a design decision to document: say what the compiler macro promises (here: exact numbers), or decline when it cannot know.
+
+### What a broken compiler macro looks like
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defun cube-badly (x) (* x x x))
+
+(define-compiler-macro cube-badly (&whole form x)
+  (declare (ignore form))
+  `(* ,x ,x ,x))                             ; BUG: X is evaluated three times
+
+(deftest test-24-a-broken-compiler-macro-is-found-by-comparison
+  ;; the function called through its function object evaluates the argument once ...
+  (setf *ch17-trace* '())
+  (funcall (compile-quietly-for-test
+            '(lambda () (apply #'cube-badly (list (ch17-note :arg 2))))))
+  (check (eql (length *ch17-trace*) 1))
+  ;; ... the compiled call evaluates it three times
+  #+sbcl (check (eql (evaluations-of-argument '(lambda () (cube-badly (ch17-note :arg 2)))) 3))
+  ;; with the argument a variable, nobody can tell
+  (check (eql (funcall (compile-quietly-for-test '(lambda (x) (cube-badly x))) 3) 27)))
+```
+
+A compiler macro that evaluates its argument more than once passes every test whose arguments are variables or constants. **Test with arguments that have effects.**
+
+## 24.13 Constants and `defconstant`
+
+`defconstant` is evaluated at compile time (the table above), and **again** when the fasl is loaded. The standard requires the two values to be `eql`. A number or a symbol is. A list or a string is not: each evaluation makes a new object.
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defun define-constant-source (form)
+  (lines (format nil "(defconstant +c+ ~A)" form)))
+
+(defmacro define-constant (name value &optional documentation)
+  "Like DEFCONSTANT, but a second evaluation keeps the value the constant already has."
+  `(defconstant ,name (if (boundp ',name) (symbol-value ',name) ,value)
+     ,@(when documentation (list documentation))))
+
+#+sbcl
+(deftest test-24-defconstant
+  (call-with-lab
+   (list (cons "plain.lisp" (define-constant-source "(list 1 2)"))
+         (cons "number.lisp" (define-constant-source "42"))
+         (cons "safe.lisp" (lines "(defmacro define-constant (name value)"
+                                  "  `(defconstant ,name (if (boundp ',name) (symbol-value ',name) ,value)))"
+                                  "(define-constant +c+ (list 1 2))"
+                                  "(defun c () +c+)")))
+   (lambda (directory)
+     (flet ((attempt (name)
+              (lab-run directory
+                       (format nil "(emit (lab-compile ~S))
+(emit (handler-case (progn (lab-load ~S) :loaded)
+        (error (e) (symbol-name (type-of e)))))" name name))))
+       ;; a list: compiled and loaded in ONE image, the second evaluation is a different list
+       (check (equal (second (attempt "plain")) "DEFCONSTANT-UNEQL"))
+       ;; a number is eql to itself
+       (check (equal (second (attempt "number")) :loaded))
+       ;; the same fasl loaded in a FRESH image: no error, because nothing was defined before
+       (check (equal (lab-run directory "(emit (progn (lab-load \"plain\") :loaded))") '(:loaded)))
+       ;; the idiom: the second evaluation keeps the first value
+       (check (equal (second (attempt "safe")) :loaded)))))
+  ;; the macro in this image: evaluated twice, the same object
+  (eval '(define-constant +ch24-list+ (list 1 2)))
+  (let ((first-value (symbol-value '+ch24-list+)))
+    (eval '(define-constant +ch24-list+ (list 1 2)))
+    (check (eq first-value (symbol-value '+ch24-list+)))))
+```
+
+This is why a build that compiles and loads in one image (ASDF does) fails on a `defconstant` of a list, while a build in separate images does not. Three remedies: a **number or symbol** is fine; `define-constant` above keeps the first value; or `defparameter` with a name in the conventional style of a variable, which promises nothing to the compiler.
+
+## 24.14 Where is my file? A path baked in at compile time
+
+`*compile-file-truename*` is bound while a file is **compiled**; `*load-truename*` while a file is **loaded** (source or fasl). Code that wants the directory of its own file must decide which it means:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *where-source*
+  (lines
+   "(defparameter *at-read* #.(directory-namestring (or *compile-file-truename* *load-truename*)))"
+   "(defparameter *at-load* (directory-namestring *load-truename*))"
+   "(defparameter *compile-name-at-load* *compile-file-truename*)"))
+
+#+sbcl
+(deftest test-24-where-am-i
+  (call-with-lab
+   (list (cons "where.lisp" *where-source*))
+   (lambda (directory)
+     (let ((results (lab-run directory
+                             (lines "(lab-compile \"where\" \"other/where\")"
+                                    "(lab-load \"other/where\")"
+                                    "(emit (list (string= *at-read* cl-user::*lab-directory*)"
+                                    "            (string= *at-load*"
+                                    "                     (concatenate 'string cl-user::*lab-directory* \"other/\"))"
+                                    "            *compile-name-at-load*))"))))
+       ;; compiled in DIRECTORY, loaded from DIRECTORY/other/
+       (check (equal (first results) '(t t nil)))))))
+```
+
+The fasl was built in one place and loaded from another, and the two variables disagree. A fasl moved after compilation (a distribution, an installed library) keeps the **build** directory in `*at-read*`. Use the load-time one for locating data files next to the code.
+
+## 24.15 What a file does to the compiler's settings
+
+`(declaim (optimize (safety 0)))` in a file changes the compiler's policy. Does it leak into other files? The standard leaves this open. In SBCL 2.2.9 the policy was restored when the file's compilation or loading ended:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+#+sbcl
+(deftest test-24-declaim-does-not-leak
+  (call-with-lab
+   (list (cons "unsafe.lisp" (lines "(declaim (optimize (safety 0)))"))
+         (cons "typed.lisp" (lines "(defun typed (x) (declare (fixnum x)) 1)")))
+   (lambda (directory)
+     (let ((results
+             (lab-run directory
+                      (lines "(lab-compile \"unsafe\")"
+                             "(lab-compile \"typed\")"
+                             "(lab-load \"typed\")"
+                             "(emit (handler-case (typed \"not a number\") (type-error () :checked)))"
+                             "(lab-load-source \"unsafe\")"
+                             "(lab-compile \"typed\")"
+                             "(lab-load \"typed\")"
+                             "(emit (handler-case (typed \"not a number\") (type-error () :checked)))"))))
+       (check (equal results '(:checked :checked)))))))
+```
+
+Still, a library should state the policy it needs with a local `(declare (optimize ...))` where it matters, and not rely on what a global `declaim` does or does not do in another implementation.
+
+## 24.16 Literals
+
+A literal object in code, a quoted list or a string, is part of the program. Changing it has **undefined** consequences (Chapter 13). The file compiler may also **merge** equal literals of one file into one object. In SBCL 2.2.9:
+
+```lisp
+;;; [tested] lisp/ch24-compile-time.lisp
+(defparameter *literals-source*
+  (lines "(defun one () '(1 2))"
+         "(defun two () '(1 2))"
+         "(defun three () (list 1 2))"
+         "(defun four () (list 1 2))"))
+
+#+sbcl
+(deftest test-24-literals
+  (call-with-lab
+   (list (cons "lits.lisp" *literals-source*))
+   (lambda (directory)
+     (let ((results (lab-run directory
+                             (lines "(lab-compile \"lits\")"
+                                    "(lab-load \"lits\")"
+                                    "(emit (list (eq (one) (two)) (eq (three) (four))))"
+                                    "(lab-load-source \"lits\")"
+                                    "(emit (list (eq (one) (two)) (eq (three) (four))))"))))
+       ;; after COMPILE-FILE the two equal literals are one object; calls to LIST always make new lists
+       (check (equal results '((t nil) (nil nil))))))))
+```
+
+So `(setf (car (one)) 9)` can change the result of `(two)`, in one build and not in another. Treat literals as constants. If you need a mutable list, make one with `list` or `copy-list`.
+
+## 24.17 Correctness
+
+The compile-time facts of this chapter are **observations of one implementation**, each tested by running it. The two general arguments are those of 24.5: a rewrite is correct if it preserves value, effects and the order and number of evaluations, and **declining is always correct**. A table computed by a macro is correct if the macro computes the same function as the code it replaces: `test-24-crc32` compares the literal table with the function that computed it and checks the published check value.
+
+## 24.18 Complexity
+
+Compile-time computation moves cost from every load or call to the build, once. The CRC table costs 256 × 8 steps at build, and nothing when the program starts (the laboratory counted: 256 entries at compile, none at load). A compiler macro removes a function call and, for `raise`, a generic power: it changes constants, not the order of growth. These statements are read from the code; the timings of Chapter 21 would be the way to measure the difference.
+
+## 24.19 Practical applications
+
+Checksum and encoding tables; precomputed constants; embedding small resources; specialized code for calls with literal arguments (string operations with a constant pattern, small integer powers, `format` with a constant control string, which the standard `formatter` does by hand); build-time checks (Chapter 17).
+
+## 24.20 Alternatives and comparisons
+
+| Need | Use |
+|---|---|
+| a value from a computation, fixed at build time | a macro returning it (a literal) |
+| a value from a computation that cannot be dumped in a file | `load-time-value` |
+| a faster call, same function | `(declaim (inline f))` first; a compiler macro when inlining is not enough |
+| a function called with known arguments rewritten | compiler macro |
+| new syntax | a macro (Chapter 16) |
+| an optimization the compiler already makes | nothing: measure first (Chapter 21) |
+
+`inline` copies the whole function body and lets the compiler optimize it with the actual argument types. A compiler macro rewrites by a rule **you** wrote, which can be better (it knows the *meaning* of the literal) and can be wrong (Section 24.12).
+
+## 24.21 Common mistakes
+
+* **A helper or variable used by a macro without `eval-when`** (Chapter 16; here the variable of the CRC table).
+* **A definition inside `let` expected to serve later forms** (tested).
+* **A compiler macro that repeats an argument** (tested).
+* **A compiler macro that changes float results** without saying so (tested).
+* **Testing a compiler macro only through the compiler**, which may ignore it: call the expander too (tested).
+* **`defconstant` of a list or string** (tested).
+* **A path taken at read time or compile time** for something that moves (tested).
+* **Modifying a literal** (tested: the literals are shared in a fasl).
+* **Relying on a compile-time effect the standard does not promise.**
+
+## 24.22 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `crc-table`, `define-constant` | **Macros needed**: one computes at expansion, one controls how its argument is used. |
+| `crc32`, `raise` | **Functions**; the compiler macro is an optimization only. |
+| `define-compiler-macro` | Justified only for a measured need, with tests of both promises. |
+| `load-time-value`, `#.` | Special operator and reader macro: use sparingly. |
+
+## 24.23 Exercises
+
+1. **(Beginner)** Write `define-constant` for the case where the first value must be kept, as above, but also *document* the behavior: show with a test that the macro keeps the value even if the second form would produce a different one.
+2. **(Beginner)** Write `compile-time-value`: `(compile-time-value form)` evaluates `form` once, while the macro expands, and inserts the result. A list or symbol result must not be evaluated again.
+3. **(Intermediate)** Write a function `starts-with (string prefix)` and a compiler macro that, for a literal string prefix, computes its length at compile time. Compare with the function on random strings.
+4. **(Intermediate)** Write `compiler-macro-declines-p (call)`: does the compiler macro of the call's operator return the call itself?
+5. **(Intermediate)** Write `embed-file (path)`: a macro that inserts the contents of a file, read at compile time, as a string. Why does a fasl not notice when the file changes?
+6. **(Intermediate)** Show by experiment that a `defvar` at top level makes a later `let` of the same variable a *dynamic* binding in the same file, and that a `defvar` inside `let` does not.
+7. **(Advanced)** Write `fold-constants`, a function from a form to a form that evaluates, while expanding, every call of `+`, `-` or `*` whose arguments are all numbers, recursively. A division, or anything that signals an error, must be left alone. Test it against `eval` on random expressions.
+8. **(Advanced)** Extend 24.16 to string literals: are two equal strings, in one function or in two, the same object after `compile-file`, after `load` of source, and after `compile`?
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 24.24 Further reading
+
+* *Common Lisp HyperSpec*: sections 3.2 (Compilation, especially 3.2.2.2 minimal compilation and 3.2.3 processing of top-level forms), `eval-when`, `define-compiler-macro`, `load-time-value`, `defconstant`.
+* *SBCL User Manual*: the compiler, and the effect of declarations on compilation.
+* Pitman, K. "Special Forms in Lisp." *Conference Record of the 1980 LISP Conference.*
+
+## 24.25 Chapter summary
+
+* A definer's compile-time effect is implementation-dependent beyond a few cases; a macro's helpers, variables and constants need `eval-when`.
+* Definitions help the rest of a file only at top level.
+* A value can be computed at read, compile, load or run time; a table that never changes belongs at compile time.
+* A compiler macro may be ignored, must preserve the meaning, must not repeat an argument, and should decline what it cannot rewrite. Test the expander and, separately, the compiler's use of it, with arguments that have effects.
+* `defconstant` of a non-`eql` value fails when a build compiles and loads in one image.
+* Paths and literals fixed at compile time stay fixed.
+
+---
+
+
+# Chapter 25: The Type System and Declarations
+
+## 25.1 Learning objectives
+
+* read and write **type specifiers**, and define new ones with `deftype`;
+* explain types as **sets of objects**, and test that view against `typep` and `subtypep`;
+* interpret the two answers of `subtypep`, and know why `satisfies` makes the second one `nil`;
+* tell declarations (`declare`, `the`, `ftype`) from checks, and say what SBCL does with each at the default safety level;
+* check a value once, at a boundary, before promising its type to the compiler;
+* know which containers check types (structures, specialized arrays) and which do not (class slots);
+* use `coerce` and `typecase` without surprises.
+
+## 25.2 Motivation
+
+Common Lisp is dynamically typed: every *object* carries its type, and a variable can hold anything. Yet the language has a rich type language, used for three purposes: **documentation** (what a function expects), **checking** (`check-type`, `typecase`, errors signaled by built-in operations) and **compiler hints** (declarations that let the compiler choose faster code and find mistakes). This chapter separates the three, because they are the source of most confusion: a declaration is *not* a check.
+
+## 25.3 Intuitive explanation
+
+A type is a **collection of objects**. `integer` is the collection of all integers, `(integer 0 9)` a smaller collection inside it, `(or integer string)` the union of two collections. `typep` asks "is this object in that collection?" and `subtypep` asks "is every object of the first collection also in the second?".
+
+```mermaid
+flowchart TD
+    T["T: every object"] --> N["number"]
+    T --> S["sequence"]
+    N --> I["integer"]
+    I --> F["fixnum"]
+    I --> B["bignum"]
+    I --> R["(integer 0 9)"]
+    S --> L["list"]
+    S --> V["vector"]
+    L --> NIL2["null"]
+    NIL["NIL: no object"]
+```
+
+A declaration is a **promise** from you to the compiler that the objects at some point will be in some collection. The compiler may rely on the promise to generate code that is only correct if it is kept.
+
+## 25.4 Formal definition
+
+A **type specifier** is a symbol or list that denotes a type. A **type** is a set of objects; `t` is the set of all objects and `nil` the empty set. For types *A*, *B*:
+
+* `(typep x A)` is true iff *x ∈ A*.
+* `(subtypep A B)` returns two values. The second says whether the first is **certain**: `(values t t)` means *A ⊆ B*, `(values nil t)` means *A ⊄ B*, `(values nil nil)` means "I cannot tell".
+* `(or A B)` is *A ∪ B*, `(and A B)` is *A ∩ B*, `(not A)` is the complement of *A* in the set of all objects. `(member x y)` is the set of those objects, compared with `eql`; `(eql x)` is the set with one element.
+* Two types are **equivalent** if each is a subtype of the other.
+
+## 25.5 Mathematical foundations: the Boolean algebra of types
+
+With union, intersection and complement, the types form a **Boolean algebra** whose top is `t` and whose bottom is `nil`. All its laws hold: commutativity, associativity, distributivity, the laws *A ∪ ¬A = t* and *A ∩ ¬A = ∅*, and De Morgan's laws *¬(A ∪ B) = ¬A ∩ ¬B*. Subtyping is the inclusion order, and *A ⊆ B* iff *A ∩ ¬B = ∅*. That last equation turns a question about two types into a question about **emptiness** of one type.
+
+**Theorem (a canonical form for integer types).** *A set of integers that is a finite union of intervals has exactly one description as a list of intervals that are sorted, non-empty, and neither overlapping nor adjacent.* *Proof sketch.* Any such set splits into its maximal runs of consecutive integers (with the two infinite ends allowed), and those runs are the intervals of the canonical list. Two descriptions of the same set have the same maximal runs, so they coincide. ∎ So equivalence of two such types is equality of their canonical lists, and the complement, union and intersection are operations on lists.
+
+**`satisfies` leaves the algebra.** A predicate can be an arbitrary program, so whether *two* `satisfies` types overlap, or whether one is empty, is a question about programs and cannot be answered in general (Part X). That is why `subtypep` is allowed, and sometimes forced, to answer "cannot tell".
+
+## 25.6 How it works: pseudocode
+
+```text
+normalize(intervals):
+    drop the empty ones; sort by low end
+    for each interval in order:
+        if it overlaps or touches the last kept one: extend the last one
+        else: keep it
+
+complement(intervals):             intervals normalized
+    next := -infinity
+    for each interval (low, high):
+        if next < low: emit (next, low - 1)
+        next := high + 1
+    if the last high is not +infinity: emit (next, +infinity)
+
+intersect(a, b) = complement(union(complement(a), complement(b)))    De Morgan
+subtype(a, b)   = (intersect(a, complement(b)) is empty)
+```
+
+## 25.7 Common Lisp implementation: types as sets of integers
+
+Here is the algebra for the part of the type language that describes integers: `integer`, `(integer lo hi)` with `*` for an open end, `bit`, `unsigned-byte`, `(mod n)`, `(member ...)`, `(eql n)`, `or`, `and`, `not`, `t` and `nil`. In this model the universe is **the integers**, so `t` means "all integers" and `(not X)` the integers outside `X`.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(in-package :cs)
+
+(defun bound<= (a b)
+  "Order on integers extended with :-INF and :+INF."
+  (cond ((eq a :-inf) t)
+        ((eq b :+inf) t)
+        ((eq a :+inf) nil)
+        ((eq b :-inf) nil)
+        (t (<= a b))))
+
+(defun bound< (a b) (and (bound<= a b) (not (bound<= b a))))
+(defun bound-max (a b) (if (bound<= a b) b a))
+(defun bound-successor (b) (if (integerp b) (1+ b) b))
+(defun bound-predecessor (b) (if (integerp b) (1- b) b))
+
+(defparameter *all-integers* '((:-inf . :+inf)))
+
+(defun normalize-intervals (intervals)
+  "The canonical list for the union of INTERVALS: no empty interval, sorted, with overlapping
+or adjacent ones merged. The argument is not modified (SORT works on a copy)."
+  (let ((sorted (sort (remove-if-not (lambda (i) (bound<= (car i) (cdr i))) intervals)
+                      #'bound< :key #'car))
+        (result '()))
+    (dolist (interval sorted (nreverse result))
+      (let ((previous (first result)))
+        (if (and previous (bound<= (car interval) (bound-successor (cdr previous))))
+            (setf (cdr previous) (bound-max (cdr previous) (cdr interval)))
+            (push (cons (car interval) (cdr interval)) result))))))
+
+(defun complement-intervals (intervals)
+  "The integers not in INTERVALS, which must be canonical."
+  (let ((result '())
+        (next :-inf))
+    (dolist (interval intervals)
+      (when (bound< next (car interval))
+        (push (cons next (bound-predecessor (car interval))) result))
+      (setf next (bound-successor (cdr interval))))
+    (unless (and intervals (eq (cdr (car (last intervals))) :+inf))
+      (push (cons next :+inf) result))
+    (nreverse result)))
+
+(defun union-intervals (a b)
+  (normalize-intervals (append a b)))
+
+(defun intersect-intervals (a b)
+  (complement-intervals
+   (union-intervals (complement-intervals a) (complement-intervals b))))
+
+(defun interval-member-p (n intervals)
+  (and (some (lambda (i) (and (bound<= (car i) n) (bound<= n (cdr i)))) intervals) t))
+
+(defun spec-bound (x default)
+  (if (or (null x) (eq x '*)) default x))
+
+(defun type-intervals (spec)
+  "The canonical intervals of the integers in the type SPEC, in the fragment described above."
+  (cond ((eq spec 'integer) *all-integers*)
+        ((eq spec 't) *all-integers*)
+        ((eq spec 'bit) (list (cons 0 1)))
+        ((eq spec 'unsigned-byte) (list (cons 0 :+inf)))
+        ((null spec) '())
+        ((atom spec) (error "TYPE-INTERVALS: unknown type ~S" spec))
+        (t (destructuring-bind (operator &rest arguments) spec
+             (ecase operator
+               (integer (normalize-intervals
+                         (list (cons (spec-bound (first arguments) :-inf)
+                                     (spec-bound (second arguments) :+inf)))))
+               (mod (normalize-intervals (list (cons 0 (1- (first arguments))))))
+               (member (normalize-intervals
+                        (loop for x in arguments when (integerp x) collect (cons x x))))
+               (eql (type-intervals `(member ,(first arguments))))
+               (or (reduce #'union-intervals (mapcar #'type-intervals arguments)
+                           :initial-value '()))
+               (and (reduce #'intersect-intervals (mapcar #'type-intervals arguments)
+                            :initial-value *all-integers*))
+               (not (complement-intervals (type-intervals (first arguments)))))))))
+
+(defun integer-type-subtype-p (a b)
+  "A is a subtype of B: A and not B is empty (Section 25.5)."
+  (null (type-intervals `(and ,a (not ,b)))))
+
+(defun integer-types-equivalent-p (a b)
+  (equal (type-intervals a) (type-intervals b)))
+```
+
+Tests of the operations alone, then against the language itself. For the comparison every specifier is wrapped as `(and integer SPEC)`, so that Lisp's `(not X)`, which includes strings and symbols, means the same as the model's.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defun gen-integer-type-spec (&optional (depth 3))
+  "A random type specifier of the fragment: ranges, MEMBER, BIT, MOD, combined by OR, AND, NOT."
+  (labels ((leaf (rng)
+             (let ((lo (- (random-below rng 13) 6))
+                   (width (random-below rng 8)))
+               (ecase (random-below rng 7)
+                 (0 `(integer ,lo ,(+ lo width)))
+                 (1 `(integer * ,(+ lo width)))
+                 (2 `(integer ,lo *))
+                 (3 `(member ,lo ,(+ lo width) ,(- lo)))
+                 (4 'bit)
+                 (5 `(mod ,(1+ width)))
+                 (6 `(eql ,lo)))))
+           (spec (rng depth)
+             (if (or (zerop depth) (zerop (random-below rng 3)))
+                 (leaf rng)
+                 (ecase (random-below rng 3)
+                   (0 `(or ,(spec rng (1- depth)) ,(spec rng (1- depth))))
+                   (1 `(and ,(spec rng (1- depth)) ,(spec rng (1- depth))))
+                   (2 `(not ,(spec rng (1- depth))))))))
+    (lambda (rng) (spec rng depth))))
+
+(defun integer-only (spec) `(and integer ,spec))
+
+(defun gen-type-pair ()
+  "Two specifiers; one time in three the second is a rewriting of the first that means the same."
+  (let ((generator (gen-integer-type-spec)))
+    (lambda (rng)
+      (let ((a (funcall generator rng)))
+        (list a
+              (case (random-below rng 3)
+                (0 `(not (not ,a)))
+                (1 `(not (or (not ,a) (not ,a))))
+                (t (funcall generator rng))))))))
+
+(deftest test-25-interval-operations
+  (check (equal (normalize-intervals '((5 . 7) (1 . 3) (4 . 4))) '((1 . 7))))
+  (check (equal (normalize-intervals '((1 . 2) (5 . 6))) '((1 . 2) (5 . 6))))
+  (check (null (normalize-intervals '((3 . 1)))))
+  (check (equal (normalize-intervals '((:-inf . 2) (0 . :+inf))) *all-integers*))
+  (check (equal (complement-intervals '((1 . 3))) '((:-inf . 0) (4 . :+inf))))
+  (check (equal (complement-intervals '()) *all-integers*))
+  (check (null (complement-intervals *all-integers*)))
+  (check (equal (complement-intervals '((:-inf . 2) (5 . :+inf))) '((3 . 4))))
+  (check (equal (intersect-intervals '((1 . 5)) '((3 . 9))) '((3 . 5))))
+  ;; the atoms and the forms the random generator does not produce
+  (check (equal (type-intervals 'unsigned-byte) '((0 . :+inf))))
+  (check (equal (type-intervals 'integer) *all-integers*))
+  (check (equal (type-intervals 't) *all-integers*))
+  (check (null (type-intervals nil)))
+  (check (equal (type-intervals '(integer)) *all-integers*))
+  (check (equal (type-intervals '(eql 4)) '((4 . 4))))
+  (check (equal (type-intervals '(mod 3)) '((0 . 2))))
+  (check (equal (type-intervals '(member 1 :a 2.5 3)) '((1 . 1) (3 . 3))))   ; only integers count
+  (check (equal (type-intervals '(not (member 1 :a))) '((:-inf . 0) (2 . :+inf))))
+  (check (signals error (type-intervals 'string)))
+  (check (null (intersect-intervals '((1 . 2)) '((4 . 5)))))
+  (let ((input (list (cons 5 7) (cons 1 3))))
+    (normalize-intervals input)
+    (check (equal input '((5 . 7) (1 . 3)))))              ; the argument is not modified
+  (check (for-all ((spec (gen-integer-type-spec)))
+           (let ((intervals (type-intervals spec)))
+             (equal (complement-intervals (complement-intervals intervals)) intervals)))))
+
+(deftest test-25-model-agrees-with-the-language
+  ;; membership: the intervals contain exactly the integers that TYPEP accepts
+  (check (for-all ((spec (gen-integer-type-spec)))
+           (let ((intervals (type-intervals spec))
+                 (wrapped (integer-only spec)))
+             (loop for n from -12 to 12
+                   always (eq (interval-member-p n intervals) (and (typep n wrapped) t))))))
+  ;; inclusion: SUBTYPEP answers, with certainty, what the model computes
+  (check (for-all ((pair (gen-type-pair)))
+           (destructuring-bind (a b) pair
+             (multiple-value-bind (answer certain)
+                 (subtypep (integer-only a) (integer-only b))
+               (and certain
+                    (eq (and answer t) (integer-type-subtype-p a b)))))))
+  ;; equivalence: equal canonical lists exactly when the types are subtypes of each other
+  (check (for-all ((pair (gen-type-pair)))
+           (destructuring-bind (a b) pair
+             (eq (integer-types-equivalent-p a b)
+                 (and (subtypep (integer-only a) (integer-only b))
+                      (subtypep (integer-only b) (integer-only a))
+                      t)))))
+  ;; the pairs are not all alike
+  (flet ((count-of (predicate) (coverage-count (gen-type-pair) predicate :trials 300)))
+    (check (> (count-of (lambda (p) (integer-types-equivalent-p (first p) (second p)))) 60))
+    (check (> (count-of (lambda (p) (and (integer-type-subtype-p (first p) (second p))
+                                         (not (integer-types-equivalent-p (first p) (second p)))))) 15))
+    (check (> (count-of (lambda (p) (not (integer-type-subtype-p (first p) (second p))))) 60))
+    (check (> (count-of (lambda (p) (null (type-intervals (first p))))) 5)))
+  ;; every construct of the fragment occurs in the random types
+  (dolist (word '(member eql mod bit * or and not))
+    (check (> (coverage-count (gen-integer-type-spec)
+                              (lambda (spec) (plusp (count-in-tree word spec)))
+                              :trials 300)
+              30))))
+```
+
+The model and the implementation agree on every pair generated, and SBCL's answer is always *certain* for this fragment. For types built from `satisfies` it cannot be.
+
+## 25.8 Reading `subtypep`
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defun subtype-answer (a b)
+  "The two values of (SUBTYPEP A B) as a list."
+  (multiple-value-list (subtypep a b)))
+
+(deftest test-25-subtypep-answers
+  (check (equal (subtype-answer '(integer 1 5) '(integer 0 10)) '(t t)))
+  (check (equal (subtype-answer 'integer 'fixnum) '(nil t)))              ; a certain NO
+  (check (equal (subtype-answer '(satisfies evenp) 'integer) '(nil nil))) ; "cannot tell"
+  (check (equal (subtype-answer 'list '(or cons null)) '(t t)))
+  (check (equal (subtype-answer '(and integer (not fixnum)) 'bignum) '(t t)))
+  (check (equal (subtype-answer nil 'fixnum) '(t t)))                     ; the empty type
+  (check (equal (subtype-answer 'fixnum t) '(t t)))
+  (check (equal (subtype-answer '(and) t) '(t t)))                        ; (AND) is T
+  (check (equal (subtype-answer '(or) nil) '(t t)))                       ; (OR) is NIL
+  (check (equal (subtype-answer '(member 1 2) '(integer 0 5)) '(t t)))
+  (check (equal (subtype-answer '(eql 5) '(integer 5 5)) '(t t)))
+  (check (equal (subtype-answer '(cons integer) '(cons number)) '(t t)))
+  (check (equal (subtype-answer 'keyword 'symbol) '(t t)))
+  (check (equal (subtype-answer 'null 'list) '(t t)))
+  (check (equal (subtype-answer 'boolean '(member t nil)) '(t t)))
+  (check (equal (subtype-answer '(integer 0 10) '(not (integer 11 *))) '(t t)))
+  ;; SBCL recognizes some predicates (this is an observation, not a promise of the standard)
+  #+sbcl (check (equal (subtype-answer 'integer '(satisfies integerp)) '(t t)))
+  ;; a MEMBER compares with EQL: 5 and 5.0 are different objects, and so are 0.0 and -0.0
+  (check (typep 5 '(eql 5)))
+  (check (not (typep 5.0 '(member 5))))
+  (check (not (typep -0.0 '(member 0.0))))
+  ;; a type is also a type of nothing at all, and of everything
+  (check (not (typep 1 nil)))
+  (check (typep 1 '(and)))
+  (check (typep nil 'boolean))
+  (check (and (typep nil 'list) (typep nil 'symbol) (typep nil 'atom))))
+```
+
+**`type-of` is not a test.** It returns *a* type of the object, and which one is up to the implementation: SBCL answers `bit` for `1` and `(integer 0 4611686018427387903)` for `10`, never `fixnum`. To ask a question, use `typep`:
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(deftest test-25-type-of-is-not-a-test
+  (dolist (object (list 1 10 1000 1.5 1.5d0 "a" nil 'a :k #\a '(1) #(1) 1/2))
+    (check (typep object (type-of object)))
+    (check (typep object t)))
+  #+sbcl (check (not (eq (type-of 10) 'fixnum)))
+  #+sbcl (check (eq (type-of 1) 'bit))
+  (check (subtypep (type-of 10) 'integer)))
+```
+
+### Defining types
+
+`deftype` defines an abbreviation: a function from its arguments to another type specifier, run when the type is used.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(deftype ch25-small (&optional (limit 10))
+  "Integers from 0 to LIMIT."
+  `(integer 0 ,limit))
+
+(defun list-of-integers-p (object)
+  (and (listp object) (every #'integerp object)))
+
+(deftype ch25-integer-list ()
+  '(satisfies list-of-integers-p))
+
+(deftest test-25-deftype
+  (check (typep 5 'ch25-small))
+  (check (not (typep 11 'ch25-small)))
+  (check (typep 11 '(ch25-small 20)))
+  (check (equal (subtype-answer '(ch25-small 3) '(ch25-small)) '(t t)))
+  #+sbcl (check (equal (sb-ext:typexpand-1 '(ch25-small 7)) '(integer 0 7)))
+  ;; SATISFIES: it works for TYPEP ...
+  (check (typep '(1 2 3) 'ch25-integer-list))
+  (check (not (typep '(1 "a") 'ch25-integer-list)))
+  ;; ... but the compiler cannot reason about it: the answer is "cannot tell"
+  (check (equal (subtype-answer 'ch25-integer-list 'list) '(nil nil)))
+  ;; a SATISFIES type must name a global function, not a lambda
+  (check (signals error
+           (let ((*error-output* (make-broadcast-stream)))
+             (eval '(typep 1 '(satisfies (lambda (x) t))))))))
+```
+
+There is no way to write "list of integers" as a `deftype` over the standard types: the element type of a list is not part of the type `list`. `(satisfies ...)` is the only way, and it costs everything the compiler could know (Exercise 3).
+
+## 25.9 Declarations are promises
+
+Four ways to say something about a type:
+
+| Form | Says | Scope |
+|---|---|---|
+| `(declare (type fixnum x))` | the variable always holds a fixnum | the binding |
+| `(the fixnum expression)` | the value of this expression is a fixnum | one expression |
+| `(declaim (ftype (function (fixnum) fixnum) f))` | what `f` takes and returns | global |
+| `(declaim (type fixnum *counter*))` | what a global variable holds | global |
+
+None of them *checks* anything according to the standard: they are statements the compiler may believe. What a particular compiler does depends on the **safety** setting, which runs from 0 (trust everything) to 3. Here is what SBCL 2.2.9 did at its default level, and at `(safety 0)`.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defun compiled (lambda-form)
+  (compile-quietly-for-test lambda-form))
+
+(defun compile-flags (lambda-form)
+  "Whether compiling LAMBDA-FORM gave a warning, and whether it counted as a failure."
+  (let ((*error-output* (make-broadcast-stream))
+        (*standard-output* (make-broadcast-stream)))
+    (multiple-value-bind (function warnings failure) (compile nil lambda-form)
+      (declare (ignore function))
+      (list (and warnings t) (and failure t)))))
+
+(deftest test-25-declarations
+  ;; checked at the default safety level
+  #+sbcl
+  (check (signals type-error
+           (funcall (compiled '(lambda (x) (declare (fixnum x)) 1)) (ch18-opaque "s"))))
+  ;; at safety 0 the promise is believed: no check (the argument is not used, so nothing breaks)
+  #+sbcl
+  (check (eql (funcall (compiled '(lambda (x) (declare (fixnum x) (optimize (safety 0))) 1))
+                       (ch18-opaque "s"))
+              1))
+  ;; declaring FIXNUM does not make arithmetic wrap around: the sum is an integer
+  (check (eql (funcall (compiled '(lambda (x) (declare (fixnum x)) (+ x 1))) most-positive-fixnum)
+              (1+ most-positive-fixnum)))
+  ;; THE is a promise about a value, checked here at the default level
+  #+sbcl
+  (check (signals type-error
+           (funcall (compiled '(lambda (x) (declare (fixnum x)) (the fixnum (+ x 1))))
+                    most-positive-fixnum)))
+  (check (eql (funcall (compiled '(lambda (x) (declare (fixnum x)) (the fixnum (+ x 1)))) 41) 42)))
+```
+
+### What the compiler can tell you before the program runs
+
+A declaration that contradicts the code is a compile-time finding:
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(declaim (ftype (function (fixnum) fixnum) ch25-add-one))
+(defun ch25-add-one (x) (1+ x))
+
+(deftest test-25-compile-time-findings
+  ;; the declared type of X conflicts with the use of X as a sequence
+  #+sbcl (check (equal (compile-flags '(lambda (x) (declare (fixnum x)) (length x))) '(t t)))
+  (check (equal (compile-flags '(lambda (x) (declare (fixnum x)) (+ x 1))) '(nil nil)))
+  ;; a constant of the wrong type for a declared function
+  #+sbcl (check (equal (compile-flags '(lambda () (ch25-add-one "a"))) '(t t)))
+  (check (equal (compile-flags '(lambda () (ch25-add-one 1))) '(nil nil)))
+  ;; the compiler is not a prover: a test that can never be true is a mere note
+  #+sbcl (check (equal (compile-flags '(lambda (x) (declare (type (integer 0 5) x))
+                                         (if (> x 10) :big :small)))
+                       '(nil nil)))
+  ;; a value it cannot see is only caught when the program runs
+  (check (signals type-error (ch25-add-one (ch18-opaque "a")))))
+```
+
+Under `compile-file`, a warning like this makes the file's build report a failure, and under ASDF the build stops (Chapter 22). That is useful when the warning is true, and it is why the tests of this book pass wrong values through `ch18-opaque`.
+
+## 25.10 Check once at the boundary, then promise
+
+Calling code can be wrong, and a declaration trusts it. The pattern that keeps both the speed and the safety: **check the arguments at the entry of a function** with `check-type`, which is part of the standard and always runs, then declare. A macro can state the types once and generate the declaration, the check, the global `ftype`, and a check of the result:
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defmacro define-typed-function (name (&rest typed-parameters) result-type &body body)
+  "DEFUN with (VARIABLE TYPE) parameters and a RESULT-TYPE. Generates an FTYPE declaration, a
+TYPE declaration and a CHECK-TYPE for each parameter, and a CHECK-TYPE of the (first) value
+BODY returns."
+  (let ((variables (mapcar #'first typed-parameters))
+        (types (mapcar #'second typed-parameters))
+        (result (gensym "RESULT")))
+    `(progn
+       (declaim (ftype (function ,types ,result-type) ,name))
+       (defun ,name ,variables
+         (declare ,@(mapcar (lambda (variable type) `(type ,type ,variable))
+                            variables types))
+         ,@(mapcar (lambda (variable type) `(check-type ,variable ,type))
+                   variables types)
+         (let ((,result (progn ,@body)))
+           (check-type ,result ,result-type)
+           ,result)))))
+
+(define-typed-function ch25-double ((n fixnum)) integer
+  (* 2 n))
+
+(define-typed-function ch25-wrong-result ((n fixnum)) string
+  (ch18-opaque (* 2 n)))                    ; an integer, not a string
+
+(defun count-in-tree (symbol tree)
+  "How many times SYMBOL occurs anywhere in the tree TREE."
+  (cond ((eq tree symbol) 1)
+        ((consp tree) (+ (count-in-tree symbol (car tree)) (count-in-tree symbol (cdr tree))))
+        (t 0)))
+
+(deftest test-25-define-typed-function
+  (check (eql (ch25-double (ch18-opaque 21)) 42))
+  (let ((condition (condition-signaled 'type-error (lambda () (ch25-double (ch18-opaque "s"))))))
+    (check (typep condition 'type-error))
+    (check (equal (type-error-datum condition) "s"))
+    (check (equal (type-error-expected-type condition) 'fixnum)))
+  ;; the result is checked too, and the datum is the result
+  (let ((condition (condition-signaled 'type-error (lambda () (ch25-wrong-result (ch18-opaque 4))))))
+    (check (typep condition 'type-error))
+    (check (eql (type-error-datum condition) 8))
+    (check (equal (type-error-expected-type condition) 'string)))
+  ;; a call with a constant of the wrong type is found while compiling
+  #+sbcl (check (equal (compile-flags '(lambda () (ch25-double "s"))) '(t t)))
+  ;; the expansion states the types once and uses them in four places
+  (let ((expansion (macroexpand-1 '(define-typed-function f ((a integer) (b string)) list a))))
+    (check (eq (first expansion) 'progn))
+    (check (equal (second expansion) '(declaim (ftype (function (integer string) list) f))))
+    (check (equal (fourth (third expansion))
+                  '(declare (type integer a) (type string b))))
+    (check (= (count-in-tree 'check-type expansion) 3))))
+```
+
+A reminder of the limit: only the **first** value of the body is checked, and `(function ... result-type)` there says one value. A function with several results needs `(values ...)` in the type and a different macro.
+
+## 25.11 Types of the things that hold data
+
+### Specialized arrays
+
+`(make-array n :element-type type)` may allocate an array that stores each element in fewer bits than a pointer. The implementation chooses the **upgraded** element type: the smallest one it supports that includes the requested one.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(deftest test-25-specialized-arrays
+  ;; what is guaranteed: the upgraded type contains the requested one
+  (dolist (type '((unsigned-byte 5) (integer -1 1) bit character single-float fixnum
+                  (integer 0 300) integer symbol))
+    (check (subtypep type (upgraded-array-element-type type))))
+  (let ((bytes (make-array 3 :element-type '(unsigned-byte 8))))
+    (check (typep bytes '(simple-array (unsigned-byte 8) (*))))
+    (check (not (typep (make-array 3) '(simple-array (unsigned-byte 8) (*)))))
+    (check (equal (array-element-type bytes) '(unsigned-byte 8)))
+    ;; a value outside the element type is an error, not a silent wrap-around
+    #+sbcl (check (signals type-error (setf (aref bytes 0) (ch18-opaque 256)))))
+  (check (signals error (make-array 2 :element-type '(unsigned-byte 8)
+                                      :initial-element (ch18-opaque -1))))
+  ;; SBCL's choices: 5 bits become 7, a byte stays a byte, INTEGER and SYMBOL become T
+  #+sbcl (check (equal (upgraded-array-element-type '(unsigned-byte 5)) '(unsigned-byte 7)))
+  #+sbcl (check (equal (upgraded-array-element-type '(integer -1 1)) '(signed-byte 8)))
+  #+sbcl (check (eq (upgraded-array-element-type 'integer) t))
+  #+sbcl (check (equal (array-element-type (make-array 3 :element-type '(integer 0 3)))
+                       '(unsigned-byte 2)))
+  ;; the memory: a thousand bytes, a thousand pointers, a thousand bits (SBCL's function)
+  #+sbcl
+  (let ((bytes (sb-ext:primitive-object-size (make-array 1000 :element-type '(unsigned-byte 8))))
+        (pointers (sb-ext:primitive-object-size (make-array 1000)))
+        (bits (sb-ext:primitive-object-size (make-array 1000 :element-type 'bit))))
+    (check (< (* 6 bytes) pointers))
+    (check (< (* 6 bits) bytes))))
+```
+
+### Structures, classes, and global variables
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defstruct ch25-point (x 0 :type fixnum))
+(defclass ch25-cell () ((x :initarg :x :type fixnum)))
+(defvar *ch25-counter* 0)
+(declaim (type fixnum *ch25-counter*))
+
+(defun set-ch25-counter (value)
+  (setf *ch25-counter* value))
+
+(deftest test-25-slot-and-variable-types
+  ;; a structure slot type is checked in SBCL, on construction and on assignment
+  #+sbcl (check (signals type-error (make-ch25-point :x (ch18-opaque "a"))))
+  #+sbcl (check (signals type-error
+                         (setf (ch25-point-x (make-ch25-point)) (ch18-opaque "a"))))
+  (check (eql (ch25-point-x (make-ch25-point :x 5)) 5))
+  ;; a class slot type is NOT checked in SBCL: the declaration is only documentation here
+  #+sbcl (check (equal (slot-value (make-instance 'ch25-cell :x (ch18-opaque "a")) 'x) "a"))
+  ;; a global type declaration is checked on assignment, and the old value stays
+  #+sbcl (check (signals type-error (set-ch25-counter (ch18-opaque "s"))))
+  (check (eql *ch25-counter* 0))
+  (check (eql (set-ch25-counter 7) 7)))
+```
+
+For structures the standard says the consequences of storing a value of the wrong type are undefined, and for class slots that the `:type` option is a declaration. Do not depend on SBCL's behavior in portable code.
+
+## 25.12 `coerce`, and what it does not do
+
+`coerce` converts an object to an equivalent one of another type: between sequences, between number representations, from a character designator to a character, from a function name or lambda expression to a function. It does **not** convert between unrelated types, and it does not turn a float into an integer.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defun coerce-outcome (value type)
+  "The result of (COERCE VALUE TYPE), or :ERROR."
+  (handler-case (coerce value type)
+    (error () :error)))
+
+(deftest test-25-coerce
+  (check (eql (coerce-outcome 1 'float) 1.0))
+  (check (eql (coerce-outcome 1 'double-float) 1.0d0))
+  (check (equal (coerce-outcome "ab" 'list) '(#\a #\b)))
+  (check (equal (coerce-outcome '(#\a #\b) 'string) "ab"))
+  (check (equalp (coerce-outcome '(1 2) 'vector) #(1 2)))
+  (check (equal (coerce-outcome #(1 2) 'list) '(1 2)))
+  (check (equal (coerce-outcome "a" 'character) #\a))
+  (check (eql (coerce-outcome 1 'rational) 1))
+  (check (eq (coerce-outcome 1 'string) :error))
+  (check (eq (coerce-outcome 1.5 'integer) :error))        ; no rounding: use ROUND
+  (check (eq (coerce-outcome 2.0 'integer) :error))        ; even when it is exact
+  (check (eql (round 2.5) 2))
+  (check (eq (coerce-outcome '(1 300) '(vector (unsigned-byte 8))) :error))
+  (check (equalp (coerce-outcome '(1 2) '(vector (unsigned-byte 8))) #(1 2)))
+  (check (functionp (coerce-outcome 'car 'function)))
+  (check (eql (funcall (coerce-outcome '(lambda (x) (* 2 x)) 'function) 4) 8))
+  ;; an object that already has the type is returned itself, not a copy
+  (let ((list (list 1 2))
+        (vector (vector 1 2)))
+    (check (eq (coerce list 'list) list))
+    (check (eq (coerce vector 'vector) vector))
+    (check (eq (coerce list 'sequence) list))))
+```
+
+The last three are a trap: `(coerce x 'list)` is a copy only if `x` was not already a list, so a destructive operation on the "copy" may change the original. Use `copy-list` or `copy-seq` when you mean a copy.
+
+## 25.13 `typecase` and the order of clauses
+
+`typecase` tries its clauses **in order** and runs the first whose type contains the object, so a more general clause above a specific one hides it. `etypecase` signals a `type-error` when nothing matches, whose `expected-type` is the union of the clause types.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(defun size-class (n)
+  (typecase n
+    ((integer 0 10) :small)
+    (integer :integer)
+    (t :other)))
+
+(defun size-class-misordered (n)
+  (typecase n
+    (integer :integer)
+    ((integer 0 10) :small)               ; never reached
+    (t :other)))
+
+(deftest test-25-typecase
+  (check (equal (mapcar #'size-class '(5 50 -1 "s")) '(:small :integer :integer :other)))
+  (check (equal (mapcar #'size-class-misordered '(5 50)) '(:integer :integer)))
+  (let ((condition (condition-signaled 'type-error
+                                       (lambda () (etypecase (ch18-opaque 'a) (integer 1))))))
+    (check (typep condition 'type-error))
+    (check (eq (type-error-datum condition) 'a))
+    (check (subtypep (type-error-expected-type condition) 'integer))))
+```
+
+`subtypep` can find the hidden clause for you (Exercise 2).
+
+## 25.14 Integers, fixnums and bignums
+
+`integer` splits into `fixnum` and `bignum`, and the boundary is **implementation-dependent**: it is `most-positive-fixnum` and `most-negative-fixnum`. In SBCL on a 64-bit machine, a fixnum has 62 bits of magnitude; arithmetic past it produces a bignum, not an overflow.
+
+```lisp
+;;; [tested] lisp/ch25-types.lisp
+(deftest test-25-fixnums
+  (check (typep most-positive-fixnum 'fixnum))
+  (check (not (typep (1+ most-positive-fixnum) 'fixnum)))
+  (check (typep (1+ most-positive-fixnum) 'bignum))
+  (check (for-all ((n (gen-integer -1000 1000)))
+           (and (typep n 'fixnum) (not (typep n 'bignum)))))
+  (check (eq (and (typep (expt 10 30) 'integer) t) t))
+  (check (not (eql (1+ most-positive-fixnum) most-negative-fixnum)))   ; no wrap-around
+  (check (equal (subtype-answer '(and fixnum bignum) nil) '(t t)))       ; disjoint
+  #+sbcl (check (eql (integer-length most-positive-fixnum) 62)))
+```
+
+## 25.15 Correctness
+
+The model of 25.7 is correct by the canonical-form argument of 25.5, and its tests compare it with the language on thousands of random types. What they do **not** establish: types outside the fragment, such as classes, structures, sequences of a given element type, `satisfies`; those are the implementation's business, and we describe them only by the observations that were tested. For declarations, correctness is the programmer's: a false declaration at low safety is undefined behavior, which no test of this chapter exercises.
+
+## 25.16 Complexity
+
+The interval operations are linear in the number of intervals, apart from the sort in `normalize-intervals`, which is *O(n log n)*. The model's `type-intervals` of a specifier is linear in its size times the cost of those operations. For the real `subtypep` on `and`/`or`/`not` of ranges, the problem is in general at least as hard as propositional satisfiability (it is Boolean reasoning), so a worst case exponential in the size of the type is to be expected; the tests ran at a size where this does not show. These statements are reasoned, not measured.
+
+## 25.17 Practical applications
+
+Public function boundaries that check and then declare; numeric kernels with typed arrays; protocol parsers where `typecase` dispatches on the shape of data; validation of configuration against types; test generators driven by types (Exercise 5).
+
+## 25.18 Alternatives and comparisons
+
+| Need | Use |
+|---|---|
+| a guaranteed check | `check-type`, `typecase`, `assert`, or a predicate |
+| a hint to the compiler | `declare type`, `the`, `ftype` |
+| a check **and** a hint | check at the boundary, then declare |
+| a class hierarchy with behavior | CLOS classes (Chapter 19), not `deftype` |
+| a typed collection | a specialized array; or a structure with typed slots |
+| "list of integers" | a predicate function; or a struct for the list |
+
+In a statically typed language the compiler refuses a program that is not well typed; here it may warn, and checks happen when the program runs. Part XI builds a small type checker for a toy language, to show what the static discipline buys and costs.
+
+## 25.19 Common mistakes
+
+* **Treating a declaration as a check.** It is not one in the standard, and not at `(safety 0)` in SBCL (tested).
+* **Using `type-of` as a test** (tested).
+* **A wrong declaration at low safety.** Undefined behavior; never write one a caller could violate.
+* **Expecting `(satisfies f)` to take part in the type algebra** (tested: "cannot tell").
+* **Relying on a class slot's `:type` to reject a bad value** (tested: it does not, in SBCL).
+* **`(coerce x 'list)` as a copy** (tested).
+* **A general `typecase` clause above a specific one** (tested).
+* **`(member 5)` for a float** (tested: `eql`).
+* **Assuming `fixnum` has a fixed size.**
+
+## 25.20 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `define-typed-function` | **Macro justified**: it states the types once and generates four things that must agree. |
+| `deftype` | A macro-like expander for types: nothing to add. |
+| `typecase`, `check-type` | Macros of the standard: they need the unevaluated type. |
+| the interval functions | **Functions.** |
+
+## 25.21 Exercises
+
+1. **(Beginner)** Write `type-relation (a b)`: `:equivalent`, `:subtype`, `:supertype`, `:disjoint`, `:overlapping`, or `:unknown`, using only `subtypep`.
+2. **(Beginner)** Write `unreachable-clauses (types)`: the positions of the `typecase` clauses that can never be chosen. Compare with the model of 25.7.
+3. **(Intermediate)** Write `list-of-p (object element-type)` and explain why no `deftype` can express it.
+4. **(Intermediate)** Write `check-types`, a macro that expands `(check-types (x integer) (y string))` into `check-type` forms.
+5. **(Intermediate)** Write `gen-for-type`: a generator of values of a simple type specifier (ranges, `member`, `or`), and test that the generated values have the type and that every branch of an `or` occurs.
+6. **(Intermediate)** Write `smallest-unsigned-byte (maximum)`, the narrowest `(unsigned-byte n)` that holds `maximum`, and compare with the upgraded array element type.
+7. **(Advanced)** Write `boolean-algebra-laws-hold-p`: given three canonical interval lists, check the commutative, associative, distributive, De Morgan and complement laws. Run it on random lists.
+8. **(Advanced)** Explain, with a test, why `(subtypep '(satisfies evenp) '(satisfies evenp))` is not a good way to test whether a predicate is satisfiable.
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## 25.22 Further reading
+
+* *Common Lisp HyperSpec*, chapter 4 (Types and Classes), the dictionary entries for `subtypep`, `typep`, `deftype`, `coerce`, `declare`, `the`, `ftype`, and section 3.3 (Declarations).
+* *SBCL User Manual*, the chapter on the compiler, in particular its description of type checking and of the policies.
+* Pierce, B. C. *Types and Programming Languages.* MIT Press, 2002. For the static view of types.
+
+## 25.23 Chapter summary
+
+* A type is a set; `or`, `and`, `not` are union, intersection, complement; `subtypep` is inclusion, and the second value says whether the answer is certain.
+* For integer types, a canonical interval form decides inclusion and equivalence exactly; tested against SBCL.
+* `satisfies` leaves the algebra: "cannot tell".
+* `type-of` describes, `typep` decides.
+* A declaration is a promise. SBCL checks it at the default safety and not at `(safety 0)`. Check at the boundary, then declare.
+* Structures check slot types (SBCL), classes do not; specialized arrays check elements and save memory.
+* `coerce` converts only to equivalent objects, and returns the argument itself when it already has the type.
+* `typecase` runs the first matching clause.
+
+---
+
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 313   files generated: 47   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 357   files generated: 51   (BOOK.md and SOLUTIONS.md)
 
-mode load    : 357 tests, 9286 checks, 0 failures
-mode compile : 357 tests, 9286 checks, 0 failures     (compile-file each file, then load the fasl)
+mode load    : 400 tests, 9608 checks, 0 failures
+mode compile : 400 tests, 9608 checks, 0 failures     (compile-file each file, then load the fasl)
 ```
 
 Notes, for honesty:
@@ -16115,16 +17592,27 @@ Notes, for honesty:
   1. **Found by running.** (a) The new files lacked `(in-package :cs)`. (b) A stub test passed under `load` and failed after `compile-file`. My first explanation (the caller bypasses the function name) was **wrong**: a probe showed that SBCL 2.2.9 does call the stub, but relies on the result type it inferred for the same-file function and signals an error when the answer does not fit. The text and test state that. (c) I had written that `(debug 2)` keeps tail-call frames; a probe showed the frame still missing at 2 and present at 3, and the sentence was corrected.
   2. **Mutation testing, with the chapter's own tool** (`tools/mutate.lisp`, load mode). First sweep of 38 mutants: 5 survived and 1 was invalid (my unbalanced replacement, correctly reported as INVALID). The survivors were real gaps: refused pushes counted by the coverage predicate, `bytes-consed-by` returning a running total, a warning not muffled, arguments dropped by a wrapper, and a shrinker that lost 1-minimality. Seven probes aimed at the test infrastructure then found 5 survivors, 4 of them gaps. The fifth, a longer polling interval, is **equivalent** in behavior. One of the new tests was itself wrong: its `check` sat inside a `let` rebinding `*failures*`, so it printed FAIL and the run reported success. After the fixes the 38 mutants were run again on the final text: **all 38 killed**. Of the 7 probes, 6 are killed.
   3. **Not established.** Dead-code elimination and constant folding (21.14) are described, not demonstrated. `step`, `break`, `inspect` are not tested. The mutation tool runs load mode only, so faults visible only after `compile-file` are not measured by it. The measurements and profile of 21.14 are from one shared one-processor virtual machine and are not tests. The Mermaid diagram was not rendered. Libraries named in 21.18 are from memory. References were written from memory and not checked against the sources. SBCL only.
-* **Installment 19 (chapter 22: ASDF and project organization).** Environment: SBCL 2.2.9 with ASDF 3.3.1. The build now has a third mode: `tools/generate-asd.lisp` writes `code/cs-book.asd` from the manifest, and `tools/asdf-test.lisp` builds it from an empty fasl directory and runs the tests. All three modes: 357 tests, 9286 checks, 0 failures. An injected failing check made the ASDF mode exit with status 1.
+* **Installment 19 (chapter 22: ASDF and project organization).** Environment: SBCL 2.2.9 with ASDF 3.3.1. The build now has a third mode: `tools/generate-asd.lisp` writes `code/cs-book.asd` from the manifest, and `tools/asdf-test.lisp` builds it from an empty fasl directory and runs the tests. All three modes: 400 tests, 9608 checks, 0 failures. An injected failing check made the ASDF mode exit with status 1.
   1. **Found by running.** (a) An edit made within a second of a build was not rebuilt. (b) A test form `'ch22-check` in a generated `.asd` was read in `ASDF-USER`; the "failing tests" case passed for the wrong reason and the "passing tests" case exposed it.
   2. **Mutation testing** (32 mutants): the first sweep left 8 survivors, 6 of them real gaps. Final sweep on the final text: **30 killed, 2 equivalent survivors** (the direction of a random shuffle; the memo of the cycle search, which changes speed only). Six probes of the laboratory code: 3 survived at first, 2 of them gaps; now 5 killed and 1 survivor that changes only console output.
   3. **Not established.** The model and ASDF agree on 12 random graphs of 5 files, which is not a proof. `asdf:*central-registry*`, the source registry, package-inferred systems, `:force`, package-local nicknames and Quicklisp were not tried. The warning for unrelated system names in one `.asd` was observed in a probe, not tested. The claim that some archive or version tools keep old dates is general knowledge, not tested. Complexity statements are read from the code. The Mermaid diagram was not rendered. References were written from memory and not checked. SBCL only.
-* **Installment 20 (chapter 23: places, `setf`, symbol macros).** Environment: SBCL 2.2.9. All three modes: 357 tests, 9286 checks, 0 failures.
+* **Installment 20 (chapter 23: places, `setf`, symbol macros).** Environment: SBCL 2.2.9. All three modes: 400 tests, 9608 checks, 0 failures.
   1. **Found by running.** (a) My first `update-place` passed *all* the reader's values to the function; `gethash` returns two, so `1+` received two arguments (the compiler warned, the test failed). (b) I had put a deliberately wrong macro in a tested block, and a nested `&environment` is a load-time error; both are now explained in the text, and the wrong one is no longer code. (c) The duplicate-name checker read `(defun (setf x) ...)` as a definition named `setf`; fixed, and checked with a deliberate duplicate. (d) A probe showed SBCL 2.2.9 reading a variable place *after* an argument that changed it (`(incf x (progn (setf x 10) 1))` gave 11); the chapter reports this as an observation to avoid, and no test depends on it.
   2. **Mutation testing** (30 mutants): first sweep 8 survivors, 7 of them real gaps (argument order, when the function form is evaluated, a non-zero sparse default, repeated places in `my-psetf`, the second value of an expander's writer, and generators that could silently stop varying). Final sweep on the final text: **29 killed, 1 equivalent** (a removal of duplicates over fresh symbols). Six probes of the test helpers and generators: 5 survived at first, all now killed; two were my own invalid or weak mutants and tests.
   3. **Not established.** The agreement of `shift-places` with `shiftf` is on random vectors of four elements and up to four places. Multi-store places other than `values` and the example expander, `defsetf` with `&optional` or `&rest`, `with-slots`, and `setf` of `apply` were not tested. The order of reading for `incf` on a variable place is implementation behavior and was not established beyond the one probe. The Mermaid diagram was not rendered. The two further-reading references were written from memory. SBCL only.
+* **Installment 21 (chapter 24: compile-time computation).** Environment: SBCL 2.2.9. All three modes: 400 tests, 9608 checks, 0 failures. The chapter's experiments run `compile-file` and `load` in fresh images (a laboratory built from the helpers of Chapters 21 and 22), and every table of observations in the text is asserted by a test.
+  1. **Found by running.** (a) Two of my tests had unbalanced parentheses and one solution contained `1.0e300`, which cannot be read as a single float; the loader reported both. (b) **The ASDF mode rejected the chapter's own code**: the compiler macro for `raise` also runs on later calls to `raise` in the same file, and it pushed onto a variable declared with a plain `defvar`, which at compile time is special but has no value. Loading the source and the plain compile mode had both hidden it. The text now tells this story. (c) Reviewing my float test showed it would have been vacuous: a literal `(raise x 3)` in the test is itself rewritten by the compiler macro, so the function is called through its function object. (d) A probe showed the compiler macro makes a result **differ in the last bit for about a quarter of random double floats** (`x*x*x` rounds twice, `expt` about once); the chapter turns this into a test and a statement of what a compiler macro may promise.
+  2. **Probes, not tested.** `mapcar #'raise` was also offered to the compiler macro in SBCL (a generated `funcall` form). Equality of the `defclass` row and similar entries in the table of definers is SBCL's behavior only.
+  3. **Mutation testing** (30 mutants): the first sweep left 4 survivors: a generator that no longer produced non-integers, an error message that nobody checked (both real gaps, now closed), the removal of a type declaration (performance only), and `some` for `every` in the constant folder (equivalent: `+`, `-` and `*` signal an error on any non-number, and the error is caught). Final: **28 killed, 2 equivalent**. Five probes of the laboratory helpers: 4 killed, 1 equivalent (suppressing compiler output).
+  4. **Not established.** Everything about what a definer does at compile time is one implementation's behavior; the standard guarantees little of it, as the text says. Whether other implementations restore the compiler policy after `compile-file`; the float result depends on the C library's `pow`; `eval-when` at `:execute` was not tested here; reading the CRC check values rests on the published value for `"123456789"` and on the table entries I recalled, which the test confirmed. The Mermaid diagram was not rendered. One further-reading reference was written from memory. SBCL only.
+* **Installment 22 (chapter 25: the type system and declarations).** Environment: SBCL 2.2.9. All three modes: 400 tests, 9608 checks, 0 failures.
+  1. **A bug in Chapter 21, found here.** `condition-signaled` caught every condition with `handler-case` and re-signaled the ones it did not want with `error`. A compiler style warning emitted *inside* the thunk (Chapter 25 compiles code there) became an error. It is now a `handler-bind` that returns only for matching conditions and lets the others propagate; a regression test with a muffled warning was added, the text of Chapter 21 was updated, and its two mutants were rewritten and killed.
+  2. **A bug in my own packaging.** The last code block of the Chapter 24 solutions had no closing fence, so the extractor swallowed the next chapter's text into it. The fence is restored, and the check is simple: the count of fences in each fragment must be even.
+  3. **Found by running.** Unbalanced parentheses in the model (reader error), a helper I assumed existed (`flatten-tree`; replaced by `count-in-tree`). The model of integer types against `typep` and `subtypep` agreed on the first run, with SBCL's answer *certain* on every pair.
+  4. **Mutation testing** (30 mutants + 5 added): first sweep 4 survivors: `unsigned-byte` and non-integer `member` entries never tested directly (closed), the removal of the `declare` from a macro expansion (closed), and `(and answer certain)` for `(and answer)` in the solutions (equivalent: `subtypep` cannot return a true first value with a false second). Probes: a generator that stopped producing most constructs survived; now every construct is checked to occur. Final: **all mutants killed except 1 equivalent**.
+  5. **Not established.** Everything about what SBCL checks (declarations at default safety, structure slot types, array elements, class slot types, `coerce` results, `type-of` answers, the widths of specialized arrays and their sizes) is one implementation's behavior. The undefined behavior of a false declaration at `(safety 0)` is described and deliberately not demonstrated. `subtypep` on `satisfies` types was tested only for the "cannot tell" cases. The model covers integer types only. The Mermaid diagram was not rendered. One reference (Pierce) was written from memory. SBCL only.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 20. Next: Chapter 24 (see PROGRESS.md).*
+*End of installment 22. Next: Chapter 26 (see PROGRESS.md).*

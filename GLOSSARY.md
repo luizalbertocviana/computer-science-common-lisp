@@ -170,3 +170,13 @@
 **Setf expansion.** The five values (temporaries, value forms, store variables, writer, reader) that describe how to read and write a place with its subforms evaluated once (Ch. 23).
 **Setf function.** A function named `(setf name)` that stores a new value, given first, and returns it (Ch. 23).
 **Symbol macro.** A symbol that stands for a form when used as a variable (Ch. 23).
+**Top-level form.** A form processed directly by the file compiler: not nested in anything except `progn`, `locally`, `macrolet`, `symbol-macrolet` or `eval-when` (Ch. 24).
+**`eval-when`.** A special form that evaluates its body at compile time, at load time, or when evaluated directly (Ch. 24).
+**Compiler macro.** A rewrite of calls to a function that the compiler may apply or ignore, and that must preserve the call's meaning (Ch. 24).
+**`load-time-value`.** A form evaluated once when the compiled file is loaded, its value used as a constant (Ch. 24).
+**Literal coalescing.** The merging of equal literal objects of one file into one object by the file compiler (Ch. 24).
+**Type specifier.** A symbol or list that denotes a type, such as `(integer 0 9)` or `(or string null)` (Ch. 25).
+**Subtype.** A type all of whose objects belong to another type; `subtypep` answers with a second value that says whether the answer is certain (Ch. 25).
+**Declaration.** A statement to the compiler about a variable, expression or function, such as a type; a promise, not a check (Ch. 25).
+**Safety (policy).** The compiler setting from 0 to 3 that decides how much it checks; at 0 it trusts declarations (Ch. 25).
+**Upgraded element type.** The element type an implementation actually uses for an array when a type is requested (Ch. 25).

@@ -3752,3 +3752,451 @@ My first attempt had the lambda list `((place &environment environment) &body bo
     (update-place (endpoints v) (lambda (first last) (values (1+ first) (1- last))))
     (check (equalp v #(11 2 29)))))
 ```
+
+## Chapter 24
+
+**24.1** The macro of the chapter already keeps the first value. The test makes the choice visible.
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+(in-package :cs)
+
+;; 24.1
+(deftest test-solution-24-1
+  (eval '(define-constant +ch24-keep+ (list :first)))
+  (eval '(define-constant +ch24-keep+ (list :second)))
+  (check (equal (symbol-value '+ch24-keep+) '(:first)))
+  (check (eql (eval '(define-constant +ch24-number+ 1 "documented")) '+ch24-number+))
+  (check (equal (documentation '+ch24-number+ 'variable) "documented")))
+```
+
+Keeping the first value hides a change made by editing the second form. That is convenient while developing and wrong for a value that must follow its source: for those, restart the image.
+
+**24.2** Evaluate with `eval`, in the null lexical environment: a form that names a local variable fails at expansion. A list or a symbol is quoted so that it is not evaluated again.
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.2
+(defmacro compile-time-value (form)
+  (let ((value (eval form)))
+    (if (or (consp value) (symbolp value))
+        `',value
+        value)))
+
+(deftest test-solution-24-2
+  (check (eql (macroexpand-1 '(compile-time-value (* 6 7))) 42))
+  (check (equal (macroexpand-1 '(compile-time-value (list 1 2))) ''(1 2)))
+  (check (equal (compile-time-value (list 1 2)) '(1 2)))
+  (check (eq (compile-time-value 'sym) 'sym))
+  (check (equal (compile-time-value (format nil "~D" 12)) "12"))
+  (check (signals unbound-variable (macroexpand-1 '(compile-time-value ch24-no-such-variable)))))
+```
+
+**24.3**
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.3
+(defun starts-with (string prefix)
+  (let ((n (length prefix)))
+    (and (>= (length string) n)
+         (string= string prefix :end1 n))))
+
+(define-compiler-macro starts-with (&whole form string prefix)
+  (if (stringp prefix)
+      (let ((s (gensym "S"))
+            (n (length prefix)))
+        `(let ((,s ,string))
+           (and (>= (length ,s) ,n)
+                (string= ,s ,prefix :end1 ,n))))
+      form))
+
+(defun gen-ab-string ()
+  (lambda (rng)
+    (coerce (loop repeat (random-below rng 6)
+                  collect (if (zerop (random-below rng 2)) #\a #\b))
+            'string)))
+
+(deftest test-solution-24-3
+  (dolist (prefix '("" "a" "ab" "aba"))
+    (let ((compiled (compile-quietly-for-test `(lambda (s) (starts-with s ,prefix)))))
+      (check (for-all ((s (gen-ab-string)))
+               (eq (and (funcall compiled s) t)
+                   (and (funcall (symbol-function 'starts-with) s prefix) t))))))
+  (check (not (equal (funcall (compiler-macro-function 'starts-with) '(starts-with s "ab") nil)
+                     '(starts-with s "ab"))))
+  ;; the string form is evaluated once, whether or not the call is rewritten
+  (check (eql (evaluations-of-argument '(lambda () (starts-with (ch17-note :arg "abc") "ab"))) 1))
+  (check (eql (evaluations-of-argument '(lambda () (starts-with (ch17-note :arg "abc")
+                                                                 (ch17-note :prefix "ab"))))
+              2)))
+```
+
+**24.4**
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.4
+(defun plain-function-without-compiler-macro () 1)
+
+(defun compiler-macro-declines-p (call &optional environment)
+  (let ((expander (compiler-macro-function (first call) environment)))
+    (or (null expander)
+        (eq (funcall expander call environment) call))))
+
+(deftest test-solution-24-4
+  (check (not (compiler-macro-declines-p '(raise y 3))))
+  (check (compiler-macro-declines-p '(raise y n)))
+  (check (compiler-macro-declines-p '(raise y 5)))
+  (check (compiler-macro-declines-p '(plain-function-without-compiler-macro)))
+  (check (not (compiler-macro-declines-p '(starts-with s "ab"))))
+  (check (compiler-macro-declines-p '(starts-with s prefix))))
+```
+
+**24.5** The macro reads the file while expanding; the fasl contains a **copy**. Nothing in the fasl records which file it came from, so neither `load` nor ASDF knows that the fasl is stale when the file changes (Chapter 22: an undeclared dependency). Declare the file as a component or rebuild.
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.5
+(defmacro embed-file (path)
+  (or (read-file-string path)
+      (error "EMBED-FILE: there is no file ~A" path)))
+
+(deftest test-solution-24-5
+  (call-with-temporary-file
+   (lambda (path)
+     (write-file-string path "hello")
+     (check (equal (macroexpand-1 `(embed-file ,path)) "hello"))
+     (check (equal (funcall (compile-quietly-for-test `(lambda () (embed-file ,path)))) "hello"))))
+  (check (signals error (macroexpand-1 '(embed-file "/tmp/cs-no-such-file-ch24"))))
+  (check (search "cs-no-such-file-ch24"
+                 (princ-to-string (condition-signaled 'error
+                                                      (lambda () (macroexpand-1 '(embed-file "/tmp/cs-no-such-file-ch24")))))))
+  #+sbcl
+  (call-with-lab
+   (list (cons "data.txt" "old")
+         (cons "embed.lisp"
+               (lines "(defmacro embed-file (path)"
+                      "  (with-open-file (s path)"
+                      "    (let ((text (make-string (file-length s))))"
+                      "      (subseq text 0 (read-sequence text s)))))"
+                      "(defun contents () (embed-file #.(concatenate 'string cl-user::*lab-directory* \"data.txt\")))")))
+   (lambda (directory)
+     (check (equal (lab-run directory
+                            (lines "(lab-compile \"embed\")"
+                                   "(with-open-file (out (concatenate 'string cl-user::*lab-directory* \"data.txt\")"
+                                   "                     :direction :output :if-exists :supersede)"
+                                   "  (write-string \"new\" out))"
+                                   "(lab-load \"embed\")"
+                                   "(emit (contents))"))
+                   '("old"))))))
+```
+
+**24.6** Without the `defvar` known at compile time, the `let` binds a *lexical* variable and the called function sees the global value.
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.6
+#+sbcl
+(deftest test-solution-24-6
+  (call-with-lab
+   (list (cons "dyn.lisp"
+               (lines "(defvar *dyn* 0)"
+                      "(defun read-dyn () *dyn*)"
+                      "(defun bind-dyn () (let ((*dyn* 5)) (read-dyn)))"
+                      "(let () (defvar *dyn2* 0))"
+                      "(defun read-dyn2 () *dyn2*)"
+                      "(defun bind-dyn2 () (let ((*dyn2* 5)) (read-dyn2)))")))
+   (lambda (directory)
+     (check (equal (lab-run directory
+                            (lines "(lab-compile \"dyn\")"
+                                   "(lab-load \"dyn\")"
+                                   "(emit (list (bind-dyn) (bind-dyn2)))"))
+                   '((5 0)))))))
+```
+
+**24.7** Only `+`, `-` and `*` are folded. Anything that signals an error is left for run time, where it will signal it at the proper moment.
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.7
+(defun fold-constants (form)
+  (cond ((atom form) form)
+        ((member (first form) '(+ - *))
+         (let ((arguments (mapcar #'fold-constants (rest form))))
+           (if (every #'numberp arguments)
+               (handler-case (apply (first form) arguments)
+                 (error () (cons (first form) arguments)))
+               (cons (first form) arguments))))
+        (t form)))
+
+(defun gen-arithmetic-tree (&optional (depth 3))
+  (labels ((tree (rng depth)
+             (if (or (zerop depth) (< (random-below rng 4) 1))
+                 (if (zerop (random-below rng 3)) 'x (random-below rng 10))
+                 (list (nth (random-below rng 3) '(+ - *))
+                       (tree rng (1- depth))
+                       (tree rng (1- depth))
+                       (tree rng (1- depth))))))
+    (lambda (rng) (tree rng depth))))
+
+(defun value-of-tree (tree x)
+  (eval `(let ((x ,x)) ,tree)))
+
+(deftest test-solution-24-7
+  (check (eql (fold-constants '(+ 1 (* 2 3))) 7))
+  (check (equal (fold-constants '(+ x (* 2 3))) '(+ x 6)))
+  (check (equal (fold-constants '(/ 1 0)) '(/ 1 0)))
+  (check (equal (fold-constants '(+ 1 (/ 1 0))) '(+ 1 (/ 1 0))))
+  (check (equal (fold-constants '(* 1.0d300 1.0d300)) '(* 1.0d300 1.0d300)))
+  (check (equal (fold-constants ''(+ 1 2)) ''(+ 1 2)))
+  (check (for-all ((tree (gen-arithmetic-tree)))
+           (let ((folded (fold-constants tree)))
+             (loop for x in '(0 1 7 -3)
+                   always (eql (value-of-tree tree x) (value-of-tree folded x))))))
+  ;; folding does something: some trees collapse to a number
+  (check (> (coverage-count (gen-arithmetic-tree) (lambda (tree) (numberp (fold-constants tree))))
+            20)))
+```
+
+**24.8** After `compile-file`, equal strings are one object, in one function and in two. After `load` of source and after `compile`, they are not (and the same literal is of course `eq` to itself).
+
+```lisp
+;;; [tested] solutions/ch24.lisp
+;; 24.8
+#+sbcl
+(deftest test-solution-24-8
+  (call-with-lab
+   (list (cons "strings.lisp"
+               (lines "(defun s1 () \"abc\")"
+                      "(defun s2 () \"abc\")"
+                      "(defun pair () (list \"abc\" \"abc\"))")))
+   (lambda (directory)
+     (check (equal (lab-run directory
+                            (lines "(lab-compile \"strings\")"
+                                   "(lab-load \"strings\")"
+                                   "(emit (list (eq (s1) (s2)) (eq (first (pair)) (second (pair)))))"
+                                   "(lab-load-source \"strings\")"
+                                   "(emit (list (eq (s1) (s2)) (eq (first (pair)) (second (pair)))))"
+                                   "(let ((f (compile nil '(lambda () (list \"abc\" \"abc\"))))"
+                                   "      (g (compile nil '(lambda () \"abc\")))"
+                                   "      (h (compile nil '(lambda () \"abc\"))))"
+                                   "  (emit (list (eq (first (funcall f)) (second (funcall f)))"
+                                   "              (eq (funcall g) (funcall h))"
+                                   "              (eq (funcall g) (funcall g)))))"))
+                   '((t t) (nil nil) (nil nil t)))))))
+```
+
+## Chapter 25
+
+**25.1** Two inclusion questions, and one emptiness question for the intersection. Each answer is "yes", "no" or "cannot tell".
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+(in-package :cs)
+
+;; 25.1
+(defun type-relation (a b)
+  (flet ((sub (x y)
+           (multiple-value-bind (answer certain) (subtypep x y)
+             (cond ((not certain) :unknown)
+                   (answer t)
+                   (t nil)))))
+    (let ((ab (sub a b))
+          (ba (sub b a)))
+      (cond ((and (eq ab t) (eq ba t)) :equivalent)
+            ((eq ab t) :subtype)
+            ((eq ba t) :supertype)
+            ((or (eq ab :unknown) (eq ba :unknown)) :unknown)
+            (t (let ((meet (sub `(and ,a ,b) nil)))
+                 (cond ((eq meet t) :disjoint)
+                       ((eq meet :unknown) :unknown)
+                       (t :overlapping))))))))
+
+(deftest test-solution-25-1
+  (check (eq (type-relation 'integer 'fixnum) :supertype))
+  (check (eq (type-relation 'fixnum 'integer) :subtype))
+  (check (eq (type-relation '(integer 0 5) '(mod 6)) :equivalent))
+  (check (eq (type-relation '(integer 0 5) '(integer 6 9)) :disjoint))
+  (check (eq (type-relation '(integer 0 5) '(integer 3 9)) :overlapping))
+  (check (eq (type-relation 'integer 'string) :disjoint))
+  (check (eq (type-relation '(satisfies evenp) 'integer) :unknown))
+  (check (eq (type-relation 'string 'symbol) :disjoint)))
+```
+
+**25.2** A clause is unreachable when its type is a subtype of the union of the earlier ones (for the first clause: when it is empty). The model of 25.7 gives the same answer for integer types.
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.2
+(defun unreachable-clauses (types)
+  (loop for type in types
+        for i from 0
+        when (multiple-value-bind (answer certain)
+                 (subtypep type `(or ,@(subseq types 0 i)))
+               (and answer certain))
+          collect i))
+
+(defun unreachable-clauses-by-model (types)
+  (loop for type in types
+        for i from 0
+        when (null (type-intervals `(and ,type (not (or ,@(subseq types 0 i))))))
+          collect i))
+
+(deftest test-solution-25-2
+  (check (equal (unreachable-clauses '(integer (integer 0 5) string (or integer string))) '(1 3)))
+  (check (equal (unreachable-clauses '(integer t string)) '(2)))
+  (check (equal (unreachable-clauses '(nil integer)) '(0)))
+  (check (null (unreachable-clauses '(integer string symbol))))
+  (let ((generator (gen-list (gen-integer-type-spec) :max-length 4)))
+    (check (for-all ((specs generator))
+             (equal (unreachable-clauses (mapcar #'integer-only specs))
+                    (unreachable-clauses-by-model specs))))
+    (check (> (coverage-count generator (lambda (specs) (unreachable-clauses-by-model specs)))
+              60))))
+```
+
+**25.3** The element type is an argument; a `deftype` produces a specifier for a **fixed** set of objects, and the only way to make it depend on a test is `(satisfies name)`, which names one global one-argument function and cannot close over an element type. A function can take the element type as an argument. (A circular list never ends; this function does not detect one.)
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.3
+(defun list-of-p (object element-type)
+  (loop for tail = object then (cdr tail)
+        while (consp tail)
+        always (typep (car tail) element-type)
+        finally (return (null tail))))
+
+(deftest test-solution-25-3
+  (check (list-of-p '(1 2 3) 'integer))
+  (check (list-of-p '() 'integer))
+  (check (not (list-of-p '(1 "a") 'integer)))
+  (check (not (list-of-p '(1 2 . 3) 'integer)))
+  (check (not (list-of-p 5 'integer)))
+  (check (list-of-p '(1 :a) '(or integer keyword))))
+```
+
+**25.4**
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.4
+(defmacro check-types (&rest specifications)
+  `(progn
+     ,@(loop for (variable type) in specifications
+             collect `(check-type ,variable ,type))
+     nil))
+
+(deftest test-solution-25-4
+  (check (equal (macroexpand-1 '(check-types (x integer) (y string)))
+                '(progn (check-type x integer) (check-type y string) nil)))
+  (let ((x 1) (y "a"))
+    (check (null (check-types (x integer) (y string)))))
+  (let ((x 1) (y (ch18-opaque 5)))
+    (check (eql (type-error-datum (condition-signaled 'type-error
+                                                      (lambda () (check-types (x integer) (y string)))))
+                5))))
+```
+
+**25.5**
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.5
+(defun gen-for-type (spec)
+  (cond ((eq spec 'bit) (gen-integer 0 1))
+        ((eq spec 'integer) (gen-integer -1000 1000))
+        ((atom spec) (error "GEN-FOR-TYPE: unsupported type ~S" spec))
+        (t (ecase (first spec)
+             (integer (gen-integer (if (integerp (second spec)) (second spec) -1000)
+                                   (if (integerp (third spec)) (third spec) 1000)))
+             (member (let ((items (rest spec)))
+                       (lambda (rng) (nth (random-below rng (length items)) items))))
+             (or (let ((generators (mapcar #'gen-for-type (rest spec))))
+                   (lambda (rng)
+                     (funcall (nth (random-below rng (length generators)) generators) rng))))))))
+
+(deftest test-solution-25-5
+  (dolist (spec '((integer 3 7) (member :a :b :c) bit (integer * 10)
+                  (or (integer 0 3) (member :a)) (or (integer 0 3) (integer 10 12))))
+    (let ((generator (gen-for-type spec))
+          (rng (make-rng 5)))
+      (check (loop repeat 200 always (typep (funcall generator rng) spec)))))
+  ;; every branch of an OR occurs
+  (let ((generator (gen-for-type '(or (integer 0 3) (member :a) (integer 10 12)))))
+    (check (> (coverage-count generator #'keywordp) 20))
+    (check (> (coverage-count generator (lambda (x) (and (integerp x) (<= x 3)))) 20))
+    (check (> (coverage-count generator (lambda (x) (and (integerp x) (>= x 10)))) 20))))
+```
+
+**25.6** `(integer-length n)` is the number of bits of `n`. The array element type that SBCL uses may be wider; the portable guarantee is that it contains the type asked for.
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.6
+(defun smallest-unsigned-byte (maximum)
+  (assert (>= maximum 0))
+  `(unsigned-byte ,(max 1 (integer-length maximum))))
+
+(deftest test-solution-25-6
+  (check (equal (mapcar #'smallest-unsigned-byte '(0 1 2 3 4 255 256 65535))
+                '((unsigned-byte 1) (unsigned-byte 1) (unsigned-byte 2) (unsigned-byte 2)
+                  (unsigned-byte 3) (unsigned-byte 8) (unsigned-byte 9) (unsigned-byte 16))))
+  (check (for-all ((n (gen-integer 0 100000)))
+           (let ((type (smallest-unsigned-byte n)))
+             (and (typep n type)
+                  (or (= n 0) (not (typep n `(unsigned-byte ,(1- (second type))))))
+                  (subtypep type (upgraded-array-element-type type))))))
+  #+sbcl (check (equal (upgraded-array-element-type (smallest-unsigned-byte 255)) '(unsigned-byte 8)))
+  #+sbcl (check (equal (upgraded-array-element-type (smallest-unsigned-byte 31)) '(unsigned-byte 7))))
+```
+
+**25.7** Run the laws on random canonical lists, and check that the function can fail, with a list that is *not* canonical.
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.7
+(defun boolean-algebra-laws-hold-p (a b c)
+  (flet ((u (x y) (union-intervals x y))
+         (i (x y) (intersect-intervals x y))
+         (n (x) (complement-intervals x)))
+    (and (equal (u a b) (u b a))
+         (equal (i a b) (i b a))
+         (equal (u a (u b c)) (u (u a b) c))
+         (equal (i a (i b c)) (i (i a b) c))
+         (equal (i a (u b c)) (u (i a b) (i a c)))
+         (equal (u a (i b c)) (i (u a b) (u a c)))
+         (equal (n (u a b)) (i (n a) (n b)))
+         (equal (n (i a b)) (u (n a) (n b)))
+         (equal (u a (n a)) *all-integers*)
+         (null (i a (n a)))
+         (equal (u a a) a)
+         (equal (i a a) a)
+         (equal (u a nil) a)
+         (equal (i a *all-integers*) a))))
+
+(deftest test-solution-25-7
+  (let ((generator (gen-integer-type-spec)))
+    (check (for-all ((x generator) (y generator) (z generator))
+             (boolean-algebra-laws-hold-p (type-intervals x) (type-intervals y) (type-intervals z)))))
+  ;; the laws assume canonical lists: an unsorted list is detected
+  (check (not (boolean-algebra-laws-hold-p '((5 . 6) (1 . 2) (3 . 4)) nil nil))))
+```
+
+**25.8** `subtypep` recognizes that a type is a subtype of itself without looking at the predicate, so asking about a `satisfies` type against itself says nothing about whether the predicate is ever true. And asking whether such a type is a subtype of `nil` (is it empty?) gets "cannot tell".
+
+```lisp
+;;; [tested] solutions/ch25.lisp
+;; 25.8
+(defun ch25-never-true (object)
+  (declare (ignore object))
+  nil)
+
+(deftest test-solution-25-8
+  ;; a predicate that is never true, yet "(satisfies p)" is a subtype of itself
+  #+sbcl (check (equal (subtype-answer '(satisfies ch25-never-true) '(satisfies ch25-never-true))
+                       '(t t)))
+  (check (not (typep 1 '(satisfies ch25-never-true))))
+  ;; the question that matters, "is it empty?", cannot be answered
+  (check (equal (subtype-answer '(satisfies ch25-never-true) nil) '(nil nil))))
+```
