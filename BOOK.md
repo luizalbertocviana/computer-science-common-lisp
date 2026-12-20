@@ -14290,11 +14290,14 @@ A test that asks "was a condition of this type signaled?" must be able to tell y
 ```lisp
 ;;; [tested] lisp/ch21-testing.lisp
 (defun condition-signaled (type function)
-  "The condition of TYPE signaled by FUNCTION, or :NONE if it returned normally. A serious
-condition of another type is not handled here, so CHECK reports it."
-  (handler-case (progn (funcall function) :none)
-    (condition (c)
-      (if (typep c type) c (error c)))))
+  "The condition of TYPE signaled by FUNCTION, or :NONE if it returned normally. A condition of
+another type is not handled here: it goes on to the handlers outside, as if this were not here."
+  (block found
+    (handler-bind ((condition (lambda (c)
+                                (when (typep c type)
+                                  (return-from found c)))))
+      (funcall function)
+      :none)))
 
 (defmacro signals (type form)
   "True when FORM signals a condition of TYPE."
@@ -14305,6 +14308,13 @@ condition of another type is not handled here, so CHECK reports it."
   (check (signals arithmetic-error (/ 1 (eval 0))))
   (check (not (signals error (+ 1 1))))
   (check (eq (condition-signaled 'error (lambda () :a-value)) :none))
+  ;; a WARNING of another type passes through untouched (it can be muffled outside); my first
+  ;; version caught every condition and re-signaled it with ERROR, which made it an error
+  (let ((seen 0))
+    (check (eq (handler-bind ((warning (lambda (w) (incf seen) (muffle-warning w))))
+                 (condition-signaled 'error (lambda () (warn "careful") :done)))
+               :none))
+    (check (eql seen 1)))
   ;; a different error is not swallowed
   (check (eq (handler-case (signals type-error (error "something else"))
                (simple-error () :passed-through))
