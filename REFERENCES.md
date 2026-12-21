@@ -72,3 +72,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Zeller, A., and Hildebrandt, R. "Simplifying and isolating failure-inducing input." *IEEE Transactions on Software Engineering* 28(2), 2002.
 * Kahn, A. B. "Topological sorting of large networks." *Communications of the ACM* 5(11), 1962.
 * Feldman, S. I. "Make: a program for maintaining computer programs." *Software: Practice and Experience* 9(4), 1979.
+* Amsterdam, J. "The Iterate Manual." MIT Artificial Intelligence Laboratory, AI Memo 1236, 1990.
+* Hudak, P. "Modular domain specific languages and tools." *Proceedings of the Fifth International Conference on Software Reuse*, 1998.

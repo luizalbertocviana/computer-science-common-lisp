@@ -180,3 +180,10 @@
 **Declaration.** A statement to the compiler about a variable, expression or function, such as a type; a promise, not a check (Ch. 25).
 **Safety (policy).** The compiler setting from 0 to 3 that decides how much it checks; at 0 it trusts declarations (Ch. 25).
 **Upgraded element type.** The element type an implementation actually uses for an array when a type is requested (Ch. 25).
+**Epilogue (of a `loop`).** The `finally` forms and the return of the accumulated value; skipped when the loop is left by `return`, a failed `always`/`never` or a successful `thereis` (Ch. 26).
+**Feature expression.** A Boolean formula over the symbols in `*features*`, with `:and`, `:or` and `:not`; read in the keyword package after `#+` or `#-` (Ch. 26).
+**Formatter.** The function made by the macro `formatter`: a control string parsed and compiled at macroexpansion time, which returns the arguments it did not use (Ch. 26).
+**Directive (`format`).** A `~`, optional parameters, optional `:` and `@` modifiers and a character; the unit of a control string (Ch. 26).
+**Prologue (of a `loop`).** The bindings, evaluated once and in textual order, that precede the first iteration (Ch. 26).
+**`*read-suppress*`.** When true, the reader reads and discards: no symbols are interned, no package lookup fails, `#.` is not evaluated; used for the form that `#+` or `#-` skips (Ch. 26).
+**Simple loop / extended loop.** A `loop` of only compound forms (an endless loop in a `nil` block) or one with keywords and clauses (Ch. 26).
