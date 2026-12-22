@@ -187,3 +187,7 @@
 **Prologue (of a `loop`).** The bindings, evaluated once and in textual order, that precede the first iteration (Ch. 26).
 **`*read-suppress*`.** When true, the reader reads and discards: no symbols are interned, no package lookup fails, `#.` is not evaluated; used for the form that `#+` or `#-` skips (Ch. 26).
 **Simple loop / extended loop.** A `loop` of only compound forms (an endless loop in a `nil` block) or one with keywords and clauses (Ch. 26).
+**Consumer test.** A test written as a user of a library: a new package that `:use`s it (Capstone).
+**Contract table.** The documentation of a library as a table: for each exported name, what it evaluates, returns, captures and signals; a test compares it to the real exports (Capstone).
+**Fresh image.** A new Lisp process that has loaded only what the library itself needs, used so that nothing the book defined can hide a missing dependency (Capstone).
+**Semantic versioning.** Version numbers read as patch (no change to the documented contract), minor (a name or permission added), major (a name or a contract removed or changed) (Capstone).

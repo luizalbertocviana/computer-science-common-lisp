@@ -38,6 +38,10 @@ Returns (values number-of-blocks list-of-files)."
                               (pushnew target seen :test #'string=)
                               (write-line line out))))))))))
     (setf seen (nreverse seen))
+    ;; The library under kit/ is tested on its own, in a fresh image (tools/kit-test.lisp): it is
+    ;; written to the repository but is not part of the book's own system, package CS.
+    (setf seen (remove-if (lambda (path) (and (> (length path) 4) (string= "kit/" path :end2 4)))
+                          seen))
     (with-open-file (out (merge-pathnames "MANIFEST.sexp" code-directory)
                          :direction :output :if-exists :supersede)
       (prin1 seen out))

@@ -19697,16 +19697,977 @@ Let $m$ be the length of the program text or control string.
 ---
 
 
+# Part II Capstone: `csbook-kit`, a Small Library
+
+## C.1 Learning objectives
+
+* turn working code from several chapters into a **library**: a package with an exported contract, a system definition, a separate test system, and a version;
+* write a **contract table** that states, for every exported name, what it evaluates, what it returns, what it captures and what it signals, and **test the table itself**;
+* test a library in a **fresh image** by two routes (`compile-file` through ASDF, and plain `load`), so that nothing it needs is silently supplied by the book;
+* write a **consumer test**: another package that `:use`s the library, as a user would;
+* run a **mutation sweep** against the library's tests and read the survivors as missing tests;
+* decide what **not** to put in a library, and what a version number promises.
+
+## C.2 Motivation
+
+Chapters 11 to 26 left a set of small tools scattered over a dozen chapters, all in the book's own package `CS`, all tested with the book's own harness. That is the right place for them while they are being taught. It is the wrong place to *use* them from, because nothing says which names are public, what each one evaluates and captures, or what version of it you have.
+
+A library fixes that by being a **contract**. This chapter turns twenty names from Part II into `csbook-kit`, and it spends most of its effort not on the code (which is almost all already written and tested) but on what a library adds: the exported list as a decision, the documentation as a tested artifact, the tests that run without the book, and a way to find out whether those tests are any good.
+
+## C.3 What goes in and what stays out
+
+A name enters the kit only if all four hold:
+
+1. **It is reusable without context.** A utility that only makes sense inside one chapter's example stays there.
+2. **Its contract fits in a sentence of the table below**: what it evaluates, what it returns, what it captures.
+3. **It is small.** Anything with a grammar (the `loop` of Chapter 26, the `defsheet` of Chapter 14) is a language, not a utility.
+4. **It was already tested** in the chapter that introduced it.
+
+| Kit name | Kind | First defined | In the kit |
+|---|---|---|---|
+| `with-gensyms` | macro | the harness, used from Chapter 16 | the contract is in the docstring |
+| `once-only` | macro | Chapter 17 | documented as a macro-writing tool |
+| `if-let`, `aif`, `awhen`, `it` | macros, anaphor | Chapter 17 | the capture contract is written in the docstrings |
+| `when-let` | macro | **new** | none: it completes the pair |
+| `while`, `until` | macros | Chapter 16 | none |
+| `swap-places` | macro | Chapter 17 | documented; an error at expansion for a place with several store variables |
+| `update-place` | macro | Chapter 23 | documented; the same error |
+| `compose`, `curry`, `rcurry`, `flip`, `juxt`, `memoize` | functions | Chapter 15 | none |
+| `call-with-retries`, `with-retries` | function, macro | Chapter 18 | `attempts` is validated (tested); the **`retry` restart is exported** (see C.11) |
+| `feature-case` | macro | Chapter 26 | the helpers are internal, named with a leading `%` |
+
+Left out on purpose: `memoize-open` (Chapter 15) and `once-only-nested` (Chapter 17), which are teaching variants; `defmemo`-style macros that define global state; the DSLs of Chapters 14 and 26; every test helper of the book.
+
+## C.4 The contract table
+
+This table is the library's documentation. A test (C.13) checks that its first two columns are exactly the exported symbols and their kinds.
+
+| Name | Kind | Evaluates | Returns | Captures or binds | Signals |
+|---|---|---|---|---|---|
+| `with-gensyms` | macro | only its body | the body's values | binds the names you list | nothing |
+| `once-only` | macro | at **expansion** of your macro | the expansion | nothing in the user's code | nothing |
+| `if-let` | macro | `test` once, then one branch | the branch's values | `variable`, in both branches | nothing |
+| `when-let` | macro | `test` once, then the body if true | the body's values, or `nil` | `variable`, in the body | nothing |
+| `while`, `until` | macro | `test` before each pass, then the body | `nil` | a `nil` block: `(return)` leaves the loop | nothing |
+| `aif`, `awhen` | macro | `test` once, then a branch or the body | the branch's or body's values | **`csbook-kit:it`**, in the branches or body | nothing |
+| `swap-places` | macro | each place's subforms once, A's first | `nil` | nothing | an error at expansion for a multi-store place |
+| `update-place` | macro | the place's subforms, then `function`, then the arguments | the new value | nothing | the same error |
+| `compose` | function | | a function: right to left, the rightmost takes any arguments | | |
+| `curry`, `rcurry`, `flip`, `juxt` | function | | a function | | |
+| `memoize` | function | | a caching function; only the first value is kept | | |
+| `call-with-retries` | function | calls `function` up to `attempts` times | `function`'s values | offers the restart **`csbook-kit:retry`** | a `type-error` for a bad `attempts`; the last condition if the attempts run out |
+| `with-retries` | macro | `attempts` and `on` once, then the body | the body's values | as above | as above |
+| `feature-case` | macro | at **expansion**: one clause's forms | the chosen forms' values, or `nil` | nothing | an error at expansion for a malformed feature expression |
+
+**What the table says about names.** Three kinds of name are public: the exported *functions and macros*, the *anaphor* `it`, and the *restart* `retry`. All three must be exported, because a user has to be able to write them. Everything else, including the helpers `%feature-true-p` and `%keywordize`, is internal.
+
+## C.5 The repository layout
+
+```text
+code/kit/
+├── csbook-kit.asd          the system, and the test system
+├── src/
+│   ├── package.lisp        the exported names: the contract, in code
+│   ├── macros.lisp         with-gensyms, once-only
+│   ├── binding.lisp        if-let, when-let, while, until, aif, awhen
+│   ├── places.lisp         swap-places, update-place
+│   ├── functions.lisp      compose, curry, rcurry, flip, juxt, memoize
+│   ├── conditions.lisp     call-with-retries, with-retries
+│   └── features.lisp       feature-case
+└── t/
+    ├── harness.lisp        a 30-line harness: the library depends on nothing else
+    ├── tests.lisp          behavior
+    └── contract.lisp       the public API itself
+```
+
+The book is still the source of truth: the blocks below are extracted into these files by the same extractor as every other chapter. The one difference is that the extractor does **not** put `kit/` files into the manifest of the book's own system: the kit is loaded and tested alone, in a fresh image, by `tools/kit-test.lisp`.
+
+```mermaid
+flowchart LR
+    B["BOOK.md blocks marked kit/..."] -->|"tools/extract.lisp"| K["code/kit/"]
+    K -->|"sbcl --script tools/kit-test.lisp asdf"| A["fresh image: compile-file each file, load the fasls, run the tests"]
+    K -->|"sbcl --script tools/kit-test.lisp source"| S["fresh image: load each source file, run the tests"]
+    K -->|"tools/kit-mutate.lisp"| M["copy, mutate one place, run A; a mutant must make A fail"]
+```
+
+## C.6 The system definitions
+
+Two systems. The test system is separate, so that someone who only wants the library does not load test code; `test-op` is wired from the library to the tests, so `(asdf:test-system "csbook-kit")` works. The tests system has no dependency except the library: not the book, not FiveAM.
+
+```lisp
+;;; [tested] kit/csbook-kit.asd
+;;;; csbook-kit.asd --- the Part II capstone: small macro and function utilities.
+
+(asdf:defsystem "csbook-kit"
+  :description "Small, composable macro and function utilities, drawn from Part II of the book."
+  :version "1.0.0"
+  :license "MIT"
+  :serial t
+  :pathname "src/"
+  :components ((:file "package")
+               (:file "macros")
+               (:file "binding")
+               (:file "places")
+               (:file "functions")
+               (:file "conditions")
+               (:file "features"))
+  :in-order-to ((asdf:test-op (asdf:test-op "csbook-kit/tests"))))
+
+(asdf:defsystem "csbook-kit/tests"
+  :description "Tests for csbook-kit: no dependency except the library itself."
+  :depends-on ("csbook-kit")
+  :pathname "t/"
+  :serial t
+  :components ((:file "harness")
+               (:file "tests")
+               (:file "contract"))
+  :perform (asdf:test-op (operation component)
+             (declare (ignore operation component))
+             (unless (uiop:symbol-call "CSBOOK-KIT-TESTS" "RUN")
+               (error "csbook-kit tests failed"))))
+```
+
+
+`:serial t` loads the components in the order listed: the package first. The `:version` is part of the contract (C.16).
+
+## C.7 The package: the contract in code
+
+The package file is the first thing a user reads and the last thing a maintainer should change casually. It exports exactly the names of the contract table, plus the anaphor and the restart.
+
+```lisp
+;;; [tested] kit/src/package.lisp
+;;;; package.lisp --- the public contract: the exported names and nothing else.
+
+(defpackage #:csbook-kit
+  (:use #:common-lisp)
+  (:documentation "Small, composable macro and function utilities. See the contract table in the
+book (chapter C.4) for what each exported name evaluates, returns and captures.")
+  (:export
+   ;; writing macros
+   #:with-gensyms #:once-only
+   ;; binding and looping
+   #:if-let #:when-let #:while #:until
+   ;; anaphora: IT is part of the interface
+   #:aif #:awhen #:it
+   ;; places
+   #:swap-places #:update-place
+   ;; functions
+   #:compose #:curry #:rcurry #:flip #:juxt #:memoize
+   ;; conditions
+   #:call-with-retries #:with-retries #:retry
+   ;; features
+   #:feature-case))
+```
+
+
+## C.8 Tools for writing macros
+
+```lisp
+;;; [tested] kit/src/macros.lisp
+;;;; macros.lisp --- tools for writing macros.
+
+(in-package #:csbook-kit)
+
+(defmacro with-gensyms ((&rest names) &body body)
+  "Bind each symbol in NAMES to a fresh uninterned symbol whose name is that symbol's name, and
+evaluate BODY. Use it when you WRITE a macro, for the temporaries the expansion introduces.
+Evaluates nothing but BODY; returns BODY's values."
+  `(let ,(mapcar (lambda (name) `(,name (gensym ,(symbol-name name)))) names)
+     ,@body))
+
+(defmacro once-only ((&rest names) &body body)
+  "Use it when you WRITE a macro, around the backquoted expansion. Each NAME is a parameter of
+your macro whose value is a FORM. In BODY each NAME stands for a fresh variable; the result
+evaluates the original forms once, in the order of NAMES, binds them to those variables and then
+evaluates the expansion that BODY built. Runs when your macro is expanded."
+  (let ((outer (mapcar (lambda (name) (gensym (symbol-name name))) names)))
+    `(let ,(mapcar (lambda (temp name) `(,temp (gensym ,(symbol-name name)))) outer names)
+       (list 'let (list ,@(mapcar (lambda (temp name) `(list ,temp ,name)) outer names))
+             (let ,(mapcar (lambda (name temp) `(,name ,temp)) names outer)
+               ,@body)))))
+```
+
+
+`with-gensyms` runs when *your* macro expands: it binds each listed name to a fresh uninterned symbol (its name starts with the given name, followed by a counter). `once-only` builds on the same idea with two levels of quoting. For each parameter `x` of your macro, it creates a fresh symbol `#:x` while your macro expands; the form it returns is `(let ((#:x <the user's form>)) <your expansion, in which x now stands for #:x>)`. The user's form is therefore evaluated once, before the body, in the order of the parameters, and the body of the expansion cannot be captured by a user variable called `x`.
+
+## C.9 Binding, looping and the documented anaphors
+
+```lisp
+;;; [tested] kit/src/binding.lisp
+;;;; binding.lisp --- binding, looping and the documented anaphors.
+
+(in-package #:csbook-kit)
+
+(defmacro if-let ((variable test) then &optional else)
+  "Bind VARIABLE to the value of TEST; evaluate THEN if it is true, otherwise ELSE. VARIABLE is
+visible in both branches (it is NIL in ELSE). TEST is evaluated once."
+  `(let ((,variable ,test))
+     (if ,variable ,then ,else)))
+
+(defmacro when-let ((variable test) &body body)
+  "Bind VARIABLE to the value of TEST; evaluate BODY if it is true. Returns BODY's values, or NIL."
+  `(let ((,variable ,test))
+     (when ,variable ,@body)))
+
+(defmacro while (test &body body)
+  "Repeat BODY while TEST is true; return NIL. TEST is evaluated before each pass. Establishes
+a NIL block, so (RETURN) leaves this loop."
+  `(loop (unless ,test (return))
+         ,@body))
+
+(defmacro until (test &body body)
+  "Repeat BODY until TEST is true; return NIL. TEST is evaluated before each pass. Establishes
+a NIL block, so (RETURN) leaves this loop."
+  `(loop (when ,test (return))
+         ,@body))
+
+(defmacro aif (test then &optional else)
+  "Anaphoric IF. CAPTURES the symbol CSBOOK-KIT:IT, bound to the value of TEST in THEN and in
+ELSE. Import IT to use it from another package. An inner AIF hides an outer IT."
+  `(let ((it ,test))
+     (declare (ignorable it))
+     (if it ,then ,else)))
+
+(defmacro awhen (test &body body)
+  "Anaphoric WHEN. CAPTURES CSBOOK-KIT:IT, bound to the value of TEST in BODY."
+  `(aif ,test (progn ,@body)))
+```
+
+
+`if-let` and `when-let` are the explicit alternatives to `aif` and `awhen` (Chapter 17 defines both). The kit offers both, and the docstrings of the anaphoric pair say the word **CAPTURES**, which a test requires. `while` and `until` expand into `loop`, so they establish a `nil` block; the docstring says so, because `(return)` inside them would otherwise surprise a reader. These two names are also the likeliest to collide with another library, which C.13 demonstrates.
+
+## C.10 Places and functions
+
+```lisp
+;;; [tested] kit/src/places.lisp
+;;;; places.lisp --- macros that read and write places.
+
+(in-package #:csbook-kit)
+
+(defmacro swap-places (a b &environment environment)
+  "Exchange the values of two places. The subforms of A's place and then of B's place are
+evaluated exactly once. Returns NIL, like ROTATEF. Signals an error at expansion for a place
+with several store variables."
+  (multiple-value-bind (vars-a vals-a stores-a writer-a reader-a) (get-setf-expansion a environment)
+    (multiple-value-bind (vars-b vals-b stores-b writer-b reader-b)
+        (get-setf-expansion b environment)
+      (unless (and (= (length stores-a) 1) (= (length stores-b) 1))
+        (error "SWAP-PLACES: ~S and ~S: places with several store variables are not supported"
+               a b))
+      (with-gensyms (old)
+        `(let* (,@(mapcar #'list vars-a vals-a)
+                ,@(mapcar #'list vars-b vals-b)
+                (,old ,reader-a))
+           (let ((,(first stores-a) ,reader-b)) ,writer-a)
+           (let ((,(first stores-b) ,old)) ,writer-b)
+           nil)))))
+
+(defmacro update-place (place function &rest arguments &environment environment)
+  "Store (FUNCTION old ARGUMENTS...) in PLACE, where old is the place's current value. PLACE's
+subforms are evaluated once, before FUNCTION and the ARGUMENTS. Returns the new value."
+  (multiple-value-bind (temporaries forms stores writer reader)
+      (get-setf-expansion place environment)
+    (unless (= (length stores) 1)
+      (error "UPDATE-PLACE: ~S: places with several store variables are not supported" place))
+    (with-gensyms (operator)
+      `(let* (,@(mapcar #'list temporaries forms)
+              (,operator ,function)
+              (,(first stores) (funcall ,operator ,reader ,@arguments)))
+         ,writer))))
+```
+
+
+Both macros call `get-setf-expansion` with the `&environment` (Chapter 23), so local `symbol-macrolet`s and macros are seen, and both refuse a place with several store variables at **expansion** time, which is cheaper than finding out at run time.
+
+```lisp
+;;; [tested] kit/src/functions.lisp
+;;;; functions.lisp --- higher-order functions.
+
+(in-package #:csbook-kit)
+
+(defun compose (&rest functions)
+  "A function applying FUNCTIONS right to left: (compose f g) is x -> f(g(x)). The rightmost
+function may take any arguments; every other function receives the one value before it.
+(COMPOSE) is the identity function."
+  (if (null functions)
+      #'identity
+      (let ((reversed (reverse functions)))
+        (lambda (&rest arguments)
+          (let ((result (apply (first reversed) arguments)))
+            (dolist (function (rest reversed) result)
+              (setf result (funcall function result))))))))
+
+(defun curry (function &rest leading)
+  "A function that calls FUNCTION with LEADING followed by its own arguments."
+  (lambda (&rest more) (apply function (append leading more))))
+
+(defun rcurry (function &rest trailing)
+  "A function that calls FUNCTION with its own arguments followed by TRAILING."
+  (lambda (&rest more) (apply function (append more trailing))))
+
+(defun flip (function)
+  "A binary function that calls FUNCTION with its two arguments swapped."
+  (lambda (a b) (funcall function b a)))
+
+(defun juxt (&rest functions)
+  "A function returning the list of every function's result on the same arguments."
+  (lambda (&rest arguments)
+    (mapcar (lambda (function) (apply function arguments)) functions)))
+
+(defun memoize (function &key (test 'equal))
+  "A caching version of FUNCTION, keyed on the argument list with TEST. Valid only for functions
+whose result depends on nothing but their arguments. Only the FIRST value is cached and
+returned. The cache grows without bound and is not thread-safe."
+  (let ((cache (make-hash-table :test test)))
+    (lambda (&rest arguments)
+      (multiple-value-bind (value found) (gethash arguments cache)
+        (if found
+            value
+            (setf (gethash arguments cache) (apply function arguments)))))))
+```
+
+
+`compose` and the others are ordinary functions, because nothing about them needs unevaluated arguments (a function that does the job is the better design). `memoize` documents all of its limits in its docstring: valid only for pure functions, first value only, no eviction, no thread safety.
+
+## C.11 Conditions
+
+```lisp
+;;; [tested] kit/src/conditions.lisp
+;;;; conditions.lisp --- recovery policies as functions and macros.
+
+(in-package #:csbook-kit)
+
+(defun call-with-retries (function &key (attempts 3) (on 'error))
+  "Call FUNCTION. Whenever it signals a condition of type ON and fewer than ATTEMPTS calls have
+been made, call it again. After the last attempt the condition is not handled here, so it
+reaches the caller's handlers. A restart named CSBOOK-KIT:RETRY, which calls FUNCTION again, is
+offered to them while FUNCTION runs. ATTEMPTS must be a positive integer."
+  (check-type attempts (integer 1))
+  (let ((remaining (1- attempts)))
+    (loop
+      (restart-case
+          (return
+            (handler-bind ((condition (lambda (condition)
+                                        (when (and (typep condition on) (plusp remaining))
+                                          (decf remaining)
+                                          (invoke-restart 'retry)))))
+              (funcall function)))
+        (retry () nil)))))
+
+(defmacro with-retries ((&key (attempts 3) (on ''error)) &body body)
+  "Evaluate BODY, retrying as CALL-WITH-RETRIES does. ATTEMPTS and ON are evaluated once, before
+BODY. Returns BODY's values."
+  `(call-with-retries (lambda () ,@body) :attempts ,attempts :on ,on))
+```
+
+
+`call-with-retries` is the **mechanism**; deciding to retry is a policy that the caller expresses with `:attempts` and `:on` (Chapter 18). `check-type` validates `attempts` on entry; after the last attempt the condition is not handled here, so it reaches the caller's own handlers.
+
+**A bug the tests found.** The first version of this file did not export `retry`. The library worked, but a user could not invoke the restart, because `(invoke-restart 'retry)` written in the user's package names a *different* symbol. A restart name that callers invoke is part of the interface in exactly the way `it` is. The first run of `test-retries`, which invokes the restart from the *test* package, failed on it. The package, the docstring and the contract test now say so.
+
+## C.12 Features
+
+```lisp
+;;; [tested] kit/src/features.lisp
+;;;; features.lisp --- choosing code by implementation, when the macro expands.
+
+(in-package #:csbook-kit)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+
+  (defun %keywordize (tree)
+    "TREE with every symbol replaced by the keyword of the same name."
+    (cond ((null tree) nil)
+          ((symbolp tree) (intern (symbol-name tree) :keyword))
+          ((consp tree) (cons (%keywordize (car tree)) (%keywordize (cdr tree))))
+          (t tree)))
+
+  (defun %feature-true-p (expression)
+    "Is the feature expression EXPRESSION (keywords, :AND, :OR, :NOT) true for *FEATURES*?"
+    (cond ((symbolp expression) (and (member expression *features*) t))
+          ((and (consp expression) (listp (cdr expression)))
+           (case (first expression)
+             (:and (every #'%feature-true-p (rest expression)))
+             (:or (some #'%feature-true-p (rest expression)))
+             (:not (unless (= (length expression) 2)
+                     (error "FEATURE-CASE: (NOT ...) takes one feature expression: ~S"
+                            expression))
+              (not (%feature-true-p (second expression))))
+             (t (error "FEATURE-CASE: unknown feature operator ~S" (first expression)))))
+          (t (error "FEATURE-CASE: malformed feature expression ~S" expression)))))
+
+(defmacro feature-case (&body clauses)
+  "Each clause is (FEATURE-EXPRESSION FORM...), with T as the catch-all. When the macro EXPANDS,
+the first clause whose expression is true for *FEATURES* is chosen and its forms are evaluated,
+as by PROGN; if none is, the value is NIL. Unlike #+, every clause is READ on every
+implementation. Feature expressions may be written without colons: (and sbcl (not ccl))."
+  (loop for (expression . forms) in clauses
+        when (or (eq expression t) (%feature-true-p (%keywordize expression)))
+          return `(progn ,@forms)))
+```
+
+
+The helpers sit in an `eval-when` because the macro calls them while it expands (Chapter 24). Their names begin with `%`, a convention for *internal*, and the contract test checks that they are not exported.
+
+## C.13 The tests
+
+The kit's tests do not use the book's harness. A library's tests must be able to run where the book is not; the harness is thirty lines and has the same shape as the book's: `deftest`, `check`, `run`. It also has a small deterministic pseudo-random generator, so that a property test is the same run every time.
+
+```lisp
+;;; [tested] kit/t/harness.lisp
+;;;; harness.lisp --- a minimal test harness: the library depends on nothing but itself.
+
+(defpackage #:csbook-kit-tests
+  (:use #:common-lisp #:csbook-kit)
+  (:shadowing-import-from #:csbook-kit #:while #:until)
+  (:export #:run #:deftest #:check))
+
+(in-package #:csbook-kit-tests)
+
+(defvar *tests* '() "Names of the registered tests, in definition order.")
+(defvar *checks* 0)
+(defvar *failures* 0)
+
+(defmacro deftest (name &body body)
+  "Define a test function NAME and register it."
+  `(progn (setf *tests* (append (remove ',name *tests*) (list ',name)))
+          (defun ,name () ,@body)
+          ',name))
+
+(defmacro check (form)
+  "Evaluate FORM once. Record a failure unless it returns true; an error is a failure too."
+  (with-gensyms (result)
+    `(let ((,result (handler-case ,form
+                      (error (e)
+                        (format t "~&  ERROR in ~S:~%    ~A~%" ',form e)
+                        nil))))
+       (incf *checks*)
+       (unless ,result
+         (incf *failures*)
+         (format t "~&  FAIL: ~S~%" ',form))
+       ,result)))
+
+(defun run ()
+  "Run every registered test. True if no check failed."
+  (setf *checks* 0 *failures* 0)
+  (dolist (name *tests*) (funcall name))
+  (format t "~&csbook-kit: ~D tests, ~D checks, ~D failures~%"
+          (length *tests*) *checks* *failures*)
+  (zerop *failures*))
+
+;;; A deterministic pseudo-random source, so that every run of the tests is the same run.
+(defvar *seed* 12345)
+
+(defun random-below (limit)
+  "An integer in [0, LIMIT), from a linear congruential generator."
+  (setf *seed* (mod (+ (* *seed* 1103515245) 12345) 2147483648))
+  (mod (floor *seed* 65536) limit))
+
+(defmacro for-random ((count) &body body)
+  "Evaluate BODY COUNT times; true if every evaluation returned true."
+  `(loop repeat ,count always (progn ,@body)))
+```
+
+
+### Behavior
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;;; tests.lisp --- behavior: normal inputs, edge cases, evaluation counts, capture, expansions.
+
+(in-package #:csbook-kit-tests)
+```
+
+
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- helpers for testing macros ----------------------------------------------------------
+
+(defun equal-modulo-gensyms (a b)
+  "True if A and B are EQUAL once uninterned symbols are matched one to one."
+  (let ((mapping '()))
+    (labels ((walk (x y)
+               (cond ((and (consp x) (consp y)) (and (walk (car x) (car y)) (walk (cdr x) (cdr y))))
+                     ((and (symbolp x) (symbolp y) (null (symbol-package x)) (null (symbol-package y)))
+                      (let ((pair (assoc x mapping)))
+                        (cond (pair (eq (cdr pair) y))
+                              ((rassoc y mapping) nil)
+                              (t (push (cons x y) mapping) t))))
+                     (t (equal x y)))))
+      (walk a b))))
+
+(defvar *trace* '())
+(defun note (tag &optional value) (push tag *trace*) value)
+```
+
+The macro-writing tools: single evaluation, order, and no capture.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- macro-writing tools -----------------------------------------------------------------
+
+(defmacro square-once (x) (once-only (x) `(* ,x ,x)))
+(defmacro between (low x high) (once-only (low x high) `(<= ,low ,x ,high)))
+(defmacro first-of-two (a b) (with-gensyms (first) `(let ((,first ,a)) ,b ,first)))
+
+(deftest test-with-gensyms
+  (with-gensyms (a b)
+    (check (and (symbolp a) (null (symbol-package a))))
+    (check (eql (search "A" (symbol-name a)) 0))              ; the name starts as given
+    (check (not (eq a b))))
+  (check (equal (with-gensyms () :empty) :empty))
+  ;; each expansion gets new symbols
+  (check (not (eq (first (first (second (macroexpand-1 '(first-of-two 1 2)))))
+                  (first (first (second (macroexpand-1 '(first-of-two 1 2))))))))
+  ;; the user's variable has the name the macro uses: no capture
+  (check (eql (let ((first 10)) (first-of-two 1 first)) 1)))
+
+(deftest test-once-only
+  (check (eql (square-once 7) 49))
+  (setf *trace* '())
+  (check (eql (square-once (note :arg 3)) 9))
+  (check (equal *trace* '(:arg)))                              ; evaluated once
+  (setf *trace* '())
+  (check (between (note :low 1) (note :x 5) (note :high 9)))
+  (check (equal (reverse *trace*) '(:low :x :high)))           ; in the order written
+  (check (not (between 1 10 9)))
+  ;; the user's variables are not captured
+  (check (eql (let ((x 4)) (square-once x)) 16))
+  (check (equal-modulo-gensyms (macroexpand-1 '(square-once a))
+                               (let ((g (gensym))) `(let ((,g a)) (* ,g ,g))))))
+```
+
+Binding, looping and the anaphors, including the exported `it`.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- binding and looping -----------------------------------------------------------------
+
+(deftest test-if-let-and-when-let
+  (check (eql (if-let (found (find 3 '(1 2 3))) (* found 2) :none) 6))
+  (check (eq (if-let (found (find 9 '(1 2 3))) found :none) :none))
+  (check (null (if-let (x nil) :then)))                        ; no ELSE: NIL
+  (check (equal (if-let (a 1) (if-let (b 2) (list a b))) '(1 2)))
+  (setf *trace* '())
+  (if-let (x (note :test 5)) x nil)
+  (check (equal *trace* '(:test)))
+  (check (eql (when-let (x (position 2 '(1 2 3))) (1+ x)) 2))
+  (check (null (when-let (x (position 9 '(1 2 3))) (1+ x))))
+  (check (equal (multiple-value-list (when-let (x 1) (values x 2))) '(1 2)))
+  ;; a body of two forms, and an empty body
+  (check (equal (let ((seen '())) (when-let (x 5) (push x seen) (push (1+ x) seen)) seen) '(6 5)))
+  (check (null (when-let (x 1)))))
+
+(deftest test-while-and-until
+  (let ((n 0) (seen '()))
+    (check (null (while (< n 3) (push n seen) (incf n))))
+    (check (equal seen '(2 1 0))))
+  (let ((n 5)) (while (< n 3) (incf n)) (check (= n 5)))     ; the test is checked first
+  (let ((n 0)) (until (>= n 3) (incf n)) (check (= n 3)))
+  (let ((n 10)) (until t (incf n)) (check (= n 10)))
+  (let ((n 0)) (while t (incf n) (when (= n 4) (return))) (check (= n 4)))
+  (setf *trace* '())
+  (let ((n 0)) (while (note :test (< n 2)) (incf n)))
+  (check (equal *trace* '(:test :test :test))))                ; once per pass, and once to stop
+
+(deftest test-anaphora
+  (check (eql (aif (find 3 '(1 2 3)) (* it 2) :none) 6))
+  (check (eq (aif (find 9 '(1 2 3)) (* it 2) :none) :none))
+  (check (eql (awhen (position 2 '(1 2 3)) (1+ it)) 2))
+  (check (null (awhen nil :never)))
+  (check (equal (let ((seen '())) (awhen 5 (push it seen) (push (1+ it) seen)) seen) '(6 5)))  ; a body of two forms
+  ;; the inner IT hides the outer one
+  (check (eql (aif 1 (aif 2 it nil) nil) 2))
+  ;; IT is the exported symbol, so a user in another package must import it
+  (check (eq (find-symbol "IT" '#:csbook-kit) 'it))
+  (check (eq (nth-value 1 (find-symbol "IT" '#:csbook-kit)) :external)))
+```
+
+Places: each subform evaluated once.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- places ------------------------------------------------------------------------------
+
+(deftest test-swap-places
+  (let ((a 1) (b 2)) (check (null (swap-places a b))) (check (equal (list a b) '(2 1))))
+  (let ((v (vector 1 2 3)) (n 0))
+    (swap-places (aref v (incf n)) (aref v 0))                 ; INCF runs once
+    (check (equalp v #(2 1 3)))
+    (check (= n 1)))
+  (let ((table (make-hash-table)) (x 5))
+    (setf (gethash :k table) 10)
+    (swap-places x (gethash :k table))
+    (check (and (= x 10) (= (gethash :k table) 5))))
+  (let ((tmp 1) (other 2))                                      ; the macro's own name for a temporary
+    (swap-places tmp other)
+    (check (equal (list tmp other) '(2 1))))
+  (check (handler-case (progn (macroexpand-1 '(swap-places (values a b) c)) nil) (error () t))))
+
+(deftest test-update-place-errors
+  (check (handler-case (progn (macroexpand-1 '(update-place (values a b) #'+ 1)) nil)
+           (error () t))))
+
+(deftest test-update-place
+  (let ((v (vector 10 20 30)) (i 0))
+    (check (eql (update-place (aref v (progn (incf i) 1)) #'+ 5) 25))   ; returns the new value
+    (check (equalp v #(10 25 30)))
+    (check (= i 1)))
+  (let ((x 3)) (update-place x #'* 4) (check (= x 12)))
+  (let ((list (list 1 2 3))) (update-place (cdr list) (lambda (old new) (cons new old)) 0) (check (equal list '(1 0 2 3))))
+  (setf *trace* '())
+  (let ((x 1)) (update-place x (note :function #'+) (note :argument 5)) (check (= x 6)))
+  (check (equal (reverse *trace*) '(:function :argument))))
+```
+
+Functions: laws checked on random inputs from the deterministic generator.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- functions ---------------------------------------------------------------------------
+
+(defparameter *unary-functions*
+  (list #'1+ #'1- #'abs (lambda (x) (* 2 x)) (lambda (x) (- x)) (lambda (x) (mod x 7)) #'identity))
+
+(defun some-unary () (nth (random-below (length *unary-functions*)) *unary-functions*))
+
+(deftest test-compose
+  (check (= (funcall (compose #'1+ #'abs) -5) 6))             ; abs first
+  (check (= (funcall (compose) 7) 7))
+  (check (= (funcall (compose #'1+ #'+) 1 2 3) 7))            ; the rightmost takes all the arguments
+  ;; laws: identity, and associativity, on random functions and arguments
+  (check (for-random (200)
+           (let ((f (some-unary)) (g (some-unary)) (h (some-unary)) (x (- (random-below 100) 50)))
+             (and (= (funcall (compose f (compose)) x) (funcall f x))
+                  (= (funcall (compose (compose) f) x) (funcall f x))
+                  (= (funcall (compose (compose f g) h) x)
+                     (funcall (compose f (compose g h)) x)))))))
+
+(deftest test-curry-flip-juxt
+  (check (= (funcall (curry #'+ 10) 5) 15))
+  (check (equal (funcall (curry #'list) 5) '(5)))
+  (check (= (funcall (rcurry #'- 1) 10) 9))
+  (check (= (funcall (flip #'-) 1 10) 9))
+  (check (equal (mapcar (curry #'* 2) '(1 2 3)) '(2 4 6)))
+  (check (equal (funcall (juxt #'1+ #'1- #'list) 5) '(6 4 (5))))
+  (check (equal (funcall (juxt)) '()))
+  (check (equal (funcall (juxt #'+ #'- #'list) 10 3) '(13 7 (10 3))))      ; several arguments
+  (check (for-random (100)
+           (let ((a (random-below 50)) (b (random-below 50)))
+             (and (= (funcall (curry #'- a) b) (- a b))
+                  (= (funcall (rcurry #'- a) b) (- b a))
+                  (= (funcall (flip (flip #'-)) a b) (- a b)))))))
+
+(deftest test-memoize
+  (let* ((calls 0) (square (memoize (lambda (x) (incf calls) (* x x)))))
+    (check (= (funcall square 9) 81))
+    (check (= (funcall square 9) 81))
+    (check (= calls 1))
+    (check (= (funcall square 3) 9))
+    (check (= calls 2)))
+  ;; a result of NIL is cached too
+  (let* ((calls 0) (f (memoize (lambda (x) (declare (ignore x)) (incf calls) nil))))
+    (funcall f 1) (funcall f 1)
+    (check (= calls 1)))
+  ;; the test argument decides what is "the same" argument
+  (let* ((calls 0) (f (memoize (lambda (s) (incf calls) s) :test 'equalp)))
+    (funcall f "ab") (funcall f "AB")
+    (check (= calls 1)))
+  ;; only the first value is kept
+  (check (equal (multiple-value-list (funcall (memoize (lambda () (values 1 2))))) '(1))))
+```
+
+Conditions: counts of calls, the final error, validation, and the restart.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- conditions --------------------------------------------------------------------------
+
+(defun flaky (failures)
+  "A function that signals an error on its first FAILURES calls and then returns :OK."
+  (let ((calls 0))
+    (lambda () (incf calls) (if (<= calls failures) (error "flaky ~D" calls) (values :ok calls)))))
+
+(deftest test-retries
+  (check (equal (multiple-value-list (call-with-retries (flaky 0))) '(:ok 1)))
+  (check (equal (multiple-value-list (call-with-retries (flaky 2) :attempts 3)) '(:ok 3)))
+  ;; after the last attempt the error reaches the caller
+  (check (eq (handler-case (call-with-retries (flaky 3) :attempts 3) (error () :gave-up)) :gave-up))
+  (check (eq (handler-case (call-with-retries (flaky 1) :attempts 1) (error () :gave-up)) :gave-up))
+  ;; only the conditions of type ON are retried
+  (let ((calls 0))
+    (check (eq (handler-case (call-with-retries (lambda () (incf calls) (error "x"))
+                                                :on 'type-error :attempts 5)
+                 (error () :not-retried))
+               :not-retried))
+    (check (= calls 1)))
+  ;; the arguments are validated
+  (check (handler-case (progn (call-with-retries (flaky 0) :attempts 0) nil) (type-error () t)))
+  (check (handler-case (progn (call-with-retries (flaky 0) :attempts 2.5) nil) (type-error () t)))
+  ;; the macro evaluates ATTEMPTS and ON once, and returns the body's values
+  (let ((calls 0))
+    (check (equal (multiple-value-list
+                   (with-retries (:attempts (+ 1 1))
+                     (incf calls)
+                     (when (< calls 2) (error "once"))
+                     (values :a :b)))
+                  '(:a :b))))
+  ;; ATTEMPTS counts the calls, also through the macro
+  (let ((calls 0))
+    (check (eq (handler-case (with-retries (:attempts 2) (incf calls) (error "always"))
+                 (error () :gave-up))
+               :gave-up))
+    (check (= calls 2)))
+  (let ((calls 0))
+    (check (eq (handler-case (with-retries (:attempts 3 :on 'type-error) (incf calls) (error "x"))
+                 (error () :not-retried))
+               :not-retried))
+    (check (= calls 1)))
+  ;; a RETRY restart is offered to the caller's handlers
+  (check (eq (let ((offered nil))
+               (handler-bind ((error (lambda (c) (declare (ignore c))
+                                       (setf offered (and (find-restart 'retry) t))
+                                       (invoke-restart 'retry))))
+                 (let ((calls 0))
+                   (call-with-retries (lambda () (incf calls) (if (< calls 2) (error "x") offered))
+                                      :attempts 1))))
+             t)))
+```
+
+Features: the choice is made when the macro expands.
+
+```lisp
+;;; [tested] kit/t/tests.lisp
+;;; ---- features ----------------------------------------------------------------------------
+
+(deftest test-feature-case
+  (check (eq (feature-case (:no-such-feature :a) (t :b)) :b))
+  (check (eq (feature-case (sbcl :sbcl) (t :other)) :sbcl))      ; no colon needed
+  (check (eq (feature-case ((and sbcl (not no-such-feature)) :yes) (t :no)) :yes))
+  (check (eq (feature-case ((or no-such-feature also-missing) :a) (t :z)) :z))
+  ;; mixed operands tell AND from OR; the empty ones are the identities
+  (check (eq (feature-case ((and sbcl no-such-feature) :yes) (t :no)) :no))
+  (check (eq (feature-case ((or sbcl no-such-feature) :yes) (t :no)) :yes))
+  (check (eq (feature-case ((and) :yes) (t :no)) :yes))
+  (check (eq (feature-case ((or) :yes) (t :no)) :no))
+  (check (null (feature-case (:no-such-feature :a))))            ; no clause: NIL
+  (check (eql (feature-case (t 1 2 3)) 3))                       ; forms as by PROGN
+  ;; the choice is made when the macro EXPANDS, from *FEATURES* at that moment
+  (check (equal (macroexpand-1 '(feature-case (:no-such-feature 1) (t 2))) '(progn 2)))
+  (check (equal (let ((*features* (cons :a-new-feature *features*)))
+                  (macroexpand-1 '(feature-case (:a-new-feature 1) (t 2))))
+                '(progn 1)))
+  ;; malformed expressions are errors at expansion
+  (dolist (form '((feature-case ((not) 1)) (feature-case ((not a b) 1)) (feature-case ((frobnicate x) 1))
+                  (feature-case ((and . x) 1))))
+    (check (handler-case (progn (macroexpand-1 form) nil) (error () t)))))
+```
+
+
+### The contract
+
+The tests above check what each name *does*. These check the **API itself**: the exported list is exactly the documented one, every name has the right kind and a docstring, no exported symbol is, or shares a name with, a symbol of `COMMON-LISP` (such names cannot be redefined), the internal helpers stay internal, and the system has its version. The last test is the **consumer**: a new package that `:use`s the kit, in which the anaphor works, and a second scenario in which two packages export `while` and cannot both be used.
+
+```lisp
+;;; [tested] kit/t/contract.lisp
+;;;; contract.lisp --- tests of the public API itself: what is exported, documented, safe to import.
+
+(in-package #:csbook-kit-tests)
+
+(defparameter *documented-api*
+  '((:macro with-gensyms) (:macro once-only)
+    (:macro if-let) (:macro when-let) (:macro while) (:macro until)
+    (:macro aif) (:macro awhen) (:anaphor it)
+    (:macro swap-places) (:macro update-place)
+    (:function compose) (:function curry) (:function rcurry) (:function flip) (:function juxt)
+    (:function memoize)
+    (:function call-with-retries) (:macro with-retries) (:restart retry)
+    (:macro feature-case))
+  "Every exported name, with its kind. The book's contract table lists the same names.")
+
+(defun exported-symbols ()
+  (let ((symbols '()))
+    (do-external-symbols (symbol '#:csbook-kit) (push symbol symbols))
+    symbols))
+
+(deftest test-the-export-list-is-the-documented-api
+  (let ((exported (mapcar #'symbol-name (exported-symbols)))
+        (documented (mapcar (lambda (entry) (symbol-name (second entry))) *documented-api*)))
+    (check (null (set-difference exported documented :test #'string=)))     ; nothing undocumented
+    (check (null (set-difference documented exported :test #'string=)))     ; nothing missing
+    (check (= (length documented) (length (remove-duplicates documented :test #'string=))))))
+
+(deftest test-kinds-and-documentation
+  (dolist (entry *documented-api*)
+    (destructuring-bind (kind name) entry
+      (let ((symbol (find-symbol (symbol-name name) '#:csbook-kit)))
+        (ecase kind
+          (:macro (check (macro-function symbol))
+                  (check (stringp (documentation symbol 'function)))
+                  (check (> (length (documentation symbol 'function)) 40)))
+          (:function (check (and (fboundp symbol) (not (macro-function symbol))))
+                     (check (stringp (documentation symbol 'function)))
+                     (check (> (length (documentation symbol 'function)) 40)))
+          (:restart (check (not (fboundp symbol)))
+                    ;; a restart name is part of the interface: callers invoke it by name
+                    (check (search "CSBOOK-KIT:RETRY" (documentation 'call-with-retries 'function))))
+          (:anaphor (check (not (fboundp symbol)))
+                    ;; the capture contract must be written in the documentation of its users
+                    (check (search "CAPTURES" (documentation 'aif 'function)))
+                    (check (search "CAPTURES" (documentation 'awhen 'function)))))))))
+
+(deftest test-no-symbol-of-common-lisp-is-exported-or-redefined
+  (dolist (symbol (exported-symbols))
+    ;; every exported symbol belongs to the library's package ...
+    (check (eq (symbol-package symbol) (find-package '#:csbook-kit)))
+    ;; ... and none has the name of a symbol of COMMON-LISP (those cannot be redefined)
+    (check (null (nth-value 1 (find-symbol (symbol-name symbol) '#:common-lisp))))))
+
+(deftest test-internal-names-stay-internal
+  (dolist (name '("%FEATURE-TRUE-P" "%KEYWORDIZE"))
+    (let ((symbol (find-symbol name '#:csbook-kit)))
+      (check symbol)
+      (check (eq (nth-value 1 (find-symbol name '#:csbook-kit)) :internal)))))
+
+(deftest test-the-system-is-versioned
+  (check (string= (asdf:component-version (asdf:find-system "csbook-kit")) "1.0.0")))
+
+;;; A consumer: another package that uses the library, as a user of it would.
+(deftest test-a-consumer-package
+  (let ((package (make-package '#:csbook-kit-consumer :use '(#:common-lisp #:csbook-kit))))
+    (unwind-protect
+         (flet ((evaluate (text)
+                  (let ((*package* package)) (eval (read-from-string text)))))
+           ;; IT, imported by :USE, is the library's symbol: the anaphor works
+           (check (eql (evaluate "(aif (find 3 '(1 2 3)) (* it 2) :none)") 6))
+           (check (eql (evaluate "(let ((n 0)) (while (< n 3) (incf n)) n)") 3))
+           (check (equal (evaluate "(funcall (compose #'1+ #'abs) -5)") 6))
+           (check (eql (search "A" (evaluate "(with-gensyms (a) (symbol-name a))")) 0))
+           (check (equal (evaluate "(let ((a 1) (b 2)) (swap-places a b) (list a b))") '(2 1))))
+      (delete-package package)))
+  ;; two packages that export the same name cannot both be :USEd: a name conflict. WHILE and
+  ;; UNTIL are the likeliest to collide, which is why the book says so in the README.
+  (let* ((other (make-package '#:csbook-kit-other :use '(#:common-lisp)))
+         (user (make-package '#:csbook-kit-user :use '(#:common-lisp))))
+    (unwind-protect
+         (progn
+           (export (intern "WHILE" other) other)
+           (use-package other user)
+           (check (handler-case (progn (use-package '#:csbook-kit user) nil)
+                    (package-error () t))))
+      (delete-package user)
+      (delete-package other))))
+```
+
+
+## C.14 Testing in a fresh image
+
+The book's own tests run in an image where the entire book is already loaded. A library that quietly relied on something the book defined (the book's harness, a helper that a chapter defined earlier, a package that exists only there) would pass them. `tools/kit-test.lisp` therefore starts a **new** image, loads nothing but ASDF, and runs the kit in two ways:
+
+* `asdf`: `asdf:test-system`. Each file is processed by `compile-file` into a scratch directory, the fasls are loaded, then the test system is built and run. This is where a missing `eval-when` shows up, as in Chapter 24.
+* `source`: each source file is `load`ed as text, and then the tests. This finds the opposite kind of mistake: code that only works compiled.
+
+Both are part of `tools/build.sh`. On SBCL 2.2.9.debian:
+
+```text
+csbook-kit: 19 tests, 223 checks, 0 failures
+mode: kit-asdf, passed
+csbook-kit: 19 tests, 223 checks, 0 failures
+mode: kit-source, passed
+```
+
+The compiler also prints a few *notes* (for example, deleting unreachable code, for tests that call a macro on a constant that makes a branch dead); they are not warnings and ASDF does not treat them as failures.
+
+## C.15 How good are the tests? A mutation sweep
+
+`tools/kit-mutate.lisp` copies the kit, changes one place (the mutants are in `tools/mutants/kit.sexp`: a file name, an exact text that occurs once, and its replacement), runs the fresh-image test, and requires that the test **fails**. A mutant that makes the tests loop is stopped by a time limit and counts as detected, but it is worth a look.
+
+There are 34 mutants: wrong order in `once-only`, a reversed `if` in `if-let`, `while` and `until` with their tests inverted, `aif` binding `nil`, `swap-places` reading the wrong place or dropping the second write, `update-place` with its arguments reordered, `compose` not reversing, `curry` and `rcurry` swapped, `flip` not flipping, `memoize` with the wrong `:test`, retry counting changed in two places, `with-retries` ignoring its `:attempts`, the wrong condition type, a validation removed, `feature-case` with `and` and `or` exchanged, the keyword conversion removed, three changes to the export list, and one that accepts a `not` with two operands.
+
+**First sweep, 33 mutants: 31 detected, 2 survived.** The survivors were `and` replaced by `some` and `or` replaced by `every` inside the feature expressions: my tests used only all-true or all-false operands, on which `some` and `every` agree. The test now has mixed operands (`(and sbcl no-such-feature)` and `(or sbcl no-such-feature)`) and the empty `and` and `or`. Earlier, before the sweep, I had already added tests for what I expected the sweep to ask: `juxt` with several arguments, `update-place` with a bad place, `with-retries` counting its attempts, and an `awhen`/`when-let` body of two forms. Exercise C.4 then produced a **third survivor** (below): `(not a b)` was accepted, because my test only tried `(not)`. A test for it was added and its mutant joined the list. **Final: 34 of 34 detected**, two by the time limit (the `while` and `until` mutants never end).
+
+## C.16 Versions and what they promise
+
+`:version "1.0.0"` follows the usual *semantic versioning* reading, and the contract table is what it applies to:
+
+* a **patch** release changes behavior that was not in the table (a bug fix, a faster algorithm, a better message);
+* a **minor** release *adds* a name or makes a contract more permissive (a new utility; a function that accepted fewer inputs now accepts more);
+* a **major** release removes or renames a name, or changes what one evaluates, returns, captures or signals.
+
+By this reading the export of `retry` during development was a fix before 1.0.0; made after release it would be a **minor** release, and renaming `while` to avoid a collision would be a **major** one. A `CHANGELOG` line for every release, and a test that reads the version (`test-the-system-is-versioned`), keep the number honest.
+
+## C.17 Alternatives
+
+**Alexandria** is the utility library that most Common Lisp projects use. It offers, among other things, `with-gensyms`, `once-only`, `if-let`, `when-let`, `compose`, `curry` and `rcurry`. A project that needs these should depend on Alexandria, not on this kit. The kit exists to show *how a library of this kind is built and tested*, and the two cannot both be `:use`d into one package: the names collide, as the last test of C.13 shows with two stand-in packages.
+
+**Copying the code** into each project is what the book has done until now. It is fine for a book. For anything that lives long it multiplies bugs: the kit found one (the missing `retry` export) that no chapter had noticed.
+
+## C.18 Common mistakes
+
+* **Exporting too much, or too little.** The test of the export list makes both a failure.
+* **Forgetting that restarts and anaphors are names users must write.** `retry` and `it` are exported; a restart that is not is a restart nobody can invoke.
+* **Tests that depend on the book's helpers.** The fresh image finds them.
+* **Documenting a contract in prose and never checking it.** The contract test checks the kinds, the docstrings, the `CAPTURES` words and the version.
+* **Redefining or exporting a name of `COMMON-LISP`.** Package locks forbid it, and the contract test checks that no export shares a name.
+* **Letting two utility libraries meet in one package.** Use package-qualified names, or `:shadowing-import-from`, as the kit's own test package does for `while` and `until`.
+* **A mutation sweep that counts a time-out as success without looking.** A hang is a detection, but it also means the test suite would hang in CI; the two here are expected (an endless loop is what the mutation is).
+
+## C.19 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `with-gensyms`, `once-only` | macros for **writing** macros: they run at expansion and bind names the caller supplies |
+| `if-let`, `when-let`, `aif`, `awhen` | macros: they bind a name, and `test` is evaluated once, then one branch |
+| `while`, `until` | macros: they delay the evaluation of `test` and the body |
+| `swap-places`, `update-place` | macros: they need the *place*, not its value |
+| `with-retries` | a thin macro over `call-with-retries`, which is the real abstraction |
+| `feature-case` | a macro: it must not evaluate the clauses it does not choose |
+| `compose`, `curry`, `rcurry`, `flip`, `juxt`, `memoize`, `call-with-retries` | **functions**: nothing about them needs unevaluated arguments |
+
+## C.20 Exercises
+
+1. **(Beginner)** Which files change, and what must the tests and the contract table say, when you add `toggle` to the kit (a macro that negates a place)? List every change, then say which version number the release has.
+2. **(Beginner)** Choose the next version number for each change: (a) `memoize` evicts old entries; (b) `compose` signals an error for a non-function argument; (c) `with-gensyms` is renamed `with-fresh-symbols`; (d) `when-let` accepts several bindings.
+3. **(Intermediate)** Write a consumer test showing the **capture hazard** of `aif`: a function whose parameter is named `it` and that uses `aif` in its body. Which `it` does the body see?
+4. **(Intermediate)** Write three new mutants of your own for `features.lisp` and `conditions.lisp` and decide whether the tests would detect each, *before* running them.
+5. **(Advanced)** `memoize` is not thread-safe. Describe, without writing it, how you would make it safe in SBCL, why that makes the kit implementation-specific, and how a portable kit could still offer it (compare Chapter 26's `#+`).
+
+*Solutions: [SOLUTIONS.md](SOLUTIONS.md).*
+
+## C.21 Further reading
+
+* *ASDF Manual*, for `defsystem`, `test-op`, `:version`, `asdf:test-system`, and output translations.
+* *Common Lisp HyperSpec*, the dictionary entries for `defpackage`, `get-setf-expansion`, `check-type` and `restart-case`.
+* Seibel, P. *Practical Common Lisp.* Apress, 2005. The chapters on packages and symbols, and on the condition system.
+* Alexandria, the utility library (source and documentation, via Quicklisp).
+* *SBCL Manual*, on package locks.
+* Preston-Werner, T. *Semantic Versioning* (semver.org), for the reading used in C.16.
+
+## C.22 Chapter summary
+
+* A library is a **contract** plus the means to check it. The kit's contract is a table; a test compares the table to the exported symbols, their kinds, their docstrings and their capture words.
+* **Public names are more than functions**: the anaphor `it` and the restart `retry` must be exported, and a test that invoked the restart from another package is what found the missing export.
+* A library is tested in a **fresh image**, by `compile-file` through ASDF and by plain `load`, with its own tiny harness.
+* A **mutation sweep** says whether those tests are any good: 34 mutants; 3 survivors over the sweep and the exercise, all real gaps, none at the end.
+* Do not write a library when one already exists (Alexandria), but do learn what writing one costs.
+
+**End of Part II.** Part II took the book from the evaluation rules of Common Lisp, through macros, conditions, CLOS, streams, tests, projects, places, compile-time computation and types, to the languages inside the language and a small library. Part III, Algorithm Analysis, comes next.
+
+---
+
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
 
 ```text
-blocks extracted: 380   files generated: 53   (BOOK.md and SOLUTIONS.md)
+blocks extracted: 398   files generated: 53   (BOOK.md and SOLUTIONS.md)
 
 mode load    : 426 tests, 10029 checks, 0 failures
 mode compile : 426 tests, 10029 checks, 0 failures    (compile-file each file, then load the fasl)
 mode asdf    : 426 tests, 10029 checks, 0 failures    (the generated system, loaded and tested through ASDF)
+mode kit     : 19 tests, 223 checks, 0 failures        (code/kit in a fresh image: once through ASDF, once by plain load)
 ```
 
 Notes, for honesty:
@@ -19837,8 +20798,13 @@ Notes, for honesty:
   4. **Random testing, with measured generators.** `loop`: 400 programs per build (600 once with seed 7, 0 disagreements); value and trace compared; the real `loop` must accept every program; every keyword of the subset appears in at least 17 of 400 programs (the test requires 10). `format`: 400 control strings per build (1,500 once, 0 disagreements after the fixes above); every feature of the generator appears in at least 69 of 500 cases (the test requires 25). Reader: 600 cases per build, with at least 30 error cases and 30 kept-form cases required.
   5. **Mutation testing:** 44 mutants in `tools/mutants/ch26.sexp`. First sweep: 2 survivors, both real test gaps (the interpreter's no-progress check was masked by the compiler macro; our `#+` was never tested with an unprefixed feature), both closed. Final: **44 of 44 detected**, 40 by a failed check and 4 (#14, #15, #34, #35) by non-termination or a crash. Run with a faster runner on a preloaded core; two mutants were also run with `tools/mutate.lisp` to confirm the file format.
   6. **Not established.** Anything about other implementations. `format` with `*print-pretty*` true inside `~( ~)` differs from SBCL (documented, tested, and the random test binds it to NIL). Non-integer arguments to `~D` beyond one case; `~/function/` and `~<` are not exercised. Whether SBCL warns at compile time about a malformed constant control string is not claimed. The standard's text was not re-read for every row of the table in 26.9: the rows are SBCL's behavior. The Mermaid diagrams were not rendered. The two new references (Amsterdam, Hudak) were written from memory. No benchmarks: the complexity section says so.
+* **Installment 24 (Part II capstone: `csbook-kit`).** Environment: SBCL 2.2.9.debian. The book's three modes are unchanged (426 tests, 10029 checks, 0 failures). The library is tested separately, in a fresh image, by `tools/kit-test.lisp`: **ASDF mode** (`compile-file` each file, load the fasls, run the test system) and **source mode** (`load` each source file): 19 tests, 223 checks, 0 failures in each.
+  1. **Found by running.** The `retry` restart was not exported (found by `test-retries`, which invokes it from the test package); the first versions of several tests had wrong expectations of mine (`with-gensyms` names carry a counter; `update-place` applies its function to the old value first; `(curry #'-)` applied to 5 gives -5); the extractor needed to keep `kit/` out of the book's manifest (the kit is a separate system); `sb-posix` is not available under `--script`.
+  2. **Mutation testing:** 34 mutants in `tools/mutants/kit.sexp`, run by `tools/kit-mutate.lisp` against a copy of the kit in a fresh image with a 40-second limit. First sweep (33): 31 detected, 2 survived (`and` to `some`, `or` to `every`: mixed operands were untested), closed. The exercise that asks for predicting two mutants gave a third survivor, `(not a b)` accepted, closed. **Final: 34 of 34 detected on the final tests**, 2 by the time limit (`while` and `until` with inverted tests never end).
+  3. **The regenerated `code/kit/` was diffed against the directory I tested before embedding it in the book** (ignoring blank lines): identical.
+  4. **Not established.** Anything about implementations other than SBCL (the kit uses only ANSI features, but I ran only SBCL); the claim that Alexandria offers the names listed in C.17, and the reading of semantic versioning, come from memory; the solutions to exercises C.1 to C.3 and C.5 are reasoning and sketches, not run code (C.4 was run); the kit's behavior under threads.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 23. Next: the Part II capstone (see PROGRESS.md).*
+*End of installment 24. Next: a short review of Part II, then Part III (see PROGRESS.md).*

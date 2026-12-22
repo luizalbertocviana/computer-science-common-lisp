@@ -1,5 +1,5 @@
 #!/bin/sh
-# Extract code from the book and run all tests in both modes.
+# Extract code from the book, run all tests in all modes, then test the kit library in a fresh image.
 set -e
 cd "$(dirname "$0")/.."
 sbcl --noinform --non-interactive --load tools/extract.lisp \
@@ -9,3 +9,5 @@ sbcl --script tools/run.lisp compile
 sbcl --script tools/check-duplicates.lisp
 sbcl --script tools/generate-asd.lisp
 sbcl --script tools/asdf-test.lisp
+sbcl --script tools/kit-test.lisp asdf
+sbcl --script tools/kit-test.lisp source

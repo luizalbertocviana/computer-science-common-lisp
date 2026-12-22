@@ -4,7 +4,7 @@ A university-level computer science textbook that uses Common Lisp, and especial
 
 * **Book:** [BOOK.md](BOOK.md) (source of truth)
 * **Plan:** [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md), with the rationale for every change from the original outline
-* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II: chapters 11-26 done, capstone open)
+* **Progress:** [PROGRESS.md](PROGRESS.md) (Part I, chapters 1-10, is complete and verified; Part II complete: chapters 11-26 and the capstone `csbook-kit`)
 * **Solutions:** [SOLUTIONS.md](SOLUTIONS.md) · **Glossary:** [GLOSSARY.md](GLOSSARY.md) · **References:** [REFERENCES.md](REFERENCES.md)
 
 ## Reproduce
@@ -23,8 +23,9 @@ This (1) extracts every `;;; [tested path]` block from `BOOK.md` and `SOLUTIONS.
 computer-science-common-lisp/
 ├── BOOK.md  TABLE_OF_CONTENTS.md  PROGRESS.md  SOLUTIONS.md
 ├── GLOSSARY.md  REFERENCES.md  README.md
-├── tools/   extract.lisp  run.lisp  build.sh
-└── code/    GENERATED from the book: foundations/ solutions/ (more per part later)
+├── tools/   extract.lisp  run.lisp  build.sh  kit-test.lisp  kit-mutate.lisp  mutants/
+└── code/    GENERATED from the book: foundations/ lisp/ solutions/ and kit/ (the library csbook-kit,
+             a separate ASDF system tested in a fresh image; it is not in MANIFEST.sexp)
              MANIFEST.sexp
 ```
 
