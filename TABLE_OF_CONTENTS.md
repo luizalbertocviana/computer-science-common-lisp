@@ -56,7 +56,7 @@ flowchart TD
 
 ## Part II: Common Lisp as a Language Workbench (complete: chapters 11-26 and the capstone)
 
-11 S-Expressions and the Reader ✅ · 12 Evaluation, the REPL, Symbols and Packages ✅ · 13 Lists and Cons Cells ✅ · 14 Bindings, Scope, Closures ✅ · 15 Functions and Higher-Order Programming ✅ · 16 Macros I: Expansion and Backquote ✅ · 17 Macros II: Capture, Single Evaluation, `once-only` ✅ · 18 Conditions and Restarts ✅ · 19 Structures, Classes, Generic Functions ✅ · 20 Streams and I/O ✅ · 21 Testing, Debugging, Profiling ✅ · 22 ASDF and Project Organization ✅ · 23 Places, `setf`, Symbol Macros ✅ · 24 Compile-Time Computation: `eval-when`, Compiler Macros ✅ · 25 The Type System and Declarations ✅ · 26 `loop` and `format` as Embedded DSLs ✅
+11 S-Expressions and the Reader ✅ · 12 Evaluation, the REPL, Symbols and Packages ✅ · 13 Lists and Cons Cells ✅ · 14 Bindings, Scope, and Closures ✅ · 15 Functions and Higher-Order Programming ✅ · 16 Macros I: Expansion and Backquote ✅ · 17 Macros II: Capture, Single Evaluation, and Hygiene ✅ · 18 Conditions and Restarts ✅ · 19 Structures, Classes, and Generic Functions ✅ · 20 Streams and Input/Output ✅ · 21 Testing, Debugging, and Profiling ✅ · 22 ASDF and Project Organization ✅ · 23 Places, `setf`, and Symbol Macros ✅ · 24 Compile-Time Computation: `eval-when`, Compiler Macros ✅ · 25 The Type System and Declarations ✅ · 26 `loop` and `format` as Embedded DSLs ✅
 
 *Capstone (done):* a published-quality mini-library (`csbook-kit`) loaded through ASDF, tested in a fresh image and by mutation.
 

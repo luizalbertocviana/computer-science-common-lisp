@@ -2,8 +2,8 @@
 
 **Assignment.** A mapping from propositional variables to truth values (Ch. 2).
 **Backquote.** Reader syntax for code templates; `,x` inserts a value, `,@xs` splices a list (Preface).
-**Closure.** A function together with the lexical bindings it references.
-**Compile time.** The phase in which macros expand and `compile-file` processes forms.
+**Closure.** A function together with the environment (the bindings) in which it was created; the bindings are shared, not copied (Ch. 14).
+**Compile time.** The phase in which macros expand and `compile-file` processes forms: it evaluates macro bodies and `eval-when (:compile-toplevel)` forms (Ch. 16).
 **Environment (evaluation).** A mapping from variables to values (Ch. 1).
 **`eval-when`.** Special operator controlling whether code runs at compile time, load time, or both (Ch. 1, 24).
 **Exhaustive testing.** Checking a property for every element of a finite universe; a proof for that universe (Ch. 2).
@@ -89,13 +89,13 @@
 **Terminating macro character.** A macro character that ends a token even in the middle of one; used to forbid package markers (Ch. 11).
 **with-standard-io-syntax.** A macro that binds every printer and reader variable to its standard value (Ch. 11).
 **Accessible (symbol).** A symbol that a package can name without a qualifier: present in it (internal or external) or inherited from a used package (Ch. 12).
-**Environment.** The set of bindings visible to a form; `eval` uses the null lexical environment, so it sees only global and special bindings (Ch. 12).
+**Environment.** The set of bindings visible to a form; `eval` uses the null lexical environment, so it sees only global and special bindings (Ch. 12). In an evaluator, a map from names to cells, extended by `let` and by function application (Ch. 14).
 **Home package.** The package a symbol was first interned in; `import` does not change it (Ch. 12).
 **Intern.** To find a symbol of a given name in a package, creating it if absent; the reader does this for every new name (Ch. 12).
 **Name conflict.** The error of making two different symbols with the same name accessible in one package (Ch. 12).
 **Shadowing symbol.** A symbol a package declares as its own, so that an inherited symbol of the same name does not conflict (Ch. 12).
 **Special operator.** One of 25 primitive forms with their own evaluation rule (`if`, `let`, `quote`, ...); every other form is a macro or function call (Ch. 12).
-**Symbol macro.** A symbol that, evaluated as a variable, expands into another form (Ch. 12).
+**Symbol macro.** A symbol that, evaluated as a variable, expands into another form; `symbol-macrolet` defines one lexically and `define-symbol-macro` globally (Ch. 12, 23).
 **Uninterned symbol.** A symbol with no home package, made by `make-symbol` or `gensym`; prints as `#:name` (Ch. 12).
 **Circular list.** A list whose cdr chain returns to an earlier cell, so it never reaches `nil`; `equal`, `length`, and printing do not terminate on it (Ch. 13).
 **Destructive operation.** An operation allowed to reuse or modify the cells of its arguments (`nconc`, `nreverse`, `delete`, `sort`); only its returned value may be relied on (Ch. 13).
@@ -107,9 +107,7 @@
 **Alpha-equivalence.** Two forms that differ only in the names of their bound variables; they have the same meaning (Ch. 14).
 **Binding.** An association between a name and a cell holding a value, visible in some scope (Ch. 14).
 **Capture (of a variable).** A binder accidentally giving a new meaning to a free variable of an inserted expression (Ch. 14).
-**Closure.** A function together with the environment (the bindings) in which it was created; the bindings are shared, not copied (Ch. 14).
 **Dynamic extent.** The period during which a form is running; a special binding exists for exactly that period (Ch. 14).
-**Environment.** A map from names to cells; extended by `let` and by function application (Ch. 12, 14).
 **Free variable.** A variable that a form refers to but does not itself bind (Ch. 14).
 **Indefinite extent.** A lexical binding lives as long as anything refers to it, which is what lets closures outlive their creator (Ch. 14).
 **Lexical scope.** A variable means what it meant where it was written (Ch. 14).
@@ -126,7 +124,6 @@
 **Tail call.** A call whose result the caller returns unchanged; the standard does not require it to use no stack (Ch. 15).
 **Trampoline.** A loop that runs thunks returned by functions, so deep recursion needs no stack (Ch. 15).
 **Backquote (quasiquote).** A template in which `,x` inserts a value and `,@x` splices the elements of a list (Ch. 16).
-**Compile time.** The phase in which `compile-file` evaluates macro bodies and `eval-when (:compile-toplevel)` forms (Ch. 16).
 **Expansion.** The form a macro function returns, which replaces the macro call (Ch. 16).
 **Load time.** The phase in which the top-level forms of a fasl or source file run as it is loaded (Ch. 16).
 **Macro function.** The function of a form and an environment that implements a macro (Ch. 16).
@@ -136,8 +133,8 @@
 **Hygiene.** The property that names introduced by a macro cannot capture the caller's names and vice versa; Common Lisp macros are not hygienic by default, and gensyms and `once-only` provide it by hand (Ch. 17).
 **Multiple evaluation.** An argument form that occurs more than once in an expansion and is therefore evaluated more than once (Ch. 17).
 **`once-only`.** A macro-writing macro that binds each argument form to a fresh variable with one `let`, so the form is evaluated once, in the order of the call (Ch. 17).
-**Place.** A form that denotes a storage location and can be the target of `setf`, such as `(aref v i)` or `(gethash k table)` (Ch. 17).
-**Setf expansion.** The five values returned by `get-setf-expansion` (temporaries, their value forms, store variables, a writer form, a reader form) that let a macro evaluate a place's subforms once (Ch. 17).
+**Place.** A form that denotes a storage location and can be the target of `setf`, such as `(aref v i)` or `(gethash k table)` (Ch. 17, 23).
+**Setf expansion.** The five values returned by `get-setf-expansion` (temporaries, their value forms, store variables, a writer form, a reader form) that let a macro evaluate a place's subforms once (Ch. 17, 23).
 **Condition.** An object that represents a situation a program may need to respond to (an error, a warning, or any other event); it is an instance of a class defined with `define-condition` (Ch. 18).
 **Handler.** A function that is called when a condition of a given type is signaled; it may decline by returning, or transfer control (Ch. 18).
 **Restart.** A named, dynamically scoped way of continuing, established by `restart-case` and invoked by name; its name is a symbol, and the object is valid only in its dynamic extent (Ch. 18).
@@ -166,12 +163,8 @@
 **Component.** A part of a system: a file or module (Ch. 22).
 **Build order.** A listing in which every component follows what it depends on (Ch. 22).
 **Stale compiled file.** A compiled file that no longer matches its source or the macros it was built with (Ch. 22).
-**Place.** A form that denotes a storage location and can be read and assigned (Ch. 23).
-**Setf expansion.** The five values (temporaries, value forms, store variables, writer, reader) that describe how to read and write a place with its subforms evaluated once (Ch. 23).
 **Setf function.** A function named `(setf name)` that stores a new value, given first, and returns it (Ch. 23).
-**Symbol macro.** A symbol that stands for a form when used as a variable (Ch. 23).
 **Top-level form.** A form processed directly by the file compiler: not nested in anything except `progn`, `locally`, `macrolet`, `symbol-macrolet` or `eval-when` (Ch. 24).
-**`eval-when`.** A special form that evaluates its body at compile time, at load time, or when evaluated directly (Ch. 24).
 **Compiler macro.** A rewrite of calls to a function that the compiler may apply or ignore, and that must preserve the call's meaning (Ch. 24).
 **`load-time-value`.** A form evaluated once when the compiled file is loaded, its value used as a constant (Ch. 24).
 **Literal coalescing.** The merging of equal literal objects of one file into one object by the file compiler (Ch. 24).

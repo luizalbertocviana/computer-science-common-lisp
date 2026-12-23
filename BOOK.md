@@ -7512,7 +7512,7 @@ a misspelled export is a typo that DEFPACKAGE accepts without complaint."
 | `spec-eval` | O(size of the form) for variables found at depth d: O(d) alist search per lookup |
 | `undefined-exports` | O(number of exported symbols) |
 
-These are the expected costs of the standard data structures (hash tables), stated and not measured; Chapter 16A-style measurement of the package system was not done.
+These are the expected costs of the standard data structures (hash tables), stated and not measured; a measurement of the package system with the harness of Chapter 21 was not done.
 
 ## 12.16 Practical applications
 
@@ -8133,7 +8133,7 @@ a CIRCULAR list is refused with an error (checked first, in one pass of constant
 * **Sharing and copying.** Every claim in §13.8 is a statement about `eq` of specific cells, tested on constructed examples; the persistent update is also a property over random lists and indices.
 * **Destructive operations.** The guaranteed behavior (`nconc` links the last cdr; `append` shares its last argument; `remove` does not modify) is tested; SBCL's *unspecified* behavior (what `l` points to after `delete` or `nreverse`, that no new cells are allocated) is tested and labeled as SBCL's.
 * **Models.** Each model test also checks that inputs are unchanged. The generators use small ranges so that duplicates, empty lists, and one-element lists all occur.
-* **Not covered.** `equal` and `tree-equal` on shared structure of large size; `sort` on lists in implementations other than SBCL; vectors (Chapter 14 onward); weak pointers and finalizers; concurrent modification.
+* **Not covered.** `equal` and `tree-equal` on shared structure of large size; `sort` on lists in implementations other than SBCL; vectors (Chapter 38); weak pointers and finalizers; concurrent modification.
 
 ## 13.15 Complexity
 
@@ -13816,7 +13816,7 @@ it ignores case."
 The first property is the round trip on random data. The generator's coverage is checked too: the test requires each of seven kinds (strings, single and double floats, ratios, lists, vectors, dotted pairs) to occur more than five times in 300 draws. With the seed of the tests the counts are 52 vectors, 36 small integers, 32 single floats, 29 strings, 27 lists, 22 bignums, 22 characters, 20 doubles, 20 ratios, 18 dotted pairs and 16 symbols. The test also requires that some strings contain a quote, a backslash and a newline, and that **each kind of container nests separately** (15 of the 27 lists, 24 of the 52 vectors and 7 of the 18 dotted pairs contain another container): a single pooled count of nesting passed when one kind never nested, as a mutation probe showed. And `same-datum-p`, which is test infrastructure, has tests of its own: case matters, a single float is not a double, parts are compared. Then the **exceptions**, each demonstrated.
 
 1. **The float format.** `1.5d0` printed while `*read-default-float-format*` is `double-float` is `"1.5"`, and read where the default is `single-float` it is a *single* float. Print and read in the same context.
-2. **Uninterned symbols.** `#:X` reads back as a different uninterned symbol with the same name (Chapter 17 showed the same thing for gensyms).
+2. **Uninterned symbols.** `#:X` reads back as a different uninterned symbol with the same name (Chapter 11 showed the same thing for gensyms).
 3. **Unreadable objects.** With `*print-readably*` true, SBCL refuses to print a function, a stream or a package (`print-not-readable`).
 4. **Circular data.** A circular list needs `*print-circle*` to print at all, as `#1=(1 2 . #1#)`, and reads back circular.
 5. **`#.`.** `read` evaluates `#.(+ 1 2)` while `*read-eval*` is true, which is why **untrusted text must never be read with `*read-eval*` true** (Chapter 11); with it false the reader signals a `reader-error`.
@@ -17962,7 +17962,7 @@ they are placed in a TAGBODY, where an atom would be a tag."
 ```
 
 
-`ml-accumulation-form` uses `with-gensyms` (the harness, used from Chapter 17 on) for its temporaries `cell` and `value`. This matters: a user may write `collect x into cell`, and a macro that bound a variable called `cell` itself would capture it. A test below uses exactly those names.
+`ml-accumulation-form` uses `with-gensyms` (the harness, first used in Chapter 17) for its temporaries `cell` and `value`. This matters: a user may write `collect x into cell`, and a macro that bound a variable called `cell` itself would capture it. A test below uses exactly those names.
 
 ```lisp
 ;;; [tested] lisp/ch26-embedded-dsls.lisp
@@ -19582,7 +19582,7 @@ Also checked: a feature written with a package prefix (`#+cl-user::sbcl`) is *no
 
 **4. Unspecified corners are part of the language you will meet.** `maximize` of nothing, a `for` after a `while`, two limits: the specification does not define them, SBCL accepts them, and another implementation may differ. The subset copies SBCL where it can and rejects where it should; a *test* that says "SBCL gives 0 here" is honest documentation, and it will tell you when you change implementations.
 
-**5. Reusing the host is the cheapest design.** `mini-loop` expands into `block`, `let*`, `tagbody`, `setq` and `if`; it has no runtime at all. `mini-format`'s compiler expands into `write-string` and a few helper calls. Neither needed a virtual machine. Chapter 14's `defsheet` made the same point.
+**5. Reusing the host is the cheapest design.** `mini-loop` expands into `block`, `let*`, `tagbody`, `setq` and `if`; it has no runtime at all. `mini-format`'s compiler expands into `write-string` and a few helper calls. Neither needed a virtual machine, and the macros of Chapter 24 also expand into ordinary Lisp.
 
 **6. The oracle changes what you can do.** Here the real implementation was available, so random testing could compare. In a new DSL there is no oracle; the tests are then *properties* (Chapters 3 and 21) and *hand-written expectations*, the other two kinds in this chapter.
 
@@ -19720,12 +19720,12 @@ A name enters the kit only if all four hold:
 
 1. **It is reusable without context.** A utility that only makes sense inside one chapter's example stays there.
 2. **Its contract fits in a sentence of the table below**: what it evaluates, what it returns, what it captures.
-3. **It is small.** Anything with a grammar (the `loop` of Chapter 26, the `defsheet` of Chapter 14) is a language, not a utility.
+3. **It is small.** Anything with a grammar (the `loop` and `format` subsets of Chapter 26) is a language, not a utility.
 4. **It was already tested** in the chapter that introduced it.
 
 | Kit name | Kind | First defined | In the kit |
 |---|---|---|---|
-| `with-gensyms` | macro | the harness, used from Chapter 16 | the contract is in the docstring |
+| `with-gensyms` | macro | the harness, first used in Chapter 17 | the contract is in the docstring |
 | `once-only` | macro | Chapter 17 | documented as a macro-writing tool |
 | `if-let`, `aif`, `awhen`, `it` | macros, anaphor | Chapter 17 | the capture contract is written in the docstrings |
 | `when-let` | macro | **new** | none: it completes the pair |
@@ -19736,7 +19736,7 @@ A name enters the kit only if all four hold:
 | `call-with-retries`, `with-retries` | function, macro | Chapter 18 | `attempts` is validated (tested); the **`retry` restart is exported** (see C.11) |
 | `feature-case` | macro | Chapter 26 | the helpers are internal, named with a leading `%` |
 
-Left out on purpose: `memoize-open` (Chapter 15) and `once-only-nested` (Chapter 17), which are teaching variants; `defmemo`-style macros that define global state; the DSLs of Chapters 14 and 26; every test helper of the book.
+Left out on purpose: `memoize-open` (Chapter 15) and `once-only-nested` (Chapter 17), which are teaching variants; macros that define global state; the DSLs of Chapter 26; every test helper of the book.
 
 ## C.4 The contract table
 
@@ -20803,8 +20803,14 @@ Notes, for honesty:
   2. **Mutation testing:** 34 mutants in `tools/mutants/kit.sexp`, run by `tools/kit-mutate.lisp` against a copy of the kit in a fresh image with a 40-second limit. First sweep (33): 31 detected, 2 survived (`and` to `some`, `or` to `every`: mixed operands were untested), closed. The exercise that asks for predicting two mutants gave a third survivor, `(not a b)` accepted, closed. **Final: 34 of 34 detected on the final tests**, 2 by the time limit (`while` and `until` with inverted tests never end).
   3. **The regenerated `code/kit/` was diffed against the directory I tested before embedding it in the book** (ignoring blank lines): identical.
   4. **Not established.** Anything about implementations other than SBCL (the kit uses only ANSI features, but I ran only SBCL); the claim that Alexandria offers the names listed in C.17, and the reading of semantic versioning, come from memory; the solutions to exercises C.1 to C.3 and C.5 are reasoning and sketches, not run code (C.4 was run); the kit's behavior under threads.
+* **Installment 25 (review of Part II; no new code).** Checked by script and by reading: all 200 chapter numbers cited by `Chapter N` in chapters 11 to 26 and the capstone, the glossary entries that cite a chapter (182 checked), the duplicate glossary terms, and the table-of-contents titles.
+  1. **Stale or wrong references, fixed:** a reference to "Chapter 16A-style measurement" (a chapter of the reference book that does not exist here; now the harness of Chapter 21); "vectors (Chapter 14 onward)" (vectors are Chapter 38); "Chapter 17 showed the same thing for gensyms" in Chapter 20 (it is Chapter 11 that showed the print/read round trip); and two mentions of `defsheet` and one of `defmemo`, which are from the reference book and not defined in this project (in Chapter 26 and in the capstone). The capstone's `with-gensyms` row now says "first used in Chapter 17", as Chapter 26 does.
+  2. **Checked and true:** the 42 forward, self and nonexistent-chapter hits (24 forward, 16 self, 2 to chapters that do not exist yet) were self-headings, forward promises that the later chapter keeps (16/17 macros, 23 places, 24 `eval-when`, 19 CLOS), and one reference to a planned chapter (`Chapter 116`, Parsing, which is in the table of contents). Claims checked against the text: `set-equal-p` is in Chapter 5; package locks, `compile-file` and `eval-when` are in Chapter 16; the Z combinator is in Chapter 14; promises are in Chapter 15; `with-gensyms`, `once-only`, `if-let`, `aif`, `awhen` and `swap-places` are defined in Chapter 17, `while` and `until` in Chapter 16, `update-place` in Chapter 23, `call-with-retries` in Chapter 18.
+  3. **Glossary:** seven terms were defined twice with different chapter citations (closure, compile time, environment, symbol macro, place, setf expansion, and `eval-when`); each is now one entry citing every chapter. No duplicates remain. Nine entries did not match their chapter's text literally; all nine were wording variants (a comma list, an en dash, a plural), checked by stem.
+  4. **Table of contents:** five Part II titles were abbreviated versions of the chapter titles; they now match the book exactly.
+  5. **Not done:** a read of every chapter against the chapter template; a check of the claims about the standard (the HyperSpec was not consulted in this installment); the Mermaid diagrams were not rendered.
 * **Not verified:** behavior on other Common Lisp implementations (claims rest on the ANSI standard); performance (no benchmarks yet); all text outside `[tested]` blocks (pseudocode, mathematical proofs). The proofs are written by hand and were not machine-checked; where tests accompany a proof they provide evidence, not certainty.
 
 ---
 
-*End of installment 24. Next: a short review of Part II, then Part III (see PROGRESS.md).*
+*End of installment 25. Next: Part III (see PROGRESS.md).*
