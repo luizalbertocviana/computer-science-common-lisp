@@ -184,3 +184,11 @@
 **Contract table.** The documentation of a library as a table: for each exported name, what it evaluates, returns, captures and signals; a test compares it to the real exports (Capstone).
 **Fresh image.** A new Lisp process that has loaded only what the library itself needs, used so that nothing the book defined can hide a missing dependency (Capstone).
 **Semantic versioning.** Version numbers read as patch (no change to the documented contract), minor (a name or permission added), major (a name or a contract removed or changed) (Capstone).
+**Church-Turing thesis.** The claim that the formal models of computation capture exactly what is intuitively computable; a thesis, not a theorem (Ch. 27).
+**Cost model.** The rule that says what each operation costs, such as unit cost or bit cost (Ch. 27).
+**Inductive invariant.** An invariant preserved from every state that satisfies it and the loop guard, reachable or not (Ch. 28).
+**Partial / total correctness.** Right answer if the program stops / right answer and it always stops (Ch. 28).
+**Variant.** A value in a well-founded order that strictly decreases on each pass, proving termination (Ch. 28).
+**Well-founded order.** An order with no infinite descending chain (Ch. 28).
+**Big O, Omega, Theta.** Eventual upper bound, lower bound, and both, up to a constant factor (Ch. 29).
+**Witness.** The constants c and n0 that show an asymptotic bound holds (Ch. 29).

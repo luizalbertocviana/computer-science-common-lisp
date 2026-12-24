@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 8 of the long-term project (Phase 1 architecture complete; Phase 2 in progress). Chapters written so far: **1 to 11** (Part I complete; Part II begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 26 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 29** and the Part II capstone (Parts I and II complete; Part III begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -1199,7 +1199,7 @@ Loop invariants and termination arguments (Chapter 28), the recurrences of divid
 | Hand proof by induction | certainty, insight | human effort |
 | Exhaustive enumeration (Chapter 2's formulas) | certainty for a finite universe | grows combinatorially |
 | Random property testing (`for-all`) | strong evidence, finds unexpected bugs | no certainty; generators must be well chosen |
-| Mechanized proof (Chapter 272) | certainty, checked by machine | steep learning curve |
+| Mechanized proof (Chapter 167) | certainty, checked by machine | steep learning curve |
 | Library: FiveAM `for-all`, `check-it`, `cl-quickcheck` | shrinking, richer generators | external dependencies (not used or tested here) |
 
 ## 3.12 Common mistakes
@@ -1761,7 +1761,7 @@ SQL's `WHERE` clauses with `EXISTS` and `NOT EXISTS` are first-order sentences o
 | Finite model enumeration (here) | refutation, finite satisfiability | cannot prove validity; blind to infinite-only sentences |
 | Resolution / tableau provers | proofs of validity (semi-decision) | may not terminate on invalid sentences |
 | SMT solvers | decision for useful decidable fragments | restricted theories |
-| Interactive provers (Chapter 272) | machine-checked proofs | human effort |
+| Interactive provers (Chapter 167) | machine-checked proofs | human effort |
 
 ## 4.14 Common mistakes
 
@@ -20657,6 +20657,913 @@ By this reading the export of `retry` during development was a fix before 1.0.0;
 ---
 
 
+# Part III: Algorithm Analysis
+
+Part II taught the language. Part III asks the three questions that apply to any program in any language: *what does it mean for it to be right, does it finish, and what does it cost?* It answers them with proofs, and where a claim can be executed it is executed. A test over a finite range can **refute** a claim about all inputs; it can never prove one. Each chapter keeps the two apart.
+
+# Chapter 27: What Is an Algorithm?
+
+## 27.1 Learning objectives
+
+After this chapter you can: separate a **problem**, an **instance**, an **algorithm** and a **program**; write a specification as a precondition and a postcondition, and test an implementation against it; state a cost model and say what it hides; and explain why some functions have no algorithm at all.
+
+## 27.2 Motivation
+
+"Multiply two numbers" is not an algorithm, and `(* a b)` does not tell you how it is done. To compare two methods, or to prove that no method exists, we need to say what a method *is* and what one step of it costs.
+
+## 27.3 Intuition
+
+A recipe that a patient clerk can follow with no insight: finitely many instructions, each unambiguous, applied to some input, stopping with an answer. The clerk may need unlimited scratch paper, but never a clever idea.
+
+## 27.4 Formal definitions
+
+* A **problem** is a relation between inputs and acceptable outputs, given by a **precondition** P(x) (which inputs are legal) and a **postcondition** Q(x, y) (which outputs are correct).
+* An **instance** is one input satisfying P.
+* An **algorithm** (following Knuth's description) is finite, definite (each step unambiguous), has inputs and outputs, is effective (each step is basic enough to carry out), and **terminates** on every legal input. A method with all of these except guaranteed termination is a *procedure*.
+* A **program** is an algorithm or procedure written in a particular language.
+
+Several outputs may be acceptable: "return *a* position of the key" is a relation, not a function.
+
+The definition above is informal. The formal ones (Turing machines, the lambda calculus of Chapter 14, register machines) were shown to compute the same class of functions. The **Church–Turing thesis** says this class is exactly what is intuitively computable. It is a thesis, not a theorem: "intuitively computable" is not a mathematical object.
+
+## 27.5 Mathematical foundations: more problems than programs
+
+A program is a finite string over a finite alphabet, so there are countably many. Functions from the naturals to {0, 1} are uncountable: given any list f₀, f₁, f₂, …, the function d(i) = 1 − fᵢ(i) differs from every fᵢ at i. So **some functions are computed by no program**. This argument exhibits no interesting example; the halting problem (Part X) does.
+
+## 27.6 How it works: a machine we can count
+
+To talk about steps we fix a machine. Ours is a small **random access machine**: named registers holding natural numbers, and instructions that each cost one step.
+
+| Instruction | Effect |
+|---|---|
+| `(:set r x)` | r := x |
+| `(:add r x)` | r := r + x |
+| `(:sub r x)` | r := max(0, r − x) |
+| `(:half r)` | r := ⌊r/2⌋ |
+| `(:jump label)` | continue at label |
+| `(:jump-zero r label)` | jump if r = 0 |
+| `(:jump-odd r label)` | jump if r is odd |
+| `(:halt)` | stop |
+
+Here x is a register name or a natural number, and a bare symbol in the program is a label.
+
+## 27.7 Algorithms and pseudocode
+
+Two ways to multiply a by a natural number b:
+
+```text
+repeated-addition(a, b):            halving(a, b):
+  r ← 0                               r ← 0
+  while b ≠ 0:                        while b ≠ 0:
+      r ← r + a                           if b is odd: r ← r + a
+      b ← b − 1                           a ← a + a ; b ← ⌊b/2⌋
+  return r                            return r
+```
+
+## 27.8 Common Lisp implementation
+
+The machine validates the whole program before running it, so a misspelled label is reported even on a path never taken. `:fuel` bounds the run, because the machine can express loops that never end.
+
+```lisp
+;;; [tested] analysis/ch27-algorithms.lisp
+(in-package :cs)
+
+(defun ram-check-program (program)
+  "Signal an error unless every instruction of PROGRAM is well formed and every label exists."
+  (dolist (instruction program program)
+    (unless (symbolp instruction)
+      (destructuring-bind (operator &optional a b) instruction
+        (ecase operator
+          ((:set :add :sub) (assert (and a (symbolp a) (typep b '(or symbol (integer 0))))))
+          (:half (assert (and a (symbolp a))))
+          (:jump (assert (member a program)))
+          ((:jump-zero :jump-odd) (assert (member b program)))
+          (:halt))))))
+
+(defun ram-run (program inputs &key (fuel 100000))
+  "Run PROGRAM with registers initialised from the alist INPUTS; unset registers are 0.
+Returns (values register-reader steps status); STATUS is :HALTED or :OUT-OF-FUEL."
+  (ram-check-program program)
+  (let ((registers (make-hash-table))
+        (pc program)
+        (steps 0))
+    (loop for (name . value) in inputs do (setf (gethash name registers) value))
+    (flet ((ref (x) (if (integerp x) x (gethash x registers 0)))
+           (done (status)
+             (return-from ram-run
+               (values (lambda (name) (gethash name registers 0)) steps status))))
+      (loop
+        (loop while (and pc (symbolp (first pc))) do (pop pc))   ; labels are free
+        (unless pc (done :halted))
+        (when (>= steps fuel) (done :out-of-fuel))
+        (destructuring-bind (operator &optional a b) (pop pc)
+          (incf steps)
+          (ecase operator
+            (:set (setf (gethash a registers) (ref b)))
+            (:add (setf (gethash a registers) (+ (ref a) (ref b))))
+            (:sub (setf (gethash a registers) (max 0 (- (ref a) (ref b)))))
+            (:half (setf (gethash a registers) (floor (ref a) 2)))
+            (:jump (setf pc (member a program)))
+            (:jump-zero (when (zerop (ref a)) (setf pc (member b program))))
+            (:jump-odd (when (oddp (ref a)) (setf pc (member b program))))
+            (:halt (done :halted))))))))
+
+(defparameter *ram-multiply-by-addition*
+  '((:set r 0)
+    top (:jump-zero b end)
+    (:add r a)
+    (:sub b 1)
+    (:jump top)
+    end (:halt)))
+
+(defparameter *ram-multiply-by-halving*
+  '((:set r 0)
+    top (:jump-zero b end)
+    (:jump-odd b add)
+    (:jump double)
+    add (:add r a)
+    double (:add a a)
+    (:half b)
+    (:jump top)
+    end (:halt)))
+
+(defun ram-multiply (program a b)
+  "(values product steps) for one of the two multiplication programs."
+  (multiple-value-bind (register steps status)
+      (ram-run program (list (cons 'a a) (cons 'b b)))
+    (assert (eq status :halted))
+    (values (funcall register 'r) steps)))
+
+(deftest test-ram-multiplication
+  (dotimes (a 20)
+    (dotimes (b 40)
+      (multiple-value-bind (product steps) (ram-multiply *ram-multiply-by-addition* a b)
+        (check (= product (* a b)))
+        (check (= steps (+ (* 4 b) 3))))
+      (multiple-value-bind (product steps) (ram-multiply *ram-multiply-by-halving* a b)
+        (check (= product (* a b)))
+        (check (= steps (+ (* 6 (integer-length b)) 3)))))))
+
+(deftest test-ram-limits
+  (multiple-value-bind (register steps status) (ram-run '(top (:jump top)) '() :fuel 50)
+    (declare (ignore register))
+    (check (= steps 50))
+    (check (eq status :out-of-fuel)))
+  (check (handler-case (progn (ram-run '((:halt) (:jump nowhere)) '()) nil)
+           (error () t)))
+  (check (handler-case (progn (ram-run '((:frobnicate x)) '()) nil)
+           (error () t))))
+```
+
+The step counts are **exact**, and the tests assert them: 4b + 3 against 6L + 3, where L = `(integer-length b)` is the number of bits of b.
+
+### Specifications you can run
+
+A specification is two predicates. Testing all instances up to a size finds the smallest failures first.
+
+```lisp
+;;; [tested] analysis/ch27-algorithms.lisp
+(defun all-lists (elements max-length)
+  "Every list over ELEMENTS of length 0..MAX-LENGTH, shortest first."
+  (loop with layer = (list '())
+        for length from 0 to max-length
+        append layer
+        do (setf layer (loop for tail in layer
+                             append (loop for e in elements collect (cons e tail))))))
+
+(defun find-counterexample (algorithm instances postcondition &key (precondition (constantly t)))
+  "The first instance satisfying PRECONDITION on which ALGORITHM signals an error or
+returns an output rejected by POSTCONDITION. Returns (values instance found-p)."
+  (dolist (x instances (values nil nil))
+    (when (funcall precondition x)
+      (unless (handler-case (funcall postcondition x (funcall algorithm x))
+                (error () nil))
+        (return (values x t))))))
+
+(defun ordered-p (list)
+  (loop for (a b) on list
+        always (or (null b) (<= a b))))
+
+(defun permutation-of-p (a b)
+  "True when lists A and B hold the same elements with the same multiplicities."
+  (and (= (length a) (length b))
+       (every (lambda (x) (= (count x a) (count x b))) a)))
+
+(defun weak-sorting-postcondition (input output)
+  (declare (ignore input))
+  (ordered-p output))
+
+(defun sorting-postcondition (input output)
+  (and (ordered-p output) (permutation-of-p input output)))
+
+(deftest test-specifications
+  (let ((instances (all-lists '(0 1 2) 4)))
+    (check (= (length instances) (+ 1 3 9 27 81)))
+    ;; A "sorting algorithm" that returns nothing satisfies the weak specification.
+    (check (not (nth-value 1 (find-counterexample (constantly '()) instances
+                                                  #'weak-sorting-postcondition))))
+    (check (nth-value 1 (find-counterexample (constantly '()) instances
+                                             #'sorting-postcondition)))
+    ;; Removing duplicates while sorting is a subtler bug; the smallest witness has length 2.
+    (multiple-value-bind (witness found)
+        (find-counterexample (lambda (x) (sort (copy-list (remove-duplicates x)) #'<))
+                             instances #'sorting-postcondition)
+      (check found)
+      (check (equal witness '(0 0))))
+    (check (not (nth-value 1 (find-counterexample (lambda (x) (sort (copy-list x) #'<))
+                                                  instances #'sorting-postcondition))))))
+
+(deftest test-specification-edges
+  ;; A crash counts as a counterexample.
+  (check (nth-value 1 (find-counterexample (lambda (x) (declare (ignore x)) (error "boom"))
+                                           '(()) (constantly t))))
+  ;; Same elements, different multiplicities.
+  (check (not (permutation-of-p '(0 0 1) '(0 1 1)))))
+
+(defun diagonal-function (functions)
+  "A 0/1 function that differs from the Ith of FUNCTIONS (each 0/1 valued) at I."
+  (lambda (i)
+    (if (< i (length functions))
+        (- 1 (funcall (nth i functions) i))
+        0)))
+
+(deftest test-diagonal
+  (let* ((functions (list (constantly 0) (constantly 1)
+                          (lambda (n) (mod n 2)) (lambda (n) (if (< n 2) 1 0))))
+         (d (diagonal-function functions)))
+    (loop for f in functions
+          for i from 0
+          do (check (/= (funcall d i) (funcall f i))))))
+```
+
+## 27.9 Correctness
+
+**Halving multiplication.** Claim: at every arrival at `top`, r + a·b equals the product A·B of the inputs. Initially r = 0, a = A, b = B. One pass with b = 2q + s (s ∈ {0,1}) produces r′ = r + s·a, a′ = 2a, b′ = q, and r′ + a′b′ = r + s·a + 2aq = r + a·b. The loop ends because b strictly decreases while positive; then b = 0, so r = A·B. ∎ Chapter 28 turns this pattern into a method.
+
+## 27.10 Complexity: what does a step cost?
+
+The **unit-cost model** charges 1 per instruction whatever the size of the numbers. The **logarithmic (bit) cost model** charges in proportion to the number of bits. Unit cost is reasonable while numbers fit in a machine word and badly misleading when they do not: k squarings cost k unit steps but build a number of 2ᵏ + 1 bits.
+
+```lisp
+;;; [tested] analysis/ch27-algorithms.lisp
+(defun repeated-square (x k)
+  (dotimes (i k x) (setf x (* x x))))
+
+(deftest test-unit-cost-hides-size
+  (loop for k from 0 to 16
+        do (check (= (integer-length (repeated-square 2 k)) (1+ (expt 2 k))))))
+```
+
+So repeated addition is **linear in the value** of b and therefore **exponential in the number of bits** of b; halving is linear in the number of bits. Input *size* means bits, unless a chapter says otherwise.
+
+## 27.11 Practical applications
+
+Halving multiplication is the same scheme as fast exponentiation (`mod-expt`, Chapter 7) with addition in place of multiplication. Fuel-limited interpreters are used wherever untrusted programs must be stopped.
+
+## 27.12 Alternatives and comparisons
+
+| Model | Good for | Hides |
+|---|---|---|
+| Unit-cost RAM | most algorithm analysis | number size, memory hierarchy |
+| Bit cost | arithmetic on big integers | constant factors |
+| Turing machine | impossibility and complexity classes | practical efficiency |
+| Measurement (Chapter 21) | this program on this machine | behaviour on other inputs |
+
+## 27.13 Common mistakes
+
+* Calling an algorithm correct without saying correct *for which specification*.
+* Forgetting half of a postcondition ("is sorted" without "is a permutation").
+* Using unit cost on bignums.
+* Treating a fuel limit running out as proof that a program loops. It shows only that it had not stopped yet.
+
+## 27.14 Macro Verdict
+
+**No macro.** A RAM program is data, read and validated at run time, and specifications are ordinary functions passed as values. A `define-specification` form would only rename `defun`.
+
+## 27.15 Exercises
+
+1. *(Beginner)* Write a RAM program that adds two registers using only `:add` with the constant 1, `:sub` and jumps. State its exact step count.
+2. *(Beginner)* Write the postcondition for "return a position of KEY in a list, or NIL if absent".
+3. *(Intermediate)* Write a RAM program computing ⌊a/b⌋ for b > 0 and prove it with an invariant.
+4. *(Intermediate)* What does your program of 3 do when b = 0? Demonstrate it without hanging.
+5. *(Advanced)* Explain why the diagonal argument does not show that the *computable* 0/1 total functions are uncountable, although it applies to any list of them.
+
+## 27.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 1, section 1.1. Turing, "On computable numbers" (1936). Cormen et al., *Introduction to Algorithms*, chapters on the RAM model.
+
+## 27.17 Chapter summary
+
+A problem is a relation given by a precondition and a postcondition; an algorithm is a finite, definite, effective method that always terminates and satisfies it. Cost means nothing without a model. There are countably many programs and uncountably many functions, so most functions have no algorithm.
+
+---
+
+# Chapter 28: Correctness, Termination, Loop Invariants
+
+## 28.1 Learning objectives
+
+After this chapter you can: distinguish partial from total correctness; prove a loop with an invariant and a variant; make both executable; and tell a **true** invariant from an **inductive** one.
+
+## 28.2 Motivation
+
+A test says what happened on the inputs you tried. A loop proof says what happens on all of them. The same three-part argument underlies the correctness of searching, sorting, graph algorithms and protocols.
+
+## 28.3 Intuition
+
+An **invariant** is a promise the loop keeps every time round: whatever else changes, this stays true. A **variant** is a countdown: a quantity that falls on every pass and cannot fall forever. The invariant gives the right answer *if* the loop stops; the variant shows that it stops.
+
+## 28.4 Formal definitions
+
+With precondition P and postcondition Q, a program is **partially correct** if every terminating run from a state satisfying P ends in a state satisfying Q. It is **totally correct** if in addition every such run terminates.
+
+For `while G do S`, an invariant I proves partial correctness through three obligations:
+
+1. **Initiation:** P implies I on entry.
+2. **Preservation:** from any state satisfying I and G, executing S yields a state satisfying I.
+3. **Exit:** I and not G imply Q.
+
+A **variant** is a function V from states into a **well-founded order** (one with no infinite descending chain) that strictly decreases on every pass. The naturals are well founded; the integers are not. Tuples of k naturals ordered lexicographically are well founded too.
+
+## 28.5 Mathematical foundations
+
+**Soundness.** By induction on the number of completed passes, I holds at every test of G (initiation is the base case, preservation the step). If the loop exits, I ∧ ¬G holds, so Q holds. If V decreases on each pass in a well-founded order, infinitely many passes would give an infinite descending chain, which does not exist. ∎
+
+**Why lexicographic order is well founded** (pairs): in an infinite descending chain the first components never increase, so from some point they are constant (naturals). From there the second components strictly decrease forever, which is impossible. Induction on k gives tuples.
+
+## 28.6 How it works
+
+Checking invariants at run time tests preservation on the states your inputs reach. Checking a variant turns many infinite loops into an immediate, named error. Neither is a proof.
+
+## 28.7 Algorithms and pseudocode
+
+```text
+binary-search(v, key):                       { v is sorted }
+  low ← 0 ; high ← length(v)
+  while low < high:                          I: if key is in v, it is in v[low..high)
+      mid ← ⌊(low + high)/2⌋                 V: high − low
+      if v[mid] = key: return mid
+      if v[mid] < key: low ← mid + 1 else high ← mid
+  return none
+```
+
+## 28.8 Common Lisp implementation
+
+Chapter 7 defined `while-invariant`. `verified-while` adds a variant on top of it. The body appears once in the expansion, and the variant is evaluated only while `*check-invariants*` is true.
+
+```lisp
+;;; [tested] analysis/ch28-correctness.lisp
+(in-package :cs)
+
+(define-condition variant-violation (error)
+  ((label :initarg :label :reader variant-violation-label)
+   (before :initarg :before :reader variant-violation-before)
+   (after :initarg :after :reader variant-violation-after))
+  (:report (lambda (c stream)
+             (format stream "Variant of ~A did not decrease: ~S then ~S"
+                     (variant-violation-label c)
+                     (variant-violation-before c)
+                     (variant-violation-after c)))))
+
+(defun natural-tuple-p (x)
+  (or (typep x '(integer 0))
+      (and (consp x) (every (lambda (n) (typep n '(integer 0))) x))))
+
+(defun variant-decreases-p (before after)
+  "True when AFTER is strictly below BEFORE: naturals, or equal-length lists of
+naturals in lexicographic order."
+  (and (natural-tuple-p before)
+       (natural-tuple-p after)
+       (if (integerp before)
+           (and (integerp after) (< after before))
+           (and (consp after)
+                (= (length before) (length after))
+                (loop for b in before
+                      for a in after
+                      unless (= a b) return (< a b)
+                      finally (return nil))))))
+
+(defmacro verified-while ((&key (invariant t) variant (label "loop")) test &body body)
+  "Like WHILE-INVARIANT, and also require VARIANT (if supplied) to decrease on every
+pass that runs to the end of BODY. Passes left with RETURN are not checked."
+  (with-gensyms (before after start stop)
+    `(let ((,before nil))
+       (flet ((,start ()
+                (when *check-invariants*
+                  (setf ,before ,(if variant `(copy-tree ,variant) nil))))
+              (,stop ()
+                ,(when variant
+                   `(when *check-invariants*
+                      (let ((,after ,variant))
+                        (unless (variant-decreases-p ,before ,after)
+                          (error 'variant-violation
+                                 :label ,label :before ,before :after ,after)))))))
+         (while-invariant (,invariant :label ,label)
+             ,test
+           (,start)
+           ,@body
+           (,stop))))))
+```
+
+Every name the expansion introduces is a gensym, so the body, the variant and the label cannot be captured (Chapter 17).
+
+### Binary search, right and wrong
+
+```lisp
+;;; [tested] analysis/ch28-correctness.lisp
+(defun binary-search (vector key)
+  "An index of KEY in the sorted VECTOR of reals, or NIL."
+  (let ((low 0) (high (length vector)))
+    (verified-while (:invariant (or (not (find key vector))
+                                    (find key vector :start low :end high))
+                     :variant (- high low)
+                     :label "binary search")
+        (< low high)
+      (let ((mid (floor (+ low high) 2)))
+        (cond ((= (aref vector mid) key) (return-from binary-search mid))
+              ((< (aref vector mid) key) (setf low (1+ mid)))
+              (t (setf high mid)))))
+    nil))
+
+(defun binary-search-stuck (vector key)
+  "Deliberately wrong: LOW <- MID can leave the interval unchanged."
+  (let ((low 0) (high (length vector)))
+    (verified-while (:variant (- high low) :label "stuck search")
+        (< low high)
+      (let ((mid (floor (+ low high) 2)))
+        (cond ((= (aref vector mid) key) (return-from binary-search-stuck mid))
+              ((< (aref vector mid) key) (setf low mid))
+              (t (setf high mid)))))
+    nil))
+
+(deftest test-binary-search
+  (let ((*check-invariants* t))
+    (dolist (list (all-lists '(1 3 5) 5))
+      (when (ordered-p list)
+        (let ((v (coerce list 'vector)))
+          (loop for key from 0 to 6
+                for index = (binary-search v key)
+                do (check (if (find key v)
+                              (and index (= (aref v index) key))
+                              (null index)))))))
+    (check (handler-case (progn (binary-search-stuck (vector 1 3) 5) nil)
+             (variant-violation () t)))))
+```
+
+### Insertion sort and the Dutch national flag
+
+```lisp
+;;; [tested] analysis/ch28-correctness.lisp
+(defun insertion-sort (input)
+  "A sorted copy of the sequence INPUT of reals, as a vector."
+  (let* ((v (map 'vector #'identity input))
+         (n (length v))
+         (i 1))
+    (verified-while (:invariant (ordered-p (coerce (subseq v 0 (min i n)) 'list))
+                     :variant (max 0 (- n i))
+                     :label "insertion sort")
+        (< i n)
+      (let ((x (aref v i))
+            (j i))
+        (verified-while (:variant j :label "insert")
+            (and (> j 0) (> (aref v (1- j)) x))
+          (setf (aref v j) (aref v (1- j)))
+          (decf j))
+        (setf (aref v j) x))
+      (incf i))
+    v))
+
+(defun dutch-flag (input)
+  "Rearrange a copy of INPUT (elements 0, 1, 2) into sorted order in one pass."
+  (let* ((v (map 'vector #'identity input))
+         (low 0)
+         (mid 0)
+         (high (length v)))
+    (verified-while (:invariant (and (every (lambda (x) (= x 0)) (subseq v 0 low))
+                                     (every (lambda (x) (= x 1)) (subseq v low mid))
+                                     (every (lambda (x) (= x 2)) (subseq v high)))
+                     :variant (- high mid)
+                     :label "Dutch flag")
+        (< mid high)
+      (ecase (aref v mid)
+        (0 (rotatef (aref v low) (aref v mid)) (incf low) (incf mid))
+        (1 (incf mid))
+        (2 (decf high) (rotatef (aref v mid) (aref v high)))))
+    v))
+
+(deftest test-verified-sorts
+  (let ((*check-invariants* t))
+    (dolist (list (all-lists '(0 1 2) 6))
+      (let ((expected (sort (copy-list list) #'<)))
+        (check (equal (coerce (insertion-sort list) 'list) expected))
+        (check (equal (coerce (dutch-flag list) 'list) expected))))))
+```
+
+### A lexicographic variant
+
+This loop counts b down to zero, then spends one unit of a and refills b with a large value. Neither a, b, nor any fixed weighting a·K + b with constant K works for every refill size, but the pair (a, b) does.
+
+```lisp
+;;; [tested] analysis/ch28-correctness.lisp
+(defun drain (a b refill)
+  "Count the passes needed to empty the counters A and B; REFILL maps A to a new B."
+  (let ((passes 0))
+    (verified-while (:variant (list a b) :label "drain")
+        (or (> a 0) (> b 0))
+      (if (> b 0)
+          (decf b)
+          (progn (decf a) (setf b (funcall refill a))))
+      (incf passes))
+    passes))
+
+(deftest test-lexicographic-variant
+  (let ((*check-invariants* t))
+    (check (= (drain 0 0 (constantly 9)) 0))
+    (check (= (drain 3 2 (constantly 5)) (+ 2 (* 3 6))))
+    (check (= (drain 3 0 (lambda (a) (* 100 a))) (+ 3 200 100 0))))
+  (check (variant-decreases-p '(1 0) '(0 1000)))
+  (check (not (variant-decreases-p '(1 0) '(1 0))))
+  (check (not (variant-decreases-p 0 -1))))
+```
+
+### True is not the same as inductive
+
+Preservation is a claim about **every** state satisfying I and G, reachable or not. On a finite state space we can check all three obligations exhaustively, which is a genuine proof *for that space*.
+
+```lisp
+;;; [tested] analysis/ch28-correctness.lisp
+(defun check-inductive (&key states initial-p guard step invariant post)
+  "Check the three loop obligations over the finite list STATES.
+Returns :PROVED, or (values :INITIATION state), (values :PRESERVATION state next)
+or (values :EXIT state) for the first failure."
+  (dolist (s states)
+    (when (and (funcall initial-p s) (not (funcall invariant s)))
+      (return-from check-inductive (values :initiation s))))
+  (dolist (s states)
+    (when (and (funcall invariant s) (funcall guard s))
+      (let ((next (funcall step s)))
+        (unless (funcall invariant next)
+          (return-from check-inductive (values :preservation s next))))))
+  (dolist (s states :proved)
+    (when (and (funcall invariant s) (not (funcall guard s)) (not (funcall post s)))
+      (return-from check-inductive (values :exit s)))))
+
+(deftest test-initiation-failure
+  (multiple-value-bind (verdict state) (check-inductive :states '(0 1)
+                                                        :initial-p #'zerop
+                                                        :guard (constantly nil)
+                                                        :step #'identity
+                                                        :invariant #'plusp
+                                                        :post (constantly t))
+    (check (eq verdict :initiation))
+    (check (eql state 0))))
+
+(defun check-step-by-two (invariant)
+  "The loop x := (x + 2) mod 10 from x = 0, with the claim that x is never 7."
+  (check-inductive :states (loop for x below 10 collect x)
+                   :initial-p #'zerop
+                   :guard (constantly t)
+                   :step (lambda (x) (mod (+ x 2) 10))
+                   :invariant invariant
+                   :post (constantly t)))
+
+(deftest test-inductive-invariants
+  ;; "x /= 7" is true in every reachable state, yet it is not inductive: 5 -> 7.
+  (multiple-value-bind (verdict state next) (check-step-by-two (lambda (x) (/= x 7)))
+    (check (eq verdict :preservation))
+    (check (= state 5))
+    (check (= next 7)))
+  ;; Strengthening it to "x is even" gives an inductive invariant that implies it.
+  (check (eq (check-step-by-two #'evenp) :proved))
+  ;; Summing 1..10: the state is (i . s).
+  (let ((states (loop for i from 0 to 10
+                      append (loop for s from 0 to 55 collect (cons i s)))))
+    (flet ((verdict (invariant)
+             (check-inductive
+              :states states
+              :initial-p (lambda (x) (equal x '(0 . 0)))
+              :guard (lambda (x) (< (car x) 10))
+              :step (lambda (x) (cons (1+ (car x)) (+ (cdr x) (car x) 1)))
+              :invariant invariant
+              :post (lambda (x) (= (cdr x) 55)))))
+      (check (eq (verdict (lambda (x) (= (* 2 (cdr x)) (* (car x) (1+ (car x))))))
+                 :proved))
+      ;; Too weak to give the postcondition:
+      (check (eq (verdict (constantly t)) :exit)))))
+```
+
+## 28.9 Correctness of the examples
+
+**Binary search.** Initiation: the interval is the whole vector. Preservation: if v[mid] < key, sortedness puts every index ≤ mid below key, so an occurrence must be in [mid+1, high); the other case is symmetric. Exit: the interval is empty, so key is absent. Variant: low ≤ mid < high, so both `mid + 1` and `mid` shrink high − low by at least 1.
+
+**Dutch flag.** The four regions are zeros `[0, low)`, ones `[low, mid)`, unknown `[mid, high)`, twos `[high, n)`. Each branch shrinks the unknown region by one. After swapping in a 0, the element moved to `mid` came from the ones region (or is the 0 itself), so advancing `mid` is safe; after swapping in from `high`, it is unknown, so `mid` stays.
+
+**Insertion sort** also needs "v is a permutation of the input", which the sortedness invariant above does not say; the tests check it against `sort`. This is the lesson of Chapter 27 again.
+
+## 28.10 Complexity analysis
+
+Checking costs extra: the binary-search invariant scans the vector, turning an O(log n) search into O(n log n) while `*check-invariants*` is true. That is why checking is off by default. A variant also gives a **bound**: a natural-number variant that starts at V₀ allows at most V₀ passes. It is often far from tight (binary search does about log₂ n passes, not n).
+
+## 28.11 Practical applications
+
+Contracts and assertions in production systems; model checkers, which explore finite state spaces as `check-inductive` does on a small scale; and verifiers that ask you for exactly an invariant and a variant.
+
+## 28.12 Alternatives and comparisons
+
+| Technique | Establishes | Cost |
+|---|---|---|
+| Tests | behaviour on chosen inputs | low |
+| Run-time invariants | no violation on the runs made | slow runs |
+| Exhaustive inductiveness check | all obligations on a finite space | exponential in state size |
+| Proof by hand | all inputs, if the proof is right | thought |
+| Machine-checked proof (Chapter 167) | all inputs, checker trusted | much effort |
+
+## 28.13 Common mistakes
+
+* An invariant that is true but useless (`t`): it fails the exit obligation.
+* An invariant that is true but not inductive: the proof stalls; strengthen it.
+* A variant that can decrease forever, such as a positive rational or a negative integer.
+* Stating partial correctness and claiming total correctness. No general procedure decides termination (Part X). Whether the Collatz loop always stops was still an open problem as of this writing.
+
+## 28.14 Macro Verdict
+
+**A macro is justified, narrowly.** `verified-while` must evaluate the variant before and after a body written at the call site, and skip it entirely when checking is off. A function would need the test, body, invariant and variant all wrapped in lambdas. The logic that decides whether a variant decreased is an ordinary function, `variant-decreases-p`, tested on its own.
+
+## 28.15 Exercises
+
+1. *(Beginner)* Give invariant and variant for the loop computing the maximum of a non-empty vector, and run it with `verified-while`.
+2. *(Intermediate)* Prove Euclid's algorithm totally correct, naming the variant.
+3. *(Intermediate)* Find the smallest state at which "s ≤ 55" fails to be inductive for the summing loop.
+4. *(Intermediate)* What goes wrong if `verified-while` omits `copy-tree` and the variant is a list the body mutates?
+5. *(Advanced)* Show that the set of **reachable** states is always an inductive invariant. Why does that not make finding invariants easy?
+
+## 28.16 Further reading
+
+Floyd, "Assigning meanings to programs" (1967). Hoare, "An axiomatic basis for computer programming" (1969). Dijkstra, *A Discipline of Programming* (1976). Gries, *The Science of Programming* (1981).
+
+## 28.17 Chapter summary
+
+Invariant plus exit condition gives partial correctness; a well-founded variant gives termination. A proof needs an *inductive* invariant, which may have to be stronger than the property you care about.
+
+---
+
+# Chapter 29: Asymptotics: O, Ω, Θ
+
+## 29.1 Learning objectives
+
+After this chapter you can: count the operations of a program as a function of input size; use O, Ω and Θ with explicit witnesses; prove bounds for polynomials; order common growth rates; and say what experiments can and cannot show.
+
+## 29.2 Motivation
+
+Seconds depend on the machine, the compiler and the day. The way the number of operations **grows** with the input does not, and it decides which programs remain usable when data grows.
+
+## 29.3 Intuition
+
+Double the input. A linear program does twice the work, a quadratic one four times, a cubic one eight times, and an exponential one *squares* its work (for 2ⁿ). Asymptotic notation keeps that behaviour and discards constant factors.
+
+## 29.4 Formal definitions
+
+Let f and g be eventually non-negative functions of n.
+
+* f ∈ **O(g)**: there are c > 0 and n₀ with f(n) ≤ c·g(n) for all n ≥ n₀.
+* f ∈ **Ω(g)**: there are c > 0 and n₀ with f(n) ≥ c·g(n) for all n ≥ n₀.
+* f ∈ **Θ(g)**: both.
+* f ∈ **o(g)**: for *every* c > 0 there is an n₀ with f(n) ≤ c·g(n) for n ≥ n₀.
+
+O(g) is a **set**; "f = O(g)" is a customary abuse of "∈". The pair (c, n₀) is a **witness**.
+
+**Running time** T(n) is usually the *worst case* number of basic operations over all inputs of size n (Chapter 30 covers the others). O is an upper bound on a function, *not* a synonym for "worst case": the best case also has O, Ω and Θ bounds.
+
+## 29.5 Mathematical foundations: polynomials
+
+**Theorem.** If p(n) = a_d n^d + … + a₀ with a_d > 0, then p ∈ Θ(n^d). Let S = Σ_{i<d} |a_i|. For n ≥ 1:
+
+* **Upper:** p(n) ≤ Σ|a_i| n^i ≤ (S + a_d)·n^d.
+* **Lower:** p(n) ≥ a_d n^d − S n^{d−1}, which is at least (a_d/2)·n^d as soon as n ≥ 2S/a_d.
+
+So c₁ = a_d/2, c₂ = S + a_d, n₀ = max(1, ⌈2S/a_d⌉). ∎
+
+## 29.6 How it works: refuting and proving
+
+A program can check f(n) ≤ c·g(n) for finitely many n. A violation **refutes that witness**. It does not refute f ∈ O(g), since another witness may work. No violation up to a limit proves nothing about larger n. Proof needs an argument such as the one above.
+
+## 29.7 Algorithms and pseudocode
+
+```text
+count-triples(n):                 pairs-by-multiples(n):
+  t ← 0                             t ← 0
+  for i < n:                        for i from 1 to n:
+    for j from i+1 to n−1:            for j from i to n step i:
+      for k from j+1 to n−1:              t ← t + 1
+        t ← t + 1                   return t
+  return t
+```
+
+## 29.8 Common Lisp implementation
+
+All arithmetic on witnesses uses exact rationals, so a comparison is never wrong because of rounding.
+
+```lisp
+;;; [tested] analysis/ch29-time.lisp
+(in-package :cs)
+
+(defun witness-violation (f g c n0 limit)
+  "The first n in [N0, LIMIT] with f(n) > C*g(n), or NIL."
+  (loop for n from n0 to limit
+        when (> (funcall f n) (* c (funcall g n))) return n))
+
+(defun polynomial-value (coefficients n)
+  "COEFFICIENTS run from the constant term upward (Horner's rule)."
+  (reduce (lambda (a acc) (+ a (* n acc))) coefficients :from-end t :initial-value 0))
+
+(defun polynomial-theta-witness (coefficients)
+  "(values c1 c2 n0) from the theorem of 29.5; the leading coefficient must be positive."
+  (let ((leading (car (last coefficients)))
+        (rest-sum (reduce #'+ (butlast coefficients) :key #'abs)))
+    (check-type leading (rational (0)))
+    (values (/ leading 2)
+            (+ rest-sum leading)
+            (max 1 (ceiling (* 2 rest-sum) leading)))))
+
+(deftest test-polynomial-witness
+  (let ((rng (make-rng 2029)))
+    (dotimes (trial 300)
+      (let* ((degree (random-below rng 5))
+             (coefficients (append (loop repeat degree
+                                         collect (- (random-below rng 101) 50))
+                                   (list (1+ (random-below rng 20))))))
+        (multiple-value-bind (c1 c2 n0) (polynomial-theta-witness coefficients)
+          (let ((p (lambda (n) (polynomial-value coefficients n)))
+                (power (lambda (n) (expt n degree))))
+            (check (not (witness-violation p power c2 n0 (+ n0 200))))
+            (check (not (witness-violation (lambda (n) (* c1 (funcall power n)))
+                                           p 1 n0 (+ n0 200))))))))))
+
+(deftest test-witness-refutation
+  ;; 100n <= n^2 fails below 100, so n0 matters ...
+  (check (= (witness-violation (lambda (n) (* 100 n)) (lambda (n) (* n n)) 1 1 500) 1))
+  (check (not (witness-violation (lambda (n) (* 100 n)) (lambda (n) (* n n)) 1 100 500)))
+  ;; ... and n^2 <= 1000n survives every test up to 1000, then fails.
+  (check (not (witness-violation (lambda (n) (* n n)) #'identity 1000 1 1000)))
+  (check (= (witness-violation (lambda (n) (* n n)) #'identity 1000 1 2000) 1001)))
+```
+
+The last two checks are the warning: a bound that is false passed a thousand consecutive tests.
+
+### Counting operations
+
+```lisp
+;;; [tested] analysis/ch29-time.lisp
+(defun count-triples (n)
+  (let ((count 0))
+    (dotimes (i n count)
+      (loop for j from (1+ i) below n
+            do (loop for k from (1+ j) below n
+                     do (incf count))))))
+
+(defun count-multiple-pairs (n)
+  (let ((count 0))
+    (loop for i from 1 to n
+          do (loop for j from i to n by i
+                   do (incf count)))
+    count))
+
+(deftest test-operation-counts
+  (loop for n from 0 to 60
+        do (check (= (count-triples n) (binomial n 3))))
+  (loop for n from 1 to 300
+        for count = (count-multiple-pairs n)
+        for harmonic = (harmonic-number n)
+        do (check (= count (loop for i from 1 to n sum (floor n i))))
+           (check (< (* n (1- harmonic)) count))
+           (check (<= count (* n harmonic)))))
+```
+
+`count-triples` performs C(n, 3) = n(n−1)(n−2)/6 increments, so Θ(n³). The second loop runs ⌊n/i⌋ times for each i. Since n/i − 1 < ⌊n/i⌋ ≤ n/i, the total lies between n(Hₙ − 1) and n·Hₙ, and Hₙ grows like ln n: **Θ(n log n)**, although the code is "a loop inside a loop". Nesting depth is not a complexity analysis.
+
+### Comparing growth rates
+
+Many bounds have the form bⁿ · n^k · (log n)^m with b ≥ 1. Then
+
+ln(f₁/f₂) = n·ln(b₁/b₂) + (k₁−k₂)·ln n + (m₁−m₂)·ln ln n.
+
+Each term outgrows the ones after it, so the **first non-zero difference decides**: compare (b, k, m) lexicographically.
+
+```lisp
+;;; [tested] analysis/ch29-time.lisp
+(defun growth-compare (f g)
+  "F and G are lists (b k m) standing for b^n * n^k * (log n)^m.
+Returns :SMALLER when f is in o(g), :LARGER when g is in o(f), else :SAME."
+  (loop for x in f
+        for y in g
+        unless (= x y) return (if (< x y) :smaller :larger)
+        finally (return :same)))
+
+(defun log-growth-ratio (f g n)
+  "ln(f(n)/g(n)) as a double float, for n >= 3."
+  (destructuring-bind (b1 k1 m1) f
+    (destructuring-bind (b2 k2 m2) g
+      (+ (* n (log (float (/ b1 b2) 1d0)))
+         (* (- k1 k2) (log (float n 1d0)))
+         (* (- m1 m2) (log (log (float n 1d0))))))))
+
+(deftest test-growth-order
+  (let ((ordered '((1 0 0)        ; 1
+                   (1 0 1)        ; log n
+                   (1 1/2 0)      ; sqrt n
+                   (1 1 0)        ; n
+                   (1 1 1)        ; n log n
+                   (1 2 0)        ; n^2
+                   (1 3 0)        ; n^3
+                   (2 0 0)        ; 2^n
+                   (2 1 0)        ; n 2^n
+                   (3 0 0))))     ; 3^n
+    (loop for (f . larger) on ordered
+          do (check (eq (growth-compare f f) :same))
+             (dolist (g larger)
+               (check (eq (growth-compare f g) :smaller))
+               (check (eq (growth-compare g f) :larger))))))
+
+(deftest test-log-factor-ratio
+  ;; n log n over n is log n: the ratio's logarithm is ln ln n.
+  (check (< (abs (- (log-growth-ratio '(1 1 1) '(1 1 0) 1000) (log (log 1000d0)))) 1d-9)))
+
+(deftest test-asymptotic-is-eventual
+  ;; 1.001^n eventually beats n^10, but not at n = 1000 or n = 100,000.
+  (let ((exponential '(1001/1000 0 0))
+        (polynomial '(1 10 0)))
+    (check (eq (growth-compare exponential polynomial) :larger))
+    (check (minusp (log-growth-ratio exponential polynomial 1000)))
+    (check (minusp (log-growth-ratio exponential polynomial 100000)))
+    (check (plusp (log-growth-ratio exponential polynomial 200000)))))
+```
+
+### Not every pair is comparable
+
+```lisp
+;;; [tested] analysis/ch29-time.lisp
+(deftest test-incomparable-growth
+  (let ((f (lambda (n) (if (evenp n) n 1)))
+        (g (lambda (n) (if (evenp n) 1 n))))
+    ;; Each candidate witness c = 1000 fails in both directions.
+    (check (witness-violation f g 1000 1 5000))
+    (check (witness-violation g f 1000 1 5000))))
+```
+
+The test only refutes c = 1000. The proof: for any c, every even n > c violates f ≤ c·g, and every odd n > c violates g ≤ c·f, and both kinds occur beyond any n₀.
+
+## 29.9 Correctness
+
+`polynomial-theta-witness` is correct by 29.5. `growth-compare` is correct because n grows faster than ln n, which grows faster than ln ln n, so the sign of the first non-zero coefficient eventually fixes the sign of ln(f/g), and its magnitude tends to infinity.
+
+## 29.10 Complexity analysis
+
+Horner's rule uses d multiplications for degree d; evaluating each term by repeated multiplication uses about d²/2. `count-triples` is Θ(n³) while the closed form C(n, 3) needs a constant number of arithmetic operations (on numbers of O(log n) bits, Chapter 27's caveat).
+
+## 29.11 Practical applications
+
+Rough capacity estimates. Suppose a machine does 10⁹ simple operations per second (an assumed round figure) and n = 10⁶:
+
+| Growth | Operations | Time at 10⁹/s |
+|---|---|---|
+| n | 10⁶ | 1 ms |
+| n log₂ n | about 2·10⁷ | 20 ms |
+| n² | 10¹² | about 17 minutes |
+| n³ | 10¹⁸ | about 32 years |
+
+## 29.12 Alternatives and comparisons
+
+Asymptotic analysis, measurement (Chapter 21) and exact counting answer different questions. To test a hypothesis experimentally, time n and 2n: a ratio near 2^k suggests Θ(n^k). Logarithmic factors are nearly invisible to this method, and caches and garbage collection distort it.
+
+## 29.13 Common mistakes
+
+* "O(n²) is slower than O(n)." O is an upper bound; a function in O(n²) may be linear.
+* Ignoring n₀ and constants when n is small in practice.
+* Adding exponents carelessly: 2^{2n} is not O(2ⁿ), though log(n²) is Θ(log n).
+* Counting a call to `length`, `nth`, `member` or `append` as one step. On lists they are linear.
+* Forgetting which variable n measures: elements, bits, vertices or edges.
+
+## 29.14 Macro Verdict
+
+**No macro.** Witnesses, polynomials and growth classes are data and functions. An operation-counting macro could inject counters, but writing `(incf count)` where the operation you care about happens is clearer and says *what* is counted.
+
+## 29.15 Exercises
+
+1. *(Beginner)* Give a witness for 3n + 10 ∈ O(n).
+2. *(Beginner)* Is 2^{n+1} ∈ O(2ⁿ)? Is 2^{2n}? Prove both answers.
+3. *(Intermediate)* How many times does `(loop for i = 1 then (* 2 i) while (<= i n) ...)` run? Test your formula.
+4. *(Intermediate)* Count the appends' element copies when a list of n items is built with `(setf acc (append acc (list x)))`.
+5. *(Advanced)* Prove that log₂(n!) ∈ Θ(n log n) without Stirling's formula.
+
+## 29.16 Further reading
+
+Cormen et al., *Introduction to Algorithms*, "Growth of Functions". Knuth, "Big omicron and big omega and big theta," *SIGACT News* (1976). Graham, Knuth and Patashnik, *Concrete Mathematics*, chapter 9.
+
+## 29.17 Chapter summary
+
+Count basic operations as a function of input size; state bounds with witnesses; prove them, and use finite checks only to refute. Asymptotic order is about *eventual* behaviour, and not all pairs of functions are comparable.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -20813,4 +21720,11 @@ Notes, for honesty:
 
 ---
 
-*End of installment 25. Next: Part III (see PROGRESS.md).*
+* **Installment 26 (chapters 27-29, the start of Part III).** Environment: SBCL 2.2.9.debian. All three modes: 449 tests, 21431 checks, 0 failures; no duplicate names (the checker now scans `code/analysis/` too); the kit is unchanged at 19 tests, 223 checks. The record above the installment notes shows the earlier totals and is superseded by these.
+  1. The first build of the three chapters passed. Re-reading the draft before that build found a test that could destructively `sort` list structure shared between instances, and a plain variable `after` bound around a user-supplied `label` form; both were fixed first.
+  2. **Mutation testing** (`tools/analysis-mutate.lisp`, `tools/mutants/analysis.sexp`): 30 mutants of the chapter code; the first run left **4 survivors** (a crashing algorithm not counted as a counterexample; a permutation test ignoring multiplicities; no initiation failure; the `log log` term never checked). Four tests were added; then all 30 were detected, and a no-op control survived as it should. The solution code was not mutated.
+  3. The ASDF run prints 7 compiler warnings from deliberate Part II capture demonstrations; an unmodified copy of the installment 25 project prints the same count.
+  4. Three references to a nonexistent "Chapter 272" (two older, one new) now point to Chapter 167.
+  5. **Not established.** The further-reading citations in chapters 27-29 come from memory and were not checked against the works; the proofs are by hand; the hardware rate in 29.11 is an assumed round figure, not a measurement.
+
+*End of installment 26. Next: Chapter 30 (see PROGRESS.md).*

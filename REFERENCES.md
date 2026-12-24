@@ -74,3 +74,9 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Feldman, S. I. "Make: a program for maintaining computer programs." *Software: Practice and Experience* 9(4), 1979.
 * Amsterdam, J. "The Iterate Manual." MIT Artificial Intelligence Laboratory, AI Memo 1236, 1990.
 * Hudak, P. "Modular domain specific languages and tools." *Proceedings of the Fifth International Conference on Software Reuse*, 1998.
+* Turing, A. M. "On computable numbers, with an application to the Entscheidungsproblem." *Proceedings of the London Mathematical Society*, 1936.
+* Floyd, R. W. "Assigning meanings to programs." *Proceedings of Symposia in Applied Mathematics* 19, 1967.
+* Hoare, C. A. R. "An axiomatic basis for computer programming." *Communications of the ACM* 12(10), 1969.
+* Dijkstra, E. W. *A Discipline of Programming.* Prentice Hall, 1976.
+* Gries, D. *The Science of Programming.* Springer, 1981.
+* Knuth, D. E. "Big omicron and big omega and big theta." *SIGACT News* 8(2), 1976.

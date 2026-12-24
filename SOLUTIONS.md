@@ -4425,3 +4425,121 @@ None of these solutions is run code: they are decisions and sketches, and they s
 **C.4** Two mutants, run with `tools/kit-mutate.lisp` (the file and texts are the ones to type): in `features.lisp`, `(= (length expression) 2)` to `(>= (length expression) 2)`; in `conditions.lisp`, `(decf remaining)` to `(decf remaining 2)`. Before running, the reasoning is: the second changes how many retries happen, and the tests count calls, so it is detected; the first only matters for a `not` with *two* operands, and the original test used only the zero-operand `(not)`, so it should survive. **Both predictions were right when I ran them**: the first mutant survived (the real gap, closed by adding `(not a b)` to the malformed cases and the mutant to `tools/mutants/kit.sexp`), the second was killed.
 
 **C.5** In SBCL one would guard the cache with a mutex from `sb-thread` (`sb-thread:with-mutex`), or use a hash table created with `:synchronized t`, an SBCL extension. That ties the kit to SBCL, so the portable way is a small compatibility layer chosen at read time with `#+sbcl` and a `#-sbcl` branch that either signals an error or documents the limit (the technique of Chapter 26), kept in one file, with a test for each branch that exists. None of this was written or run here.
+
+## Chapter 27
+
+**27.1** Move one unit at a time from b to a. Each pass is four instructions, then the final test and `:halt`: **4b + 2** steps.
+
+```lisp
+;;; [tested] solutions/ch27.lisp
+(in-package :cs)
+
+(deftest test-solution-27-1
+  (dotimes (b 30)
+    (multiple-value-bind (register steps)
+        (ram-run '(top (:jump-zero b end) (:add a 1) (:sub b 1) (:jump top) end (:halt))
+                 (list (cons 'a 5) (cons 'b b)))
+      (check (= (funcall register 'a) (+ 5 b)))
+      (check (= steps (+ (* 4 b) 2))))))
+```
+
+**27.2** If the output is NIL, KEY is not a member; otherwise the output is an integer i with 0 ≤ i < length and element i equal to KEY. Both directions matter: without the first clause, always returning NIL is "correct".
+
+**27.3 and 27.4** The test `a < b` is not an instruction, but `b − a` under truncated subtraction is zero exactly when a ≥ b. So copy b into t, subtract a, and continue while t = 0. The invariant at `top` is q·b + a = A with a ≥ 0. Each pass subtracts b from a and adds 1 to q, preserving it; on exit a < b, so q = ⌊A/b⌋. With b = 0, t is always 0, so the loop never exits and only the fuel stops it: termination needed the precondition b > 0.
+
+```lisp
+;;; [tested] solutions/ch27.lisp
+(defparameter *ram-divide*
+  '((:set q 0)
+    top (:set v b)
+    (:sub v a)
+    (:jump-zero v take)
+    (:halt)
+    take (:sub a b)
+    (:add q 1)
+    (:jump top)))
+
+(deftest test-solution-27-3
+  (dotimes (a 40)
+    (loop for b from 1 to 9
+          do (multiple-value-bind (register steps status)
+                 (ram-run *ram-divide* (list (cons 'a a) (cons 'b b)))
+               (declare (ignore steps))
+               (check (eq status :halted))
+               (check (= (funcall register 'q) (floor a b))))))
+  (check (eq (nth-value 2 (ram-run *ram-divide* '((a . 3) (b . 0)) :fuel 500))
+             :out-of-fuel)))
+```
+
+**27.5** The computable total functions are countable (each has a program), so they can be listed. The diagonal of that list differs from each, so it is not among them, hence **not computable**: the list exists mathematically but no program can produce it. The contradiction needed for uncountability would require d to be in the class, and it is not. Deciding which programs are total is the obstacle.
+
+## Chapter 28
+
+**28.1** Invariant: m is the maximum of v[0..i). Variant: n − i. The precondition n ≥ 1 makes initiation possible.
+
+```lisp
+;;; [tested] solutions/ch28.lisp
+(in-package :cs)
+
+(defun verified-maximum (v)
+  (assert (plusp (length v)))
+  (let ((m (aref v 0))
+        (i 1))
+    (verified-while (:invariant (= m (reduce #'max v :end i))
+                     :variant (- (length v) i))
+        (< i (length v))
+      (setf m (max m (aref v i)))
+      (incf i))
+    m))
+
+(deftest test-solution-28-1
+  (let ((*check-invariants* t))
+    (dolist (list (all-lists '(-1 0 7) 4))
+      (when list
+        (check (= (verified-maximum (coerce list 'vector)) (reduce #'max list)))))))
+```
+
+**28.2** Invariant: gcd(a, b) = gcd(a₀, b₀) with a, b ≥ 0, preserved because a common divisor of a and b is exactly a common divisor of b and a mod b. Exit: b = 0, so gcd(a, 0) = a. Variant: b, since 0 ≤ a mod b < b.
+
+**28.3** The obligation fails at a state with s ≤ 55 and i < 10 whose successor has s + i + 1 > 55. Ordering states by i then s, the first is i = 0, s = 55, an unreachable state.
+
+```lisp
+;;; [tested] solutions/ch28.lisp
+(deftest test-solution-28-3
+  (multiple-value-bind (verdict state)
+      (check-inductive
+       :states (loop for i from 0 to 10 append (loop for s from 0 to 55 collect (cons i s)))
+       :initial-p (lambda (x) (equal x '(0 . 0)))
+       :guard (lambda (x) (< (car x) 10))
+       :step (lambda (x) (cons (1+ (car x)) (+ (cdr x) (car x) 1)))
+       :invariant (lambda (x) (<= (cdr x) 55))
+       :post (constantly t))
+    (check (eq verdict :preservation))
+    (check (equal state '(0 . 55)))))
+```
+
+**28.4** `before` would be the *same* conses as `after`. After mutation both show the new value, so a decreasing variant looks unchanged and raises a false violation. Copying takes the snapshot.
+
+**28.5** The initial states are reachable, and a successor of a reachable state is reachable, so both obligations hold by definition. But describing the reachable set in a form you can reason about is the whole difficulty; for unbounded programs no algorithm computes it in general.
+
+## Chapter 29
+
+**29.1** c = 4, n₀ = 10, since 3n + 10 ≤ 4n exactly when n ≥ 10.
+
+**29.2** 2^{n+1} = 2·2ⁿ, so yes with c = 2. For 2^{2n} = 2ⁿ·2ⁿ, a bound c·2ⁿ would require 2ⁿ ≤ c for all large n, which is false. So no.
+
+**29.3** The values are 1, 2, 4, …, 2^k ≤ n, so ⌊log₂ n⌋ + 1 passes for n ≥ 1, which is `(integer-length n)`, and that also gives 0 for n = 0.
+
+```lisp
+;;; [tested] solutions/ch29.lisp
+(in-package :cs)
+
+(deftest test-solution-29-3
+  (loop for n from 0 to 3000
+        do (check (= (loop for i = 1 then (* 2 i) while (<= i n) count t)
+                     (integer-length n)))))
+```
+
+**29.4** The k-th append (k from 0) copies the k elements already there (`append` copies every argument but the last), so the total is 0 + 1 + … + (n−1) = n(n−1)/2 = Θ(n²). Consing onto the front and calling `nreverse` once is Θ(n).
+
+**29.5** Upper: log₂(n!) = Σ log₂ i ≤ n log₂ n. Lower: the ⌈n/2⌉ terms with i ≥ n/2 are each at least log₂(n/2), so the sum is at least (n/2)·(log₂ n − 1), which is at least (n/4)·log₂ n once n ≥ 4.

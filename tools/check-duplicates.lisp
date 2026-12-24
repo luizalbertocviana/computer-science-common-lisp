@@ -26,7 +26,7 @@
 
 (defun code-files ()
   (let ((files '()))
-    (dolist (directory '("code/lisp/*.lisp" "code/solutions/*.lisp" "code/foundations/*.lisp"))
+    (dolist (directory '("code/lisp/*.lisp" "code/solutions/*.lisp" "code/analysis/*.lisp" "code/foundations/*.lisp"))
       (setf files (append files (directory directory))))
     files))
 
