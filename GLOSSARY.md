@@ -192,3 +192,10 @@
 **Well-founded order.** An order with no infinite descending chain (Ch. 28).
 **Big O, Omega, Theta.** Eventual upper bound, lower bound, and both, up to a constant factor (Ch. 29).
 **Witness.** The constants c and n0 that show an asymptotic bound holds (Ch. 29).
+**Amortized cost.** A per-operation charge whose total bounds the true total of every sequence of operations (Ch. 32).
+**Average case.** Expected cost over inputs of a given size, under a stated distribution (Ch. 30).
+**Indicator variable.** A variable that is 1 when an event happens and 0 otherwise (Ch. 30).
+**Master theorem.** Solves T(n) = a T(n/b) + f(n) for suitable f by comparing a with b^d (Ch. 31).
+**Potential function.** A non-negative measure of stored credit in amortized analysis (Ch. 32).
+**Substitution method.** Guess a bound for a recurrence and prove it by induction (Ch. 31).
+**Worst / best case.** The maximum / minimum cost over inputs of a given size (Ch. 30).

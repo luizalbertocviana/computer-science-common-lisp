@@ -80,3 +80,8 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Dijkstra, E. W. *A Discipline of Programming.* Prentice Hall, 1976.
 * Gries, D. *The Science of Programming.* Springer, 1981.
 * Knuth, D. E. "Big omicron and big omega and big theta." *SIGACT News* 8(2), 1976.
+
+* Akra, M., and Bazzi, L. "On the solution of linear recurrence equations." *Computational Optimization and Applications* 10, 1998.
+* Bentley, J. L., Haken, D., and Saxe, J. B. "A general method for solving divide-and-conquer recurrences." *SIGACT News* 12(3), 1980.
+* Okasaki, C. *Purely Functional Data Structures.* Cambridge University Press, 1998.
+* Tarjan, R. E. "Amortized computational complexity." *SIAM Journal on Algebraic and Discrete Methods* 6(2), 1985.

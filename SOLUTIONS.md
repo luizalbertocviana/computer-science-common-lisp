@@ -4543,3 +4543,91 @@ None of these solutions is run code: they are decisions and sketches, and they s
 **29.4** The k-th append (k from 0) copies the k elements already there (`append` copies every argument but the last), so the total is 0 + 1 + … + (n−1) = n(n−1)/2 = Θ(n²). Consing onto the front and calling `nreverse` once is Θ(n).
 
 **29.5** Upper: log₂(n!) = Σ log₂ i ≤ n log₂ n. Lower: the ⌈n/2⌉ terms with i ≥ n/2 are each at least log₂(n/2), so the sum is at least (n/2)·(log₂ n − 1), which is at least (n/4)·log₂ n once n ≥ 4.
+
+## Chapter 30
+
+**30.1** q·(n+1)/2 + (1−q)·n.
+
+**30.2** Element i (from 0) updates the maximum exactly when it is the largest of the first i+1, with probability 1/(i+1); summing gives Hₙ.
+
+```lisp
+;;; [tested] solutions/ch30.lisp
+(in-package :cs)
+
+(defun maximum-updates (list)
+  (let ((best nil)
+        (count 0))
+    (dolist (x list count)
+      (when (or (null best) (> x best))
+        (setf best x)
+        (incf count)))))
+
+(deftest test-solution-30-2
+  (loop for n from 1 to 7
+        do (check (= (nth-value 1 (cost-summary #'maximum-updates
+                                                (all-orderings (iota-list n))))
+                     (harmonic-number n)))))
+```
+
+**30.3** For example, the uniform distribution over arrays with at most n inversions, or simply the point distribution on the sorted input: the cost is inversions plus at most n − 1.
+
+**30.4** Every level must have an extreme pivot: the first element of each remaining sublist is its minimum or maximum. With k ≥ 2 values left there are two choices, and the order among the rest is again free, giving 2^{n−1} orders.
+
+```lisp
+;;; [tested] solutions/ch30.lisp
+(deftest test-solution-30-4
+  (loop for n from 1 to 7
+        do (check (= (count (binomial n 2) (all-orderings (iota-list n))
+                            :key #'quicksort-comparisons)
+                     (expt 2 (1- n))))))
+```
+
+## Chapter 31
+
+**31.1** a = 4, b = 2: with d = 1, 4 > 2, so Θ(n²). With d = 3, 4 < 8, so Θ(n³).
+
+**31.2** T(n) = 2(1 + … + n) = n(n+1).
+
+```lisp
+;;; [tested] solutions/ch31.lisp
+(in-package :cs)
+
+(deftest test-solution-31-2
+  (let ((table (tabulate-recurrence 500 (lambda (table n)
+                                          (+ (aref table (1- n)) (* 2 n))))))
+    (loop for n from 0 to 500
+          do (check (= (aref table n) (* n (1+ n)))))))
+```
+
+**31.3** Every full level sums to n. The shallowest leaf is at depth about log₃ n and the deepest about log_{3/2} n, so the total is between n·log₃ n and roughly n·log_{3/2} n: both Θ(n log n).
+
+**31.4** Let L = ⌈log₂ n⌉ and F(n) = nL − 2^L + 1; F(1) = 0. For n ≥ 2 the halves p = ⌊n/2⌋ and q = ⌈n/2⌉ have ⌈log₂ q⌉ = L − 1. Either ⌈log₂ p⌉ = L − 1 too, or p = 2^{L−2} and q = p + 1. In the first case F(p) + F(q) + n − 1 = n(L−1) − 2^L + 2 + n − 1 = F(n). In the second, F(p) = p(L−2) − p + 1 = p(L−1) − 2p + 1, which equals p(L−1) − 2^{L−1} + 1 because 2p = 2^{L−1}, so it is the same expression as in the first case. ∎
+
+## Chapter 32
+
+**32.1** Charge 2 per push: one pays for the push, one stays on the item to pay for its removal. Pop-k then costs nothing further. Credit is never negative.
+
+**32.2** Resizes happen when the size is 0, 8, 16, …, n − 8, moving that many: 8·(0 + 1 + … + (n/8 − 1)) = n(n−8)/16.
+
+```lisp
+;;; [tested] solutions/ch32.lisp
+(in-package :cs)
+
+(defun constant-growth-moves (n step)
+  (let ((table (make-dtable)))
+    (loop for i from 0 below n
+          sum (let ((moved (if (= i (dtable-capacity table))
+                               (dtable-resize table (+ i step))
+                               0)))
+                (setf (svref (dtable-store table) i) i)
+                (incf (dtable-size table))
+                moved))))
+
+(deftest test-solution-32-2
+  (loop for n from 8 to 800 by 8
+        do (check (= (constant-growth-moves n 8) (/ (* n (- n 8)) 16)))))
+```
+
+**32.3** Φ = the number of 1 bits. An increment that clears t ones and sets one bit costs t+1 and changes Φ by 1 − t, so ĉ = 2. (If the counter overflows, ĉ = 0.)
+
+**32.4** Count up to 2^{k−1} − 1 (binary 0111…1, with k bits), which costs fewer than 2^k flips. Then alternate increment and decrement: every operation flips k bits. Over a long alternation the average cost per operation approaches k, and k can be chosen as large as we like.

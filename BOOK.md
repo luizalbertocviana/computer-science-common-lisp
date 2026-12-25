@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 26 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 29** and the Part II capstone (Parts I and II complete; Part III begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 27 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 32** and the Part II capstone (Parts I and II complete; Part III begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -1182,7 +1182,7 @@ A passing `for-all` means: *no counterexample among these 200 samples from these
 
 | Function | Time | Note |
 |---|---|---|
-| `fib-naive` | Θ(φⁿ), φ ≈ 1.618 | the call tree recomputes subproblems; Chapter 91 repairs it with memoization |
+| `fib-naive` | Θ(φⁿ), φ ≈ 1.618 | the call tree recomputes subproblems; Chapter 69 repairs it with memoization |
 | `fib-pair` / `fib-doubling` | Θ(log n) multiplications | on big integers each multiplication costs more than O(1), so wall time is superlinear in the *digits* |
 | `halving-cost` | Θ(log n) calls | single recursive call |
 | `sum-of-first-odds` | Θ(n) | the closed form n² is Θ(1), the point of the induction |
@@ -4854,7 +4854,7 @@ On the SBCL used for this book the naive formula returns **-128.0**: a *negative
 | Welford | O(1) per item, O(1) memory (one pass, streaming) |
 | simulation to error ε | O(1/ε²) trials (error shrinks like 1/√N) |
 
-Exact enumeration is a *reference implementation*: it is the specification against which closed forms and simulations are checked, and it stops being feasible around 10⁷ outcomes. Closed forms and dynamic programming (Chapter 91) handle larger cases; Monte Carlo handles the rest, at a precision that improves only as the square root of the work.
+Exact enumeration is a *reference implementation*: it is the specification against which closed forms and simulations are checked, and it stops being feasible around 10⁷ outcomes. Closed forms and dynamic programming (Chapter 69) handle larger cases; Monte Carlo handles the rest, at a precision that improves only as the square root of the work.
 
 ## 9.12 Practical applications
 
@@ -21564,6 +21564,684 @@ Count basic operations as a function of input size; state bounds with witnesses;
 
 ---
 
+# Chapter 30: Best, Average, Worst Cases
+
+## 30.1 Learning objectives
+
+After this chapter you can: define best-, worst- and average-case cost; state the input distribution behind an average; compute exact averages with linearity of expectation; and keep the *case* separate from the *bound*.
+
+## 30.2 Motivation
+
+One program has many costs, one for each input. A single number per size n must say which inputs it is about.
+
+## 30.3 Intuition
+
+Looking for a name in an unsorted list: you may find it first (best), last or never (worst), and "usually about halfway" (average), but only if every position really is equally likely.
+
+## 30.4 Formal definitions
+
+Let I_n be a finite set of inputs of size n and t(x) the cost on x.
+
+* **Worst case** W(n) = max over x in I_n of t(x).
+* **Best case** B(n) = min over x in I_n of t(x).
+* **Average case** A(n) = Σ Pr[x]·t(x), for a stated probability distribution on I_n.
+
+These are three **functions of n**. O, Ω and Θ (Chapter 29) can be applied to any of them. "The worst case is Θ(n²)" and "the best case is O(n)" are both meaningful sentences. Always B(n) ≤ A(n) ≤ W(n).
+
+## 30.5 Mathematical foundations: indicators
+
+To average a count, write it as a sum of **indicator variables** (1 if an event happens, else 0). The expectation of a sum is the sum of the expectations (Chapter 9), whether or not the events are independent.
+
+## 30.6 How it works
+
+For small n we can enumerate every input and compute B, A and W **exactly**. That checks a derived formula on those sizes; the derivation is what covers all n.
+
+## 30.7 Algorithms and pseudocode
+
+```text
+insertion-sort(v):                    quicksort(list):
+  for i from 1 to n−1:                  if empty: return
+    x ← v[i] ; j ← i                    p ← first element
+    while j > 0 and v[j−1] > x:         split the rest, in order, into < p and ≥ p
+      v[j] ← v[j−1] ; j ← j−1           return quicksort(<) , p , quicksort(≥)
+    v[j] ← x
+```
+
+We count **comparisons between elements**.
+
+## 30.8 Common Lisp implementation
+
+```lisp
+;;; [tested] analysis/ch30-cases.lisp
+(in-package :cs)
+
+(defun cost-summary (cost inputs)
+  "(values best average worst) of the function COST over the non-empty list INPUTS,
+all inputs weighted equally. The average is an exact rational if the costs are."
+  (assert inputs)
+  (let ((costs (mapcar cost inputs)))
+    (values (reduce #'min costs)
+            (/ (reduce #'+ costs) (length costs))
+            (reduce #'max costs))))
+
+(defun iota-list (n)
+  (loop for i from 1 to n collect i))
+
+(defun all-orderings (list)
+  (let ((result '()))
+    (map-permutations (lambda (p) (push p result)) list)
+    (nreverse result)))
+
+(defun linear-search-comparisons (key list)
+  (let ((count 0))
+    (dolist (x list count)
+      (incf count)
+      (when (eql x key) (return count)))))
+
+(defun insertion-sort-comparisons (list)
+  (let ((v (coerce list 'vector))
+        (count 0))
+    (loop for i from 1 below (length v)
+          for x = (aref v i)
+          do (let ((j i))
+               (loop while (and (> j 0)
+                                (progn (incf count) (> (aref v (1- j)) x)))
+                     do (setf (aref v j) (aref v (1- j)))
+                        (decf j))
+               (setf (aref v j) x)))
+    count))
+
+(defun quicksort-comparisons (list)
+  "Comparisons made by first-element-pivot quicksort, one per non-pivot element."
+  (if (null list)
+      0
+      (let ((pivot (first list)))
+        (+ (length (rest list))
+           (quicksort-comparisons (remove-if-not (lambda (x) (< x pivot)) (rest list)))
+           (quicksort-comparisons (remove-if (lambda (x) (< x pivot)) (rest list)))))))
+
+(defun quicksort-average-formula (n)
+  (- (* 2 (1+ n) (harmonic-number n)) (* 4 n)))
+
+(deftest test-linear-search-cases
+  (loop for n from 1 to 30
+        for list = (iota-list n)
+        do (multiple-value-bind (best average worst)
+               (cost-summary (lambda (key) (linear-search-comparisons key list)) list)
+             (check (= best 1))
+             (check (= average (/ (1+ n) 2)))
+             (check (= worst n)))
+           (check (= (linear-search-comparisons 0 list) n))))
+
+(deftest test-sorting-cases
+  (loop for n from 1 to 7
+        for inputs = (all-orderings (iota-list n))
+        do (multiple-value-bind (best average worst)
+               (cost-summary #'insertion-sort-comparisons inputs)
+             (check (= best (1- n)))
+             (check (= worst (binomial n 2)))
+             (check (= average (- (+ (/ (* n (1- n)) 4) n) (harmonic-number n)))))
+           (multiple-value-bind (best average worst)
+               (cost-summary #'quicksort-comparisons inputs)
+             (check (<= best average worst))
+             (check (= worst (binomial n 2)))
+             (check (= average (quicksort-average-formula n))))
+           ;; The sorted input is a worst case for this pivot rule.
+           (check (= (quicksort-comparisons (iota-list n)) (binomial n 2)))))
+```
+
+### The distribution is part of the claim
+
+If key i is requested with probability pᵢ and sits at position i, linear search costs Σ i·pᵢ on a successful search.
+
+```lisp
+;;; [tested] analysis/ch30-cases.lisp
+(defun expected-search-cost (probabilities)
+  "Expected comparisons when the Ith list element is requested with the Ith probability."
+  (assert (= 1 (reduce #'+ probabilities)))
+  (loop for p in probabilities
+        for i from 1
+        sum (* i p)))
+
+(deftest test-distribution-matters
+  (let* ((probabilities '(1/20 2/5 1/20 3/10 1/5))
+         (costs (mapcar #'expected-search-cost (all-orderings probabilities)))
+         (descending (sort (copy-list probabilities) #'>)))
+    (check (= (expected-search-cost '(1/5 1/5 1/5 1/5 1/5)) 3))
+    (check (= (expected-search-cost descending) (reduce #'min costs)))
+    (check (< (expected-search-cost descending) 3 (reduce #'max costs))))
+  ;; Weights that do not sum to 1 are rejected.
+  (check (handler-case (progn (expected-search-cost '(1/2 1/4)) nil)
+           (error () t))))
+```
+
+## 30.9 Correctness of the formulas
+
+**Insertion sort.** Inserting the element at index i compares once for each larger predecessor, plus once more to stop, unless it is smaller than all of them (then j reaches 0 first). So the total is *inversions* + (n − 1) − (number of i ≥ 1 where v[i] is a new minimum). Each of the C(n,2) pairs is inverted with probability ½, and v[i] is the minimum of the first i+1 elements with probability 1/(i+1). Hence A(n) = n(n−1)/4 + (n−1) − (Hₙ − 1) = n(n−1)/4 + n − Hₙ. ∎
+
+**Quicksort.** Let z₁ < … < zₙ be the values. zᵢ and zⱼ are compared (at most once) exactly when the first of zᵢ…zⱼ to be chosen as pivot is zᵢ or zⱼ. In a uniformly random order each of those j−i+1 values is equally likely to come first, and the stable split preserves relative order, so the probability is 2/(j−i+1). Summing over pairs with d = j−i+1 gives Σ_{d=2}^{n} (n−d+1)·2/d = 2(n+1)(Hₙ − 1) − 2(n−1) = 2(n+1)Hₙ − 4n. ∎
+
+**Ordering by probability.** If an element with smaller probability q sits just before one with larger probability p, swapping them changes the expected cost by q − p < 0. So an optimal order is non-increasing. ∎
+
+## 30.10 Complexity analysis
+
+| | Best | Average | Worst |
+|---|---|---|---|
+| Linear search (successful) | 1 | (n+1)/2 | n |
+| Insertion sort | n − 1 | Θ(n²) | n(n−1)/2 |
+| Quicksort, first pivot | Θ(n log n) | Θ(n log n) | n(n−1)/2 |
+
+The best-case entry for quicksort is stated without proof here; Chapter 58 treats the algorithm in full.
+
+## 30.11 Practical applications
+
+Deadlines need the worst case. Throughput planning uses averages, if the real inputs match the model. Services exposed to strangers must assume an **adversary** who picks the worst input on purpose.
+
+## 30.12 Alternatives and comparisons
+
+*Average-case* analysis randomizes the **input**. *Randomized* analysis (Chapter 33) randomizes the **algorithm**, so no fixed input is bad every time. *Amortized* analysis (Chapter 32) involves no probability at all.
+
+## 30.13 Common mistakes
+
+* Writing "O means worst case".
+* Quoting an average without its distribution.
+* Assuming uniform random order when real data is often nearly sorted, which is good for insertion sort and terrible for first-element quicksort.
+* Computing A(n) as (B(n) + W(n))/2.
+
+## 30.14 Macro Verdict
+
+**No macro.** A cost is a function from an input to a number, and `cost-summary` takes it as one. Counting is written at the comparison being counted.
+
+## 30.15 Exercises
+
+1. *(Beginner)* A linear search succeeds with probability q, each position equally likely. What is A(n)?
+2. *(Intermediate)* Show that the expected number of times a left-to-right maximum scan updates its maximum (including the first element) over a random order is Hₙ, and test it.
+3. *(Intermediate)* Give an input distribution under which insertion sort's average cost is linear.
+4. *(Advanced)* How many of the n! orders are worst cases for first-pivot quicksort? Derive and test.
+
+## 30.16 Further reading
+
+Cormen et al., *Introduction to Algorithms*, on probabilistic analysis and quicksort. Knuth, *The Art of Computer Programming*, Volume 3, on sorting by insertion and by partitioning.
+
+## 30.17 Chapter summary
+
+Best, worst and average are different functions of n. An average needs a distribution. Indicators turn averages into sums of probabilities, and enumeration checks the results on small sizes.
+
+---
+
+# Chapter 31: Recurrences and the Master Theorem
+
+## 31.1 Learning objectives
+
+After this chapter you can: read a recurrence off a recursive program; solve it with a recursion tree; apply the Master theorem and recognize when it does not apply; and check a guessed bound by substitution.
+
+## 31.2 Motivation
+
+The cost of a recursive program is defined in terms of its cost on smaller inputs. To compare algorithms we need a closed form.
+
+## 31.3 Intuition
+
+Draw the calls as a tree. Each level does some total work. Either the leaves dominate (work grows going down), the root dominates (work shrinks going down), or every level does about the same and you multiply by the number of levels.
+
+## 31.4 Formal definition
+
+A **divide-and-conquer recurrence** is T(n) = a·T(n/b) + f(n), with a ≥ 1 subproblems of size n/b (b > 1), f(n) the cost of dividing and combining, and T(1) a constant. We first take n = bᵐ, where every division is exact.
+
+## 31.5 Mathematical foundations: the theorem
+
+Unrolling m times,
+
+T(bᵐ) = aᵐ·T(1) + Σ_{i=0}^{m−1} aⁱ·f(b^{m−i}).
+
+**Theorem** (the special case used here). Let f(n) = n^d·(log_b n)^k with natural numbers a, d, k and an integer b ≥ 2, and T(1) > 0. On powers of b:
+
+1. if a > b^d, T(n) ∈ Θ(n^{log_b a});
+2. if a = b^d, T(n) ∈ Θ(n^d·(log n)^{k+1});
+3. if a < b^d, T(n) ∈ Θ(n^d·(log n)^k).
+
+**Proof.** With r = a/b^d the sum is b^{md}·Σ_{i<m} rⁱ (m−i)^k.
+
+* r < 1: the term i = 0 alone is m^k, and the whole sum is at most m^k/(1−r). So the sum is Θ(m^k) and T is Θ(b^{md} m^k); the extra aᵐT(1) is smaller.
+* r = 1: the sum is Σ_{j=1}^{m} j^k, which is at most m^{k+1} and at least (m/2)^{k+1}. So it is Θ(m^{k+1}).
+* r > 1: substitute j = m − i: the sum is r^m·Σ_{j=1}^{m} j^k r^{−j}. The remaining sum is at least its first term 1/r and is bounded by a convergent series. So T is Θ(b^{md} r^m) = Θ(aᵐ), and aᵐ = n^{log_b a}. ∎
+
+For k = 0 and general n, floors and ceilings do not change these three answers for monotone T; see Cormen et al. for the proof, which we do not repeat.
+
+## 31.6 How it works
+
+Compare **a** with **b^d**. Both are integers, so no floating-point logarithm is needed to choose the case.
+
+## 31.7 Pseudocode
+
+```text
+master(a, b, d, k):
+  if a > b^d: return n^(log_b a)
+  if a = b^d: return n^d (log n)^(k+1)
+  return n^d (log n)^k
+```
+
+## 31.8 Common Lisp implementation
+
+```lisp
+;;; [tested] analysis/ch31-recurrences.lisp
+(in-package :cs)
+
+(defun master-solve (a b d &optional (k 0))
+  "Solve T(n) = A T(n/B) + n^D (log n)^K. Returns (case exponent log-power);
+the exponent is D, or the list (:LOG B A) standing for log base B of A."
+  (check-type a (integer 1))
+  (check-type b (integer 2))
+  (check-type d (integer 0))
+  (check-type k (integer 0))
+  (let ((critical (expt b d)))
+    (cond ((> a critical) (list 1 (list :log b a) 0))
+          ((= a critical) (list 2 d (1+ k)))
+          (t (list 3 d k)))))
+
+(defun recurrence-on-powers (a b m f &optional (t1 1))
+  "T(b^M) for T(n) = A T(n/B) + F(n, j), where n = b^j, and T(1) = T1."
+  (let ((value t1))
+    (loop for j from 1 to m
+          do (setf value (+ (* a value) (funcall f (expt b j) j))))
+    value))
+
+(defun master-ratio (a b d k m)
+  "T(b^M) divided by the theorem's predicted growth at b^M, exactly."
+  (let ((value (recurrence-on-powers a b m (lambda (n j) (* (expt n d) (expt j k))))))
+    (destructuring-bind (case exponent log-power) (master-solve a b d k)
+      (declare (ignore exponent))
+      (/ value
+         (if (= case 1)
+             (expt a m)                       ; n^(log_b a) = a^m
+             (* (expt b (* m d)) (expt m log-power)))))))
+
+(deftest test-master-cases
+  (check (equal (master-solve 7 2 2) '(1 (:log 2 7) 0)))     ; Strassen's recurrence
+  (check (equal (master-solve 2 2 1) '(2 1 1)))              ; merge sort
+  (check (equal (master-solve 1 2 0) '(2 0 1)))              ; binary search
+  (check (equal (master-solve 3 2 2) '(3 2 0)))
+  (check (equal (master-solve 4 2 2 1) '(2 2 2))))
+
+(deftest test-master-ratios-stay-bounded
+  ;; Constants from the proof would do; [1/8, 8] is enough for these parameters.
+  (loop for (a b d k) in '((7 2 2 0) (8 2 2 1) (2 2 1 0) (1 2 0 0) (4 2 2 1)
+                           (9 3 2 2) (3 2 2 0) (2 3 1 1) (1 2 1 0))
+        do (loop for m from 4 to 60
+                 do (check (<= 1/8 (master-ratio a b d k m) 8)))))
+```
+
+### Where the theorem is silent
+
+For T(n) = 2T(n/2) + n/log₂ n, f is not of the theorem's form (k would be −1). Unroll it: each level i contributes 2ⁱ·2^{m−i}/(m−i) = 2ᵐ/(m−i), so T(2ᵐ) = 2ᵐ·(T(1) + Hₘ), which is Θ(n log log n).
+
+```lisp
+;;; [tested] analysis/ch31-recurrences.lisp
+(deftest test-gap-recurrence
+  (loop for m from 1 to 60
+        do (check (= (recurrence-on-powers 2 2 m (lambda (n j) (/ n j)))
+                     (* (expt 2 m) (+ 1 (harmonic-number m)))))))
+```
+
+### Floors and ceilings, and unequal parts
+
+```lisp
+;;; [tested] analysis/ch31-recurrences.lisp
+(defun tabulate-recurrence (limit step)
+  "A vector T with T[0] = 0 and T[n] = (funcall STEP table n) for 1 <= n <= LIMIT."
+  (let ((table (make-array (1+ limit) :initial-element 0)))
+    (loop for n from 1 to limit
+          do (setf (aref table n) (funcall step table n)))
+    table))
+
+(defun merge-comparisons-table (limit)
+  "Worst-case merge sort comparisons."
+  (tabulate-recurrence
+   limit (lambda (table n)
+           (if (= n 1)
+               0
+               (+ (aref table (floor n 2)) (aref table (ceiling n 2)) (1- n))))))
+
+(defun selection-shape-table (limit)
+  "T(n) = T(n/5) + T(7n/10) + n, with floors."
+  (tabulate-recurrence
+   limit (lambda (table n)
+           (+ (aref table (floor n 5)) (aref table (floor (* 7 n) 10)) n))))
+
+(deftest test-uneven-recurrences
+  (let ((merge (merge-comparisons-table 3000))
+        (select (selection-shape-table 3000)))
+    (loop for n from 1 to 3000
+          for ceiling-log = (integer-length (1- n))
+          do (check (= (aref merge n) (1+ (- (* n ceiling-log) (expt 2 ceiling-log)))))
+             (check (<= n (aref select n) (* 10 n))))))
+```
+
+## 31.9 Correctness
+
+**Substitution** proves a guessed bound by strong induction. For the last recurrence, assume T(m) ≤ 10m below n. Then T(n) ≤ 10n/5 + 10·7n/10 + n = 10n. ∎ It works because 1/5 + 7/10 < 1: each level of the tree does at most 9/10 of the work of the level above.
+
+A failed substitution can mislead. For T(n) = 2T(n/2) + n, guessing T(n) ≤ cn gives T(n) ≤ cn + n. That is O(n) in form, but it is not the statement to be proved, ≤ cn, so the induction fails. The truth is Θ(n log n).
+
+**The merge-sort closed form** n⌈log₂n⌉ − 2^{⌈log₂n⌉} + 1 is *checked* above for n ≤ 3000; proving it for all n is Exercise 4.
+
+## 31.10 Complexity analysis
+
+`recurrence-on-powers` uses m steps. `tabulate-recurrence` uses one step per n and Θ(n) space. Computing the merge recurrence by naive recursion would repeat subproblems (Chapter 69 treats memoization).
+
+## 31.11 Practical applications
+
+Merge sort (Chapter 57), binary search, Strassen's matrix multiplication, and the selection algorithm with groups of five (Chapter 62), whose recurrence has the unequal shape above.
+
+## 31.12 Alternatives and comparisons
+
+| Method | Use when |
+|---|---|
+| Master theorem | equal-sized parts and a matching f |
+| Recursion tree | to find a guess, or for unequal parts |
+| Substitution | to prove the guess |
+| Akra–Bazzi | general unequal parts; not covered here |
+
+## 31.13 Common mistakes
+
+* Applying case 3 to any large f without checking its form; the general theorem needs a regularity condition.
+* Treating T(n) = T(n−1) + f(n) with the Master theorem. It is a plain sum.
+* Dropping constants *inside* an induction.
+* Forgetting that copying subarrays adds to f(n).
+
+## 31.14 Macro Verdict
+
+**No macro.** A recurrence is a function of smaller values, and `tabulate-recurrence` receives that function. A `define-recurrence` form would hide which arguments are smaller, the one thing a reader must see.
+
+## 31.15 Exercises
+
+1. *(Beginner)* Solve T(n) = 4T(n/2) + n and T(n) = 4T(n/2) + n³.
+2. *(Intermediate)* Solve T(n) = T(n−1) + 2n with T(0) = 0 exactly and test it.
+3. *(Intermediate)* Draw the recursion tree of T(n) = T(n/3) + T(2n/3) + n. Why is it Θ(n log n)?
+4. *(Advanced)* Prove the merge-sort closed form for all n ≥ 1.
+
+## 31.16 Further reading
+
+Bentley, Haken and Saxe, "A general method for solving divide-and-conquer recurrences" (1980). Akra and Bazzi, "On the solution of linear recurrence equations" (1998). Cormen et al., the chapter on divide-and-conquer.
+
+## 31.17 Chapter summary
+
+Compare a with b^d to see whether leaves, levels or root dominate. Outside the theorem's form, unroll or guess and substitute.
+
+---
+
+# Chapter 32: Amortized Analysis
+
+## 32.1 Learning objectives
+
+After this chapter you can: bound the total cost of a *sequence* of operations; use the aggregate, accounting and potential methods; and distinguish amortized from average-case cost.
+
+## 32.2 Motivation
+
+Appending to a growable array is usually instant and occasionally copies everything. The worst single operation is Θ(n), yet n appends never cost Θ(n²). We need a way to say so.
+
+## 32.3 Intuition
+
+Save a little on every cheap operation, and spend the savings on the expensive one.
+
+## 32.4 Formal definitions
+
+For operations with actual costs c₁ … cₙ, amortized costs ĉᵢ are any numbers with Σcᵢ ≤ Σĉᵢ for **every** sequence and every prefix of it.
+
+* **Aggregate:** bound Σcᵢ by T(n); charge T(n)/n each.
+* **Accounting:** charge ĉᵢ, store the surplus as credit, never let credit go negative.
+* **Potential:** choose Φ(state) with Φ(initial) = 0 and Φ ≥ 0, and define ĉᵢ = cᵢ + Φ(Dᵢ) − Φ(Dᵢ₋₁).
+
+## 32.5 Mathematical foundations
+
+The potential terms telescope: Σĉᵢ = Σcᵢ + Φ(Dₙ) − Φ(D₀) ≥ Σcᵢ. ∎ So a constant bound on every ĉᵢ bounds any sequence.
+
+## 32.6 How it works: three examples
+
+**Binary counter.** Bit j flips on every 2ʲ-th increment, so n increments flip Σ⌊n/2ʲ⌋ = 2n − (number of 1 bits in n) bits: fewer than 2n. Accounting view: charge 2 when a bit is set to 1; one unit pays for setting it, one stays on the bit to pay for clearing it.
+
+**Doubling array.** Copy costs are 1 + 2 + 4 + … < 2n.
+
+**Queue from two lists.** Push onto `back`; pop from `front`; when `front` is empty, reverse `back` into it. Each element is consed, reversed once and removed once.
+
+## 32.7 Pseudocode
+
+```text
+append(a, x):                        remove-last(a):
+  if size = capacity:                  delete the last element
+    move to capacity max(1, 2·cap)     if size ≤ capacity/4:
+  store x                                move to capacity ⌊capacity/2⌋
+```
+
+## 32.8 Common Lisp implementation
+
+Each operation returns its **actual cost**: 1 for the element written or removed, plus 1 per element moved. Lisp has adjustable vectors built in; we manage capacity ourselves so the cost is visible.
+
+```lisp
+;;; [tested] analysis/ch32-amortized.lisp
+(in-package :cs)
+
+(defun increment-counter (bits)
+  "Increment the little-endian bit vector BITS in place; return the number of flips."
+  (let ((flips 0))
+    (dotimes (i (length bits) flips)
+      (incf flips)
+      (cond ((= (bit bits i) 1) (setf (bit bits i) 0))
+            (t (setf (bit bits i) 1) (return flips))))))
+
+(defstruct (dtable (:constructor make-dtable ()))
+  (store (vector))
+  (size 0))
+
+(defun dtable-capacity (table)
+  (length (dtable-store table)))
+
+(defun dtable-resize (table capacity)
+  "Move the elements into a fresh store; return how many were moved."
+  (let ((new (make-array capacity :initial-element nil)))
+    (replace new (dtable-store table) :end2 (dtable-size table))
+    (setf (dtable-store table) new)
+    (dtable-size table)))
+
+(defun dtable-push (table item)
+  (let ((moved (if (= (dtable-size table) (dtable-capacity table))
+                   (dtable-resize table (max 1 (* 2 (dtable-capacity table))))
+                   0)))
+    (setf (svref (dtable-store table) (dtable-size table)) item)
+    (incf (dtable-size table))
+    (1+ moved)))
+
+(defun dtable-pop (table &key (shrink-divisor 4))
+  "Remove the last element; return (values cost element)."
+  (assert (plusp (dtable-size table)))
+  (let ((item (svref (dtable-store table) (decf (dtable-size table)))))
+    (setf (svref (dtable-store table) (dtable-size table)) nil)
+    (values (if (<= (* shrink-divisor (dtable-size table)) (dtable-capacity table))
+                (1+ (dtable-resize table (floor (dtable-capacity table) 2)))
+                1)
+            item)))
+
+(defun dtable-potential (table)
+  (let ((size (dtable-size table))
+        (capacity (dtable-capacity table)))
+    (if (>= (* 2 size) capacity)
+        (- (* 2 size) capacity)
+        (- (/ capacity 2) size))))
+
+(deftest test-binary-counter
+  (let ((bits (make-array 16 :element-type 'bit :initial-element 0))
+        (total 0))
+    (loop for n from 1 to 3000
+          do (incf total (increment-counter bits))
+             (check (= total (- (* 2 n) (logcount n)))))))
+
+(deftest test-doubling-cost
+  (let ((table (make-dtable))
+        (total 0))
+    (loop for n from 1 to 3000
+          do (incf total (dtable-push table n))
+             ;; n writes plus 1 + 2 + 4 + ... moves
+             (check (= total (+ n (1- (expt 2 (integer-length (1- n))))))))))
+```
+
+### Checking a potential function
+
+For each operation we can test the inequality ĉ ≤ bound, and compare the table with a plain list so that a cheap but wrong table cannot pass.
+
+```lisp
+;;; [tested] analysis/ch32-amortized.lisp
+(defun random-table-run (seed operations)
+  "Random pushes and pops. Returns (values worst-amortized worst-actual lowest-potential
+contents-agree-p)."
+  (let ((rng (make-rng seed))
+        (table (make-dtable))
+        (model '())
+        (worst-amortized 0)
+        (worst-actual 0)
+        (lowest 0)
+        (agree t)
+        (push-bias 7))
+    (dotimes (i operations)
+      (when (zerop (mod i 200))                ; alternate growing and shrinking phases
+        (setf push-bias (- 10 push-bias)))
+      (let* ((before (dtable-potential table))
+             (cost (if (or (null model) (< (random-below rng 10) push-bias))
+                       (progn (push i model) (dtable-push table i))
+                       (multiple-value-bind (cost item) (dtable-pop table)
+                         (unless (eql item (pop model)) (setf agree nil))
+                         cost)))
+             (after (dtable-potential table)))
+        (setf worst-amortized (max worst-amortized (+ cost (- after before)))
+              worst-actual (max worst-actual cost)
+              lowest (min lowest after))
+        (unless (and (= (dtable-size table) (length model))
+                     (<= (dtable-size table) (dtable-capacity table)))
+          (setf agree nil))))
+    (values worst-amortized worst-actual lowest agree)))
+
+(deftest test-potential-method
+  (loop for seed from 1 to 20
+        do (multiple-value-bind (amortized actual lowest agree)
+               (random-table-run seed 2000)
+             (check (<= amortized 3))
+             (check (> actual 30))             ; expensive operations did happen
+             (check (= lowest 0))
+             (check agree))))
+```
+
+### Why shrink at a quarter
+
+Halving as soon as the table is half empty (`:shrink-divisor 2`) lets alternate pushes and pops at the boundary resize every time.
+
+```lisp
+;;; [tested] analysis/ch32-amortized.lisp
+(defun alternating-cost (shrink-divisor)
+  "Fill 1024 slots, push one more, then pop and push 100 times."
+  (let ((table (make-dtable)))
+    (dotimes (i 1025) (dtable-push table i))
+    (loop repeat 100
+          sum (+ (dtable-pop table :shrink-divisor shrink-divisor)
+                 (dtable-push table 0)))))
+
+(deftest test-thrashing
+  (check (= (alternating-cost 4) 200))
+  (check (> (alternating-cost 2) 100000)))
+```
+
+### The two-list queue
+
+```lisp
+;;; [tested] analysis/ch32-amortized.lisp
+(defstruct (batch-queue (:constructor make-batch-queue ()))
+  (front '())
+  (back '()))
+
+(defun batch-queue-add (queue item)
+  (push item (batch-queue-back queue))
+  1)
+
+(defun batch-queue-remove (queue)
+  "Return (values cost item); the queue must not be empty."
+  (let ((cost 1))
+    (unless (batch-queue-front queue)
+      (incf cost (length (batch-queue-back queue)))
+      (setf (batch-queue-front queue) (reverse (batch-queue-back queue))
+            (batch-queue-back queue) '()))
+    (assert (batch-queue-front queue))
+    (values cost (pop (batch-queue-front queue)))))
+
+(deftest test-batch-queue
+  (let ((queue (make-batch-queue))
+        (rng (make-rng 32))
+        (model '())
+        (total 0)
+        (added 0))
+    (dotimes (i 3000)
+      (if (or (null model) (< (random-below rng 2) 1))
+          (progn (incf total (batch-queue-add queue i))
+                 (incf added)
+                 (setf model (append model (list i))))
+          (multiple-value-bind (cost item) (batch-queue-remove queue)
+            (incf total cost)
+            (check (eql item (pop model)))))
+      ;; at most 3 units per element ever added
+      (check (<= total (* 3 added))))))
+```
+
+## 32.9 Correctness of the bound of 3
+
+Take Φ = 2·size − capacity when the table is at least half full, and capacity/2 − size otherwise. Φ ≥ 0, and the empty table has Φ = 0.
+
+* **Push without resizing:** cost 1. In the upper half Φ rises by 2; in the lower half it falls by 1; crossing the middle it rises by at most 2. ĉ ≤ 3.
+* **Push with resizing** (size = capacity = s > 0): cost s+1, Φ goes from s to 2. ĉ = 3. From capacity 0: cost 1, Φ goes 0 → 1, ĉ = 2.
+* **Pop without resizing:** cost 1. Φ falls by 2 in the upper half and rises by 1 in the lower half. ĉ ≤ 2.
+* **Pop with halving:** the pop leaves s ≤ c/4 elements, so the new capacity ⌊c/2⌋ holds them. Cost 1+s. Capacities are always 0 or a power of two, and for c ≥ 4 every operation leaves size > c/4 (a resize leaves the table about half full). So a pop from such a table halves it exactly when s = c/4. Then Φ goes from c/2 − (s+1) = s − 1 to 2s − c/2 = 0, so ĉ = 1 + s − (s − 1) = 2. The capacities 1 and 2 are finite cases with ĉ ≤ 3. ∎
+
+## 32.10 Complexity analysis
+
+| Structure | Worst single operation | Amortized |
+|---|---|---|
+| Binary counter increment | Θ(number of bits) | < 2 flips |
+| Doubling table | Θ(n) | ≤ 3 |
+| Two-list queue removal | Θ(n) | ≤ 3 per element |
+
+Spare capacity is the price: the table may use up to about four times the slots it needs.
+
+## 32.11 Practical applications
+
+Growable arrays and hash table resizing (Chapter 41); the disjoint-set forest (Chapter 49), whose analysis is amortized and much subtler.
+
+## 32.12 Alternatives and comparisons
+
+Amortized bounds involve **no probability**: they hold for every sequence. Average-case bounds (Chapter 30) can be violated by an unlucky input. Neither helps a system with a deadline per operation; spread the copying over several operations instead.
+
+## 32.13 Common mistakes
+
+* A potential that can go negative, or does not start at its minimum.
+* Growing by a constant number of slots: n appends then cost Θ(n²) (Exercise 2).
+* Reusing an old version of the two-list queue. The bound assumes each state is used once; repeating a removal from a saved state repeats the reversal.
+* `vector-push-extend`: the standard does not fix how much the vector grows, so do not assume doubling.
+
+## 32.14 Macro Verdict
+
+**No macro.** The structures are a few functions over a `defstruct`. Instrumentation is a returned cost, which any caller can sum.
+
+## 32.15 Exercises
+
+1. *(Beginner)* A stack supports push and pop-k (remove up to k items). Show both are amortized O(1).
+2. *(Intermediate)* A table grows by 8 slots when full. Find the number of moves in n appends, for n a multiple of 8, and test it.
+3. *(Intermediate)* What potential proves the binary counter's bound?
+4. *(Advanced)* A counter supports decrement too. Show that no constant amortized bound holds.
+
+## 32.16 Further reading
+
+Tarjan, "Amortized computational complexity" (1985). Okasaki, *Purely Functional Data Structures* (1998), on amortization with persistent structures. Cormen et al., the chapter on amortized analysis.
+
+## 32.17 Chapter summary
+
+Amortized analysis bounds sequences, not single operations. Count in total, save credit, or define a potential that telescopes.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -21727,4 +22405,10 @@ Notes, for honesty:
   4. Three references to a nonexistent "Chapter 272" (two older, one new) now point to Chapter 167.
   5. **Not established.** The further-reading citations in chapters 27-29 come from memory and were not checked against the works; the proofs are by hand; the hardware rate in 29.11 is an assumed round figure, not a measurement.
 
-*End of installment 26. Next: Chapter 30 (see PROGRESS.md).*
+* **Installment 27 (chapters 30-32).** Environment: SBCL 2.2.9.debian. All three modes: 465 tests, 39367 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build of the three chapters passed. A re-read found a loosely argued case in the proof of the table bound (32.9) and in the solution to 32.4; both were rewritten.
+  2. **Mutation testing:** 21 new mutants (51 in all). One survived the first run (the check that probabilities sum to 1 was never exercised); a test was added, then all 51 were detected and the no-op control survived.
+  3. Stale chapter numbers from the earlier plan were corrected where found for memoization and dynamic programming (now Chapter 69). The older chapters were **not** audited for other stale references.
+  4. **Not established.** Proofs are by hand; the new citations are from memory; the floor-and-ceiling form of the Master theorem is cited, not proved; the quicksort best-case entry in 30.10 is stated without proof. The solution code was not mutated.
+
+*End of installment 27. Next: Chapter 33 (see PROGRESS.md).*
