@@ -1,4 +1,4 @@
-;;;; Mutation test for code/analysis/. usage: sbcl --script tools/analysis-mutate.lisp
+;;;; Mutation test for code/analysis/. usage: sbcl --script tools/analysis-mutate.lisp [ch33 cap ...]
 ;;;; Run sh tools/build.sh first (it extracts the code).
 (let* ((root (merge-pathnames "../" (directory-namestring *load-truename*)))
        (code (merge-pathnames "code/" root))
@@ -6,7 +6,9 @@
        (mine (remove-if-not (lambda (f) (or (search "analysis/" f)
                                             (some (lambda (n) (search n f))
                                                   '("solutions/ch27" "solutions/ch28" "solutions/ch29"
-                                                    "solutions/ch30" "solutions/ch31" "solutions/ch32"))))
+                                                    "solutions/ch30" "solutions/ch31" "solutions/ch32"
+                                                    "solutions/ch33" "solutions/ch34" "solutions/ch35"
+                                                    "solutions/ch36" "solutions/cap3"))))
                             manifest)))
   (flet ((quietly (thunk)
            (let ((*standard-output* (make-broadcast-stream))
@@ -23,7 +25,10 @@
       (unless (quietly (lambda () (funcall (intern "RUN-TESTS" "CS"))))
         (format t "baseline fails~%") (sb-ext:exit :code 2))
       (setf (symbol-value (find-symbol "*TEST-TIME-LIMIT*" "CS")) 10)
-      (dolist (m (with-open-file (in (merge-pathnames "tools/mutants/analysis.sexp" root)) (read in)))
+      (dolist (m (remove-if-not (lambda (m) (or (null (rest sb-ext:*posix-argv*))
+                                               (member (first m) (cons "noop" (rest sb-ext:*posix-argv*))
+                                                       :test #'string=)))
+                                   (with-open-file (in (merge-pathnames "tools/mutants/analysis.sexp" root)) (read in))))
         (destructuring-bind (chapter old new) m
           (if (string= chapter "noop")
               (format t "control: ~:[REPORTED KILLED (bad harness)~;survived, as it should~]~%"

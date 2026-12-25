@@ -4631,3 +4631,164 @@ None of these solutions is run code: they are decisions and sketches, and they s
 **32.3** Φ = the number of 1 bits. An increment that clears t ones and sets one bit costs t+1 and changes Φ by 1 − t, so ĉ = 2. (If the counter overflows, ĉ = 0.)
 
 **32.4** Count up to 2^{k−1} − 1 (binary 0111…1, with k bits), which costs fewer than 2^k flips. Then alternate increment and decrement: every operation flips k bits. Over a long alternation the average cost per operation approaches k, and k can be chosen as large as we like.
+
+## Chapter 33
+
+**33.1** n/k, by the geometric-trials rule with p = k/n (k > 0).
+
+**33.2** 2^−k ≤ 10^−6 needs k = 20, since 2^20 = 1 048 576.
+
+**33.3** Keep the i-th element (from 1) with probability 1/i. Element i survives with probability (1/i)·Π_{j=i+1}^{n} (j−1)/j = 1/n. The test below computes these probabilities exactly.
+
+```lisp
+;;; [tested] solutions/ch33.lisp
+(in-package :cs)
+
+(defun reservoir-one (list rng)
+  (let ((chosen nil))
+    (loop for x in list
+          for i from 1
+          when (zerop (random-below rng i)) do (setf chosen x))
+    chosen))
+
+(deftest test-solution-33-3
+  (loop for n from 1 to 30
+        do (loop for i from 1 to n
+                 do (check (= (* (/ 1 i) (loop with p = 1
+                                               for j from (1+ i) to n
+                                               do (setf p (* p (/ (1- j) j)))
+                                               finally (return p)))
+                              (/ 1 n)))))
+  (let ((rng (make-rng 5)))
+    (dotimes (trial 50)
+      (check (member (reservoir-one '(a b c) rng) '(a b c))))))
+```
+
+**33.4** Run it for at most 4T steps and give up otherwise. By Markov, Pr[time ≥ 4T] ≤ 1/4. Failure is detectable, so k independent attempts all fail with probability at most 4^−k.
+
+## Chapter 34
+
+**34.1** A ternary tree of height h has at most 3^h leaves, so h ≥ ⌈log₃ n⌉.
+
+**34.2** Let the answer interleave: a₁ < b₁ < a₂ < b₂ < … . Each adjacent pair in the output comes from different lists, so it must be compared directly, or their order could be swapped without changing any other answer. There are 2n − 1 such pairs.
+
+```lisp
+;;; [tested] solutions/ch34.lisp
+(in-package :cs)
+
+(defun merge-count (a b)
+  (let ((count 0))
+    (loop while (and a b)
+          do (incf count)
+             (if (< (first a) (first b)) (pop a) (pop b)))
+    count))
+
+(deftest test-solution-34-2
+  (loop for n from 1 to 100
+        do (check (= (merge-count (loop for i below n collect (* 2 i))
+                                  (loop for i below n collect (1+ (* 2 i))))
+                     (1- (* 2 n))))))
+```
+
+**34.3** A binary tree with L leaves has average leaf depth at least log₂L, a consequence of the convexity of the logarithm. With L = n! the average is at least log₂ n!.
+
+**34.4** Play a knockout tournament: n − 1 comparisons. The second largest lost only to the champion, who played at most ⌈log₂n⌉ matches; the maximum of those opponents takes ⌈log₂n⌉ − 1 more.
+
+## Chapter 35
+
+**35.1** (1 1 1 1 1000000): the median is 1 and the mean about 200 000.
+
+**35.2** There is no fixed k: log T = n·log 2 is not linear in log n, so the slope depends on which sizes were measured and keeps rising.
+
+**35.3** The answer approaches 3 from above, since C(2n,3)/C(n,3) exceeds 8 and tends to it.
+
+```lisp
+;;; [tested] solutions/ch35.lisp
+(in-package :cs)
+
+(defun doubling-exponent (cost n)
+  (log (/ (funcall cost (* 2 n)) (float (funcall cost n) 1d0)) 2))
+
+(deftest test-solution-35-3
+  (check (< 3 (doubling-exponent #'count-triples 100) 31/10))
+  (check (> (doubling-exponent #'count-triples 20) (doubling-exponent #'count-triples 100))))
+```
+
+## Chapter 36
+
+**36.1** ⌈1000/8⌉ = 125.
+
+**36.2** When block b is requested, the C blocks used since its last use are the other C blocks of the cycle, so b is exactly the one that was evicted.
+
+```lisp
+;;; [tested] solutions/ch36.lisp
+(in-package :cs)
+
+(deftest test-solution-36-2
+  (let ((cycle (lambda (blocks)
+                 (lambda (visit)
+                   (dotimes (round 10)
+                     (dotimes (b blocks) (funcall visit (* 8 b))))))))
+    (check (= (cache-misses (funcall cycle 17)) 170))
+    (check (= (cache-misses (funcall cycle 16)) 16))))
+```
+
+**36.3** Split the longer dimension in half until the piece is small. No parameter mentions L or C.
+
+```lisp
+;;; [tested] solutions/ch36.lisp
+(defun oblivious-transpose-trace (n)
+  (lambda (visit)
+    (labels ((walk (top left height width)
+               (cond ((and (<= height 2) (<= width 2))
+                      (loop for i from top below (+ top height)
+                            do (loop for j from left below (+ left width)
+                                     do (funcall visit (+ (* i n) j))
+                                        (funcall visit (+ (* n n) (* j n) i)))))
+                     ((>= height width)
+                      (let ((half (floor height 2)))
+                        (walk top left half width)
+                        (walk (+ top half) left (- height half) width)))
+                     (t
+                      (let ((half (floor width 2)))
+                        (walk top left height half)
+                        (walk top (+ left half) height (- width half)))))))
+      (walk 0 0 n n))))
+
+(deftest test-solution-36-3
+  (check (= (cache-misses (oblivious-transpose-trace 64) :lines 32) 1024))
+  (check (< (cache-misses (oblivious-transpose-trace 64))
+            (cache-misses (transpose-trace 64 64)))))
+```
+
+## Part III Capstone
+
+**A.1** Keep the previous value in a lexical variable that the macro introduces around the body, one per checkpoint, and call `variant-decreases-p` on each later visit. The difficulty is knowing when to reset it: a checkpoint in an inner loop starts afresh on every entry, and the macro cannot see that entry. `verified-while`, which owns its loop, avoids the problem and is the simpler design.
+
+**A.2**
+
+```lisp
+;;; [tested] solutions/cap3.lisp
+(in-package :cs)
+
+(define-algorithm contract-sort (input)
+  (:ensures (v) (and (ordered-p (coerce v 'list))
+                     (permutation-of-p (coerce v 'list) input)))
+  (:cost (binomial (length input) 2))
+  (let ((v (coerce input 'vector)))
+    (when (eq v input) (setf v (copy-seq v)))
+    (loop for i from 1 below (length v)
+          do (let ((x (aref v i))
+                   (j i))
+               (loop while (and (> j 0) (progn (tick) (> (aref v (1- j)) x)))
+                     do (setf (aref v j) (aref v (1- j)))
+                        (decf j))
+               (setf (aref v j) x)))
+    v))
+
+(deftest test-solution-capstone
+  (dolist (input (all-orderings (iota-list 6)))
+    (multiple-value-bind (v cost) (contract-sort-traced input)
+      (check (equal (coerce v 'list) (iota-list 6)))
+      (check (= cost (insertion-sort-comparisons input))))))
+```

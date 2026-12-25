@@ -1,0 +1,22 @@
+(in-package :cs)
+
+(define-algorithm contract-sort (input)
+  (:ensures (v) (and (ordered-p (coerce v 'list))
+                     (permutation-of-p (coerce v 'list) input)))
+  (:cost (binomial (length input) 2))
+  (let ((v (coerce input 'vector)))
+    (when (eq v input) (setf v (copy-seq v)))
+    (loop for i from 1 below (length v)
+          do (let ((x (aref v i))
+                   (j i))
+               (loop while (and (> j 0) (progn (tick) (> (aref v (1- j)) x)))
+                     do (setf (aref v j) (aref v (1- j)))
+                        (decf j))
+               (setf (aref v j) x)))
+    v))
+
+(deftest test-solution-capstone
+  (dolist (input (all-orderings (iota-list 6)))
+    (multiple-value-bind (v cost) (contract-sort-traced input)
+      (check (equal (coerce v 'list) (iota-list 6)))
+      (check (= cost (insertion-sort-comparisons input))))))

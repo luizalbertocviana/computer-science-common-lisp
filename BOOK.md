@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 27 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 32** and the Part II capstone (Parts I and II complete; Part III begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 28 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 36** and the Part II and III capstones (Parts I to III written). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -22242,6 +22242,1056 @@ Amortized analysis bounds sequences, not single operations. Count in total, save
 
 ---
 
+# Chapter 33: Randomized Analysis
+
+## 33.1 Learning objectives
+
+After this chapter you can: distinguish **Las Vegas** from **Monte Carlo** algorithms; analyze expected cost over the algorithm's own random choices; bound the chance of a bad run; and reduce an error probability by repetition.
+
+## 33.2 Motivation
+
+First-element quicksort is quadratic on sorted input, and sorted input is common. If the algorithm chooses its pivot at random, no particular input is bad: only unlucky choices are, and they can be made very unlikely.
+
+## 33.3 Intuition
+
+In Chapter 30 we hoped the input was shuffled. Here the algorithm does the shuffling, so the assumption becomes a fact about our own code.
+
+## 33.4 Formal definitions
+
+A **randomized algorithm** reads random values as it runs.
+
+* **Las Vegas:** the answer is always correct; the running time is random.
+* **Monte Carlo:** the running time is bounded; the answer may be wrong with bounded probability. It has **one-sided error** if one of its two answers is always right.
+
+**Expected cost** on input x is the average over the random choices. The **worst-case expected cost** is the maximum of that over all x of size n.
+
+## 33.5 Mathematical foundations
+
+* **Geometric trials.** If each independent trial succeeds with probability p > 0, the expected number of trials is 1/p.
+* **Markov's inequality.** For X ≥ 0 and t > 0: Pr[X ≥ t] ≤ E[X]/t.
+* **Chebyshev's inequality.** Pr[|X − E[X]| ≥ t] ≤ Var[X]/t².
+* **Amplification.** k independent runs of a one-sided test all err with probability at most eᵏ, where e bounds one run's error.
+
+## 33.6 How it works
+
+*Randomized quicksort:* pick the pivot uniformly. With distinct values, the pivot has each rank with probability 1/n, whatever the input order.
+
+*Freivalds' check:* to test whether A·B = C for n×n matrices, pick a random 0/1 vector r and compare A·(B·r) with C·r. That costs Θ(n²) instead of a full multiplication.
+
+## 33.7 Pseudocode
+
+```text
+freivalds(A, B, C, k):
+  repeat k times:
+    r ← random vector in {0,1}^n
+    if A(Br) ≠ Cr: return "different"          { certainly right }
+  return "probably equal"
+```
+
+## 33.8 Common Lisp implementation
+
+Because the cost depends only on the pivot's rank, we can compute the **whole distribution** of comparisons exactly, not just its mean.
+
+```lisp
+;;; [tested] analysis/ch33-randomized.lisp
+(in-package :cs)
+
+(defun distribution-shift-sum (left right shift weight table)
+  "Add to TABLE the distribution of SHIFT + X + Y, scaled by WEIGHT, for independent X, Y."
+  (loop for (x . p) in left
+        do (loop for (y . q) in right
+                 do (incf (gethash (+ shift x y) table 0) (* weight p q)))))
+
+(defun quicksort-distribution (n)
+  "An alist (comparisons . probability) for random-pivot quicksort on N distinct values."
+  (let ((known (make-array (1+ n))))
+    (dotimes (size (1+ n) (aref known n))
+      (setf (aref known size)
+            (if (<= size 1)
+                (list (cons 0 1))
+                (let ((table (make-hash-table)))
+                  (dotimes (rank size)
+                    (distribution-shift-sum (aref known rank) (aref known (- size 1 rank))
+                                            (1- size) (/ 1 size) table))
+                  (loop for k being the hash-keys of table using (hash-value p)
+                        collect (cons k p))))))))
+
+(defun distribution-mean (distribution)
+  (loop for (x . p) in distribution sum (* x p)))
+
+(defun distribution-variance (distribution)
+  (let ((mean (distribution-mean distribution)))
+    (loop for (x . p) in distribution sum (* p (expt (- x mean) 2)))))
+
+(defun distribution-tail (distribution threshold)
+  "Pr[X >= THRESHOLD]."
+  (loop for (x . p) in distribution
+        when (>= x threshold) sum p))
+
+(defun random-pivot-sort (list rng)
+  "Las Vegas quicksort of distinct reals: (values sorted-list comparisons)."
+  (let ((count 0))
+    (labels ((qs (items)
+               (if (null items)
+                   '()
+                   (let* ((pivot (nth (random-below rng (length items)) items))
+                          (others (remove pivot items :count 1)))
+                     (incf count (length others))
+                     (append (qs (remove-if-not (lambda (x) (< x pivot)) others))
+                             (list pivot)
+                             (qs (remove-if (lambda (x) (< x pivot)) others)))))))
+      (values (qs list) count))))
+
+(deftest test-quicksort-distribution
+  (loop for n from 0 to 14
+        for d = (quicksort-distribution n)
+        for mean = (distribution-mean d)
+        do (check (= 1 (loop for (nil . p) in d sum p)))
+           (when (plusp n)
+             (check (= mean (quicksort-average-formula n))))
+           (when (>= n 3)
+             ;; Markov and Chebyshev hold, computed exactly.
+             (check (<= (distribution-tail d (* 3/2 mean)) 2/3))
+             (check (<= (+ (distribution-tail d (+ mean 5))
+                           (loop for (x . p) in d when (<= x (- mean 5)) sum p))
+                        (/ (distribution-variance d) 25)))))
+  ;; The quadratic run is possible but rare: probability 2^(n-1)/n!.
+  (check (= (distribution-tail (quicksort-distribution 10) (binomial 10 2))
+            (/ (expt 2 9) (factorial 10)))))
+
+(deftest test-random-pivot-sort
+  (let ((rng (make-rng 33))
+        (input (iota-list 60))
+        (total 0))
+    (dotimes (i 400)
+      (multiple-value-bind (sorted count) (random-pivot-sort input rng)
+        (check (equal sorted input))
+        (incf total count)))
+    ;; A sample mean near the exact mean; this is a seeded experiment, not a proof.
+    (check (< (abs (- (/ total 400) (quicksort-average-formula 60)))
+              (/ (quicksort-average-formula 60) 10)))))
+```
+
+### Freivalds' check, with its exact error probability
+
+```lisp
+;;; [tested] analysis/ch33-randomized.lisp
+(defun matrix-vector (matrix vector)
+  "MATRIX is a list of rows."
+  (mapcar (lambda (row) (reduce #'+ (mapcar #'* row vector))) matrix))
+
+(defun freivalds-round (a b c r)
+  (equal (matrix-vector a (matrix-vector b r)) (matrix-vector c r)))
+
+(defun freivalds (a b c rounds rng)
+  "NIL means A*B differs from C, certainly. T means probably equal."
+  (loop repeat rounds
+        always (freivalds-round a b c (loop repeat (length c)
+                                            collect (random-below rng 2)))))
+
+(defun bit-vectors-of-length (n)
+  (if (zerop n)
+      (list '())
+      (loop for tail in (bit-vectors-of-length (1- n))
+            collect (cons 0 tail)
+            collect (cons 1 tail))))
+
+(defun freivalds-acceptance (a b c)
+  "The exact probability that one round says equal."
+  (let ((vectors (bit-vectors-of-length (length c))))
+    (/ (count-if (lambda (r) (freivalds-round a b c r)) vectors)
+       (length vectors))))
+
+(deftest test-freivalds
+  (let ((a '((1 2) (3 4)))
+        (b '((5 6) (7 8)))
+        (right '((19 22) (43 50)))
+        (rng (make-rng 7)))
+    (check (= (freivalds-acceptance a b right) 1))
+    ;; Every single-entry corruption is accepted with probability at most 1/2.
+    (dotimes (i 2)
+      (dotimes (j 2)
+        (dolist (delta '(-3 1 10))
+          (let ((wrong (mapcar #'copy-list right)))
+            (incf (nth j (nth i wrong)) delta)
+            (check (= (freivalds-acceptance a b wrong) 1/2))
+            (check (not (freivalds a b wrong 40 rng)))))))))
+```
+
+## 33.9 Correctness
+
+**Freivalds.** If AB = C, both sides are equal for every r, so "different" is never wrong. If D = AB − C ≠ 0, choose a row d of D and a position j with dⱼ ≠ 0. Fix all entries of r except rⱼ. The value d·r takes two different values as rⱼ is 0 or 1, so at most one of them is zero. Hence Pr[Dr = 0] ≤ 1/2. ∎
+
+**Quicksort's expectation** is 2(n+1)Hₙ − 4n by the argument of 30.9: among zᵢ…zⱼ, each value is now equally likely to be chosen first *by the algorithm*.
+
+## 33.10 Complexity analysis
+
+Randomized quicksort: expected Θ(n log n) comparisons on every input of distinct values; worst case still n(n−1)/2. Duplicated values need a three-way split (Chapter 58), since this analysis assumes distinctness. Freivalds: Θ(kn²) with error at most 2^−k. `quicksort-distribution` itself is for small n only.
+
+## 33.11 Practical applications
+
+Pivot selection, hashing with a randomly chosen function (Chapter 41), primality testing (`miller-rabin-prime-p`, Chapter 7) and load balancing.
+
+## 33.12 Alternatives and comparisons
+
+| | Randomness comes from | Guarantee |
+|---|---|---|
+| Average case (Ch. 30) | assumed input distribution | fails if the assumption does |
+| Randomized | the algorithm | holds for every input |
+| Deterministic worst case (Ch. 62, median of medians) | none | holds, often with larger constants |
+
+## 33.13 Common mistakes
+
+* Using a predictable generator against an adversary. `make-rng` is for reproducible tests, **not** security.
+* "Expected n log n" is not "always n log n".
+* Repeating a two-sided-error test and returning the first answer. Two-sided error needs a majority vote.
+* Reusing the same random r in every Freivalds round, which amplifies nothing.
+
+## 33.14 Macro Verdict
+
+**No macro.** The random source is an argument (`rng`), which keeps runs reproducible and testable. Hiding it in a form would remove that.
+
+## 33.15 Exercises
+
+1. *(Beginner)* A list of n items has k marked ones. How many uniform probes, with replacement, are expected before finding one?
+2. *(Intermediate)* How many Freivalds rounds give error at most 10⁻⁶?
+3. *(Intermediate)* Write a one-pass uniform choice of one element from a list of unknown length, and prove it uniform.
+4. *(Advanced)* Use Markov's inequality to turn a Las Vegas algorithm with expected time T into a Monte Carlo one.
+
+## 33.16 Further reading
+
+Motwani and Raghavan, *Randomized Algorithms* (1995). Mitzenmacher and Upfal, *Probability and Computing*. Freivalds, "Probabilistic machines can use less running time" (1977).
+
+## 33.17 Chapter summary
+
+Randomness moved inside the algorithm gives guarantees for every input. Las Vegas randomizes the time, Monte Carlo the correctness, and repetition shrinks one-sided error geometrically.
+
+---
+
+# Chapter 34: Lower Bounds
+
+## 34.1 Learning objectives
+
+After this chapter you can: state a lower bound for a **problem** in a stated model; use decision trees, counting and adversary arguments; and recognize when an algorithm escapes a bound by leaving the model.
+
+## 34.2 Motivation
+
+An upper bound says one algorithm is this good. A lower bound says **no algorithm** can be better, so you can stop looking.
+
+## 34.3 Intuition
+
+Twenty questions: each yes/no answer at best halves the possibilities. To single out one of N possibilities you need about log₂N questions.
+
+## 34.4 Formal definitions
+
+In the **comparison model** an algorithm learns about its input only by comparing two elements. For fixed n, a deterministic such algorithm is a binary **decision tree**: internal nodes are comparisons, leaves are outputs, and the worst-case number of comparisons is the height.
+
+A function L(n) is a **lower bound** for a problem if every algorithm in the model uses at least L(n) comparisons on some input of size n. It is **tight** if some algorithm achieves it.
+
+## 34.5 Mathematical foundations
+
+A binary tree of height h has at most 2^h leaves. Sorting distinct values needs a different leaf for each of the n! input orders, so 2^h ≥ n!, hence **h ≥ ⌈log₂ n!⌉**, which is Θ(n log n) (Chapter 29, Exercise 5).
+
+## 34.6 How it works: adversaries
+
+An **adversary** does not fix the input in advance. It answers each question so as to keep as many inputs as possible consistent. If two inputs with different correct answers remain, the algorithm cannot stop.
+
+## 34.7 Pseudocode
+
+```text
+min-and-max(a):
+  compare elements in pairs
+  send each pair's smaller to the minimum candidates, larger to the maximum candidates
+  scan each candidate list once
+```
+
+## 34.8 Common Lisp implementation
+
+For very small n we can find the **true optimum** by playing the game exhaustively. A state is the set of input orders still possible, stored as the bits of an integer.
+
+```lisp
+;;; [tested] analysis/ch34-lower-bounds.lisp
+(in-package :cs)
+
+(defun optimal-sort-comparisons (n)
+  "Minimum worst-case comparisons needed to sort N distinct values (practical for N <= 5)."
+  (let* ((orders (coerce (all-orderings (iota-list n)) 'vector))
+         (masks (loop for i from 1 to n
+                      append (loop for j from (1+ i) to n
+                                   collect (loop for order across orders
+                                                 for bit from 0
+                                                 when (< (position i order) (position j order))
+                                                   sum (ash 1 bit)))))
+         (memo (make-hash-table)))
+    (labels ((solve (state)
+               (if (<= (logcount state) 1)
+                   0
+                   (or (gethash state memo)
+                       (setf (gethash state memo)
+                             (loop for mask in masks
+                                   for yes = (logand state mask)
+                                   for no = (logandc2 state mask)
+                                   unless (or (zerop yes) (zerop no))
+                                     minimize (1+ (max (solve yes) (solve no)))))))))
+      (solve (1- (ash 1 (length orders)))))))
+
+(defun ceiling-log2 (n)
+  (integer-length (1- n)))
+
+(deftest test-optimal-sorting
+  (let ((merge (merge-comparisons-table 5)))
+    (loop for n from 1 to 5
+          for best = (optimal-sort-comparisons n)
+          do (check (= best (ceiling-log2 (factorial n))))
+             (check (<= best (aref merge n))))
+    (check (equal (loop for n from 1 to 5 collect (optimal-sort-comparisons n))
+                  '(0 1 3 5 7)))
+    ;; Merge sort is optimal up to n = 4 but uses 8 at n = 5.
+    (check (= (aref merge 4) 5))
+    (check (= (aref merge 5) 8))))
+```
+
+The counting bound happens to be attained for n ≤ 5. It is not always: the literature reports that sorting 12 elements needs one comparison more than ⌈log₂ 12!⌉.
+
+### Minimum and maximum together
+
+```lisp
+;;; [tested] analysis/ch34-lower-bounds.lisp
+(defun min-and-max (list)
+  "(values minimum maximum comparisons) for a non-empty list of reals."
+  (let ((count 0)
+        (low '())
+        (high '()))
+    (loop for rest on list by #'cddr
+          do (if (cdr rest)
+                 (destructuring-bind (a b &rest more) rest
+                   (declare (ignore more))
+                   (incf count)
+                   (if (< a b)
+                       (progn (push a low) (push b high))
+                       (progn (push b low) (push a high))))
+                 (progn (push (car rest) low) (push (car rest) high))))
+    (flet ((scan (items better)
+             (reduce (lambda (x y) (incf count) (if (funcall better y x) y x)) items)))
+      (let ((minimum (scan low #'<))
+            (maximum (scan high #'>)))
+        (values minimum maximum count)))))
+
+(deftest test-min-and-max
+  (loop for n from 1 to 7
+        do (dolist (input (all-orderings (iota-list n)))
+             (multiple-value-bind (low high count) (min-and-max input)
+               (check (= low 1))
+               (check (= high n))
+               (check (= count (if (= n 1) 0 (- (ceiling (* 3 n) 2) 2))))))))
+```
+
+### An adversary against comparison search
+
+```lisp
+;;; [tested] analysis/ch34-lower-bounds.lisp
+(defun make-search-adversary (n)
+  "Returns a probe function for positions 0..N-1. It answers :LOW (the key is to the
+right), :HIGH (to the left) or :FOUND, always keeping the larger side possible."
+  (let ((low 0)
+        (high n))
+    (lambda (i)
+      (let ((left (max 0 (- (min i high) low)))
+            (right (max 0 (- high (max (1+ i) low)))))
+        (cond ((or (< i low) (>= i high)) (if (< i low) :low :high))
+              ((= (- high low) 1) :found)
+              ((>= right left) (setf low (1+ i)) :low)
+              (t (setf high i) :high))))))
+
+(defun probes-used (n choose)
+  "Probes made before :FOUND by a searcher that picks positions with (CHOOSE low high)."
+  (let ((probe (make-search-adversary n))
+        (low 0)
+        (high n))
+    (loop for count from 1
+          do (let ((i (funcall choose low high)))
+               (ecase (funcall probe i)
+                 (:found (return count))
+                 (:low (setf low (1+ i)))
+                 (:high (setf high i)))))))
+
+(deftest test-search-adversary
+  (loop for n from 1 to 300
+        for bound = (integer-length n)
+        do (check (= (probes-used n (lambda (low high) (floor (+ low high) 2))) bound))
+           ;; Other strategies can only do as badly or worse.
+           (check (>= (probes-used n (lambda (low high) (floor (+ low low high) 3))) bound))
+           (check (= (probes-used n (lambda (low high) (declare (ignore high)) low)) n))))
+```
+
+## 34.9 Correctness of the bounds
+
+**Maximum needs n − 1 comparisons.** Every element except the maximum must lose at least one comparison, otherwise it could be raised above the maximum without changing any answer. One comparison makes one loser. ∎
+
+**Minimum and maximum need ⌈3n/2⌉ − 2.** Call an element's "can still be maximum" and "can still be minimum" its two *labels*. There are 2n at the start and 2 at the end. A comparison between two never-compared elements removes two labels, and at most ⌊n/2⌋ comparisons can be of that kind. The adversary can answer every other comparison so that at most one label is removed. So at least ⌊n/2⌋ + (2n − 2 − 2⌊n/2⌋) = 2n − 2 − ⌊n/2⌋ = ⌈3n/2⌉ − 2. ∎ (That the adversary can always do this is a case analysis, given in Cormen et al.)
+
+**Search needs ⌊log₂n⌋ + 1 probes.** With m > 1 candidates, a probe among them splits the other m − 1 into two sides, and the adversary keeps the larger, which has at least ⌊m/2⌋. A probe outside them eliminates nothing. The last candidate still costs one probe. ∎ Here a probe is three-way, so this is a ternary decision tree in which one branch ends at once.
+
+## 34.10 Complexity analysis
+
+`optimal-sort-comparisons` explores sets of orders, whose number grows explosively. At n = 5 there are 120 orders; do not try n = 8.
+
+## 34.11 Practical applications
+
+Knowing that comparison sorting needs Θ(n log n) tells you to look for **structure in the keys** instead. Counting sort and radix sort (Chapter 60) index by key value, which is not a comparison, so the bound does not apply to them.
+
+## 34.12 Alternatives and comparisons
+
+| Argument | Strength | Typical use |
+|---|---|---|
+| Trivial (read the input, write the output) | weak, very general | Ω(n) |
+| Counting leaves | good when there are many outputs | sorting |
+| Adversary | exact constants | selection, search |
+| Reduction (Chapter 108) | transfers hardness | between problems |
+
+## 34.13 Common mistakes
+
+* "Sorting is Ω(n log n)" without "by comparisons".
+* Treating a lower bound for the worst case as one for every input: insertion sort handles sorted input with n − 1 comparisons.
+* Thinking the information bound is always attainable.
+
+## 34.14 Macro Verdict
+
+**No macro.** An adversary is a closure with private state, which `make-search-adversary` shows is all it takes.
+
+## 34.15 Exercises
+
+1. *(Beginner)* What is the lower bound for finding one of n outputs with three-way answers?
+2. *(Intermediate)* Prove that merging two sorted lists of length n needs 2n − 1 comparisons in the worst case, and test a merge on the hard inputs.
+3. *(Intermediate)* Why does the sorting bound also hold for the average over uniformly random orders, up to a small term?
+4. *(Advanced)* Show that finding the second largest of n can be done with n + ⌈log₂n⌉ − 2 comparisons.
+
+## 34.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 3, section 5.3 on optimum sorting. Ford and Johnson, "A tournament problem" (1959). Cormen et al., chapters on sorting in linear time and order statistics.
+
+## 34.17 Chapter summary
+
+Lower bounds belong to problems and models. Count the leaves a decision tree needs, or play an adversary. Leaving the model is the legitimate way round.
+
+---
+
+# Chapter 35: Measuring: Benchmarks and Profiles
+
+## 35.1 Learning objectives
+
+After this chapter you can: summarize noisy timings; estimate a growth exponent from measurements; say when two sets of timings really differ; and keep measurement claims honest. Chapter 21 introduced profiling tools; this chapter is about **drawing conclusions** from numbers.
+
+## 35.2 Motivation
+
+Analysis predicts growth, not seconds. Whether a change helps on your machine is an experiment, and experiments can mislead.
+
+## 35.3 Intuition
+
+Noise from other processes, the garbage collector and clock granularity mostly makes runs **slower**, rarely faster. One run tells you little.
+
+## 35.4 Formal definitions
+
+For a sample of timings x₁ … x_k:
+
+* the **median** is the middle value of the sorted sample;
+* the **median absolute deviation** (MAD) is the median of |xᵢ − median|, a spread measure that one wild run cannot inflate;
+* the **minimum** estimates the least disturbed run.
+
+## 35.5 Mathematical foundations: fitting an exponent
+
+If T(n) ≈ c·n^k then log T ≈ log c + k·log n: a straight line of slope k. The least-squares slope over points (x, y) = (log n, log T) is
+
+k = Σ(x − x̄)(y − ȳ) / Σ(x − x̄)².
+
+## 35.6 How it works
+
+1. Time enough repetitions that the total dwarfs the clock's resolution. 2. Repeat the whole timing several times. 3. Use the result of the computation so it cannot be removed as dead code. 4. Record the machine, implementation and optimization settings.
+
+## 35.7 Pseudocode
+
+```text
+time-per-call(f):
+  reps ← 1
+  while time(reps calls of f) < minimum-duration: reps ← 2·reps
+  return that time / reps
+```
+
+## 35.8 Common Lisp implementation
+
+The statistics are pure functions, so we test them on **synthetic data with known answers**. No test asserts a timing.
+
+```lisp
+;;; [tested] analysis/ch35-measuring.lisp
+(in-package :cs)
+
+(defun sample-median (sample)
+  (assert sample)
+  (let* ((v (sort (coerce sample 'vector) #'<))
+         (k (length v))
+         (mid (floor k 2)))
+    (if (oddp k)
+        (aref v mid)
+        (/ (+ (aref v (1- mid)) (aref v mid)) 2))))
+
+(defun median-absolute-deviation (sample)
+  (let ((m (sample-median sample)))
+    (sample-median (mapcar (lambda (x) (abs (- x m))) sample))))
+
+(defun fit-exponent (points)
+  "Least-squares slope of log T against log n, for a list of (n . t) with positive entries."
+  (assert (rest points))
+  (let* ((xs (mapcar (lambda (p) (log (float (car p) 1d0))) points))
+         (ys (mapcar (lambda (p) (log (float (cdr p) 1d0))) points))
+         (x-bar (/ (reduce #'+ xs) (length xs)))
+         (y-bar (/ (reduce #'+ ys) (length ys))))
+    (/ (loop for x in xs
+             for y in ys
+             sum (* (- x x-bar) (- y y-bar)))
+       (loop for x in xs sum (expt (- x x-bar) 2)))))
+
+(defun ranges-overlap-p (a b)
+  "A deliberately cautious screen: if the samples' ranges overlap, claim no difference."
+  (and (<= (reduce #'min a) (reduce #'max b))
+       (<= (reduce #'min b) (reduce #'max a))))
+
+(defun seconds-per-call (thunk &key (minimum-seconds 0.05))
+  "Double the repetition count until the run lasts MINIMUM-SECONDS.
+Returns (values seconds-per-call repetitions)."
+  (loop for reps = 1 then (* 2 reps)
+        do (let ((start (get-internal-real-time))
+                 (sink nil))
+             (dotimes (i reps)
+               (setf sink (funcall thunk)))
+             (let ((elapsed (/ (- (get-internal-real-time) start)
+                               internal-time-units-per-second)))
+               (when (>= elapsed minimum-seconds)
+                 (return (values (/ elapsed reps) reps (identity sink))))))))
+
+(deftest test-robust-statistics
+  (check (= (sample-median '(5 1 3)) 3))
+  (check (= (sample-median '(4 1 3 2)) 5/2))
+  (check (= (median-absolute-deviation '(10 11 12 13 14)) 1))
+  ;; One wild run moves the mean a long way and the median not at all.
+  (check (= (sample-median '(10 11 12 13 9000)) 12))
+  (check (= (median-absolute-deviation '(10 11 12 13 9000)) 1))
+  (check (ranges-overlap-p '(10 12 14) '(13 15 16)))
+  (check (not (ranges-overlap-p '(10 11) '(12 13)))))
+
+(deftest test-fit-exponent
+  (flet ((points (cost)
+           (loop for n = 64 then (* 2 n) repeat 7 collect (cons n (funcall cost n)))))
+    (check (< (abs (- (fit-exponent (points (lambda (n) (* 5 n)))) 1)) 1d-9))
+    (check (< (abs (- (fit-exponent (points (lambda (n) (* 3 n n)))) 2)) 1d-9))
+    ;; n log n looks like a slightly super-linear power.
+    (check (< 1.1 (fit-exponent (points (lambda (n) (* n (integer-length n))))) 1.25))
+    ;; A large constant term hides the quadratic at small sizes.
+    (check (< (fit-exponent (points (lambda (n) (+ 1000000000 (* n n))))) 0.1))))
+
+(deftest test-seconds-per-call
+  (let ((calls 0))
+    (multiple-value-bind (seconds reps)
+        (seconds-per-call (lambda () (incf calls)) :minimum-seconds 0.01)
+      (check (plusp seconds))
+      (check (= calls (1- (* 2 reps)))))))
+```
+
+## 35.9 Correctness
+
+If fewer than half the values of a sample are replaced by arbitrary ones, the median stays within the range of the untouched values, which is why it resists outliers. The mean has no such property: one value can move it anywhere. `seconds-per-call` calls the thunk 1 + 2 + … + reps = 2·reps − 1 times, as the test asserts. It returns the sink as a third value so the computation has a use.
+
+## 35.10 Complexity analysis
+
+The summaries sort: O(k log k). Calibration costs at most about twice the final run.
+
+## 35.11 Practical applications
+
+Regression checks in a build, comparing two implementations, and checking an analysis: a fitted exponent far from the predicted one means the model or the code is wrong.
+
+## 35.12 Alternatives and comparisons
+
+| Tool | Answers |
+|---|---|
+| Operation counting (Ch. 29) | how work grows, exactly and repeatably |
+| Timing | how long, here, today |
+| Statistical profiler (Ch. 21) | where the time goes |
+| `time` macro | a single run, with implementation-specific allocation figures |
+
+## 35.13 Common mistakes
+
+* Reporting one run.
+* Timing a computation whose result is unused.
+* Extrapolating a fitted exponent far beyond the measured sizes (see the constant-term test).
+* Comparing figures from different machines or settings.
+* Treating `ranges-overlap-p` as a significance test. It is a conservative screen.
+
+## 35.14 Macro Verdict
+
+**No macro needed here.** `seconds-per-call` takes a thunk. A `(with-timing ...)` form is a fine convenience, but it is a `lambda` in disguise.
+
+## 35.15 Exercises
+
+1. *(Beginner)* Give a sample where mean and median differ by a factor of over 100.
+2. *(Intermediate)* What exponent does `fit-exponent` report for T(n) = 2ⁿ, and why is the result meaningless?
+3. *(Advanced)* Write a doubling test returning log₂(T(2n)/T(n)) and apply it to `count-triples`.
+
+## 35.16 Further reading
+
+Mytkowicz, Diwan, Hauswirth and Sweeney, "Producing wrong data without doing anything obviously wrong!" (2009). Kalibera and Jones, "Rigorous benchmarking in reasonable time" (2013).
+
+## 35.17 Chapter summary
+
+Repeat, summarize robustly, keep results alive, record the conditions, and claim only what the data can carry.
+
+---
+
+# Chapter 36: Space, Memory Hierarchy, Cache Effects
+
+## 36.1 Learning objectives
+
+After this chapter you can: analyze auxiliary space, including the stack; explain temporal and spatial locality; count cache misses in a simple model; and improve locality by reordering or blocking.
+
+## 36.2 Motivation
+
+The RAM model charges every memory access the same. Real machines do not: data already near the processor is far cheaper than data in main memory. Two programs with identical operation counts can differ widely in speed.
+
+## 36.3 Intuition
+
+A desk, a shelf and a warehouse. You fetch a whole box at a time (a **line**), keep recently used boxes on the desk (the **cache**), and it pays to use everything in a box before sending it back.
+
+## 36.4 Formal definitions
+
+**Auxiliary space** is memory used beyond the input, including the control stack. The **cache model** here has C lines of L elements each. Memory is divided into aligned blocks of L elements; an access **hits** if its block is cached, and otherwise **misses**, loading the block and evicting the least recently used line of its set. With a single set the cache is *fully associative*; with one line per set it is *direct-mapped*.
+
+## 36.5 Mathematical foundations
+
+Scanning N consecutive, aligned elements costs ⌈N/L⌉ misses. Visiting N elements that lie at least L apart costs up to N. Hence the factor-of-L stake in locality.
+
+## 36.6 How it works
+
+An n×n matrix stored by rows puts element (i, j) at index i·n + j, which is how Common Lisp specifies `row-major-aref` order. Traversing rows walks consecutive memory; traversing columns jumps n elements at a time.
+
+## 36.7 Pseudocode: blocked transpose
+
+```text
+for each L×L tile:
+  for i in tile rows:
+    for j in tile columns:
+      B[j][i] ← A[i][j]
+```
+
+## 36.8 Common Lisp implementation
+
+A simulator gives exact, repeatable miss counts. A *trace* is a function that calls its argument once per address.
+
+```lisp
+;;; [tested] analysis/ch36-space.lisp
+(in-package :cs)
+
+(defun cache-misses (trace &key (lines 16) (line-size 8) (ways lines))
+  "Misses of an LRU cache with LINES lines in sets of WAYS, over the addresses of TRACE."
+  (assert (zerop (mod lines ways)))
+  (let* ((set-count (/ lines ways))
+         (sets (make-array set-count :initial-element '()))
+         (misses 0))
+    (funcall trace
+             (lambda (address)
+               (let* ((block-number (floor address line-size))
+                      (index (mod block-number set-count))
+                      (entries (aref sets index)))
+                 (if (member block-number entries)
+                     (setf entries (remove block-number entries))
+                     (progn (incf misses)
+                            (when (= (length entries) ways)
+                              (setf entries (butlast entries)))))
+                 (setf (aref sets index) (cons block-number entries)))))
+    misses))
+
+(defun row-scan (n)
+  (lambda (visit)
+    (dotimes (i n)
+      (dotimes (j n)
+        (funcall visit (+ (* i n) j))))))
+
+(defun column-scan (n)
+  (lambda (visit)
+    (dotimes (j n)
+      (dotimes (i n)
+        (funcall visit (+ (* i n) j))))))
+
+(defun transpose-trace (n tile)
+  "Read A[i][j], write B[j][i] in TILE by TILE pieces; B starts right after A."
+  (lambda (visit)
+    (loop for top below n by tile
+          do (loop for left below n by tile
+                   do (loop for i from top below (min n (+ top tile))
+                            do (loop for j from left below (min n (+ left tile))
+                                     do (funcall visit (+ (* i n) j))
+                                        (funcall visit (+ (* n n) (* j n) i))))))))
+
+(deftest test-traversal-order
+  (check (= (cache-misses (row-scan 64)) 512))
+  (check (= (cache-misses (column-scan 64)) 4096))
+  ;; With room for a whole column of lines, the order stops mattering.
+  (check (= (cache-misses (column-scan 64) :lines 64) 512)))
+
+(deftest test-blocked-transpose
+  (check (= (cache-misses (transpose-trace 64 8)) 1024))          ; 2 n^2 / L
+  (check (> (cache-misses (transpose-trace 64 64)) 4000)))
+
+(deftest test-conflict-misses
+  ;; Two scans 128 elements apart collide in a direct-mapped cache of 128 elements.
+  (let ((trace (lambda (visit)
+                 (dotimes (i 64)
+                   (funcall visit i)
+                   (funcall visit (+ 128 i))))))
+    (check (= (cache-misses trace :ways 1) 128))
+    (check (= (cache-misses trace :ways 2) 16)))
+  ;; Neighbouring blocks go to different sets, so they do not evict each other.
+  (check (= (cache-misses (lambda (visit)
+                            (dotimes (i 8)
+                              (funcall visit i)
+                              (funcall visit (+ 8 i))))
+                          :ways 1)
+            2)))
+```
+
+### Stack space
+
+Quicksort that recurses into both sides can use a stack as deep as n. Recursing into the **smaller** side and looping on the larger bounds the depth.
+
+```lisp
+;;; [tested] analysis/ch36-space.lisp
+(defun sort-with-depth (input &key smaller-first)
+  "Quicksort a copy of INPUT (reals); return (values vector deepest-recursion)."
+  (let ((v (map 'vector #'identity input))
+        (deepest 0))
+    (labels ((split (low high)
+               (let ((pivot (aref v high))
+                     (store low))
+                 (loop for i from low below high
+                       when (< (aref v i) pivot)
+                         do (rotatef (aref v i) (aref v store))
+                            (incf store))
+                 (rotatef (aref v store) (aref v high))
+                 store))
+             (qs (low high depth)
+               (setf deepest (max deepest depth))
+               (if smaller-first
+                   (loop while (< low high)
+                         do (let ((p (split low high)))
+                              (if (< (- p low) (- high p))
+                                  (progn (qs low (1- p) (1+ depth)) (setf low (1+ p)))
+                                  (progn (qs (1+ p) high (1+ depth)) (setf high (1- p))))))
+                   (when (< low high)
+                     (let ((p (split low high)))
+                       (qs low (1- p) (1+ depth))
+                       (qs (1+ p) high (1+ depth)))))))
+      (qs 0 (1- (length v)) 1))
+    (values v deepest)))
+
+(deftest test-stack-depth
+  (loop for n from 1 to 200
+        for input = (iota-list n)
+        do (multiple-value-bind (sorted depth) (sort-with-depth input :smaller-first t)
+             (check (equal (coerce sorted 'list) input))
+             (check (<= depth (integer-length n)))))
+  (check (>= (nth-value 1 (sort-with-depth (iota-list 200))) 200))
+  (dolist (input (all-orderings (iota-list 6)))
+    (check (equal (coerce (sort-with-depth input :smaller-first t) 'list) (iota-list 6)))))
+```
+
+### One measurement
+
+`tools/bench-ch36.lisp` sums a `double-float` array by rows and by columns, best of 5. On SBCL 2.2.9 in a one-CPU sandbox (Intel Xeon at 2.10 GHz; 48 KiB L1 data, 2 MiB L2), run three times:
+
+| n | by rows | by columns |
+|---|---|---|
+| 4096 (128 MiB of data) | 40 ms | 168–176 ms |
+| 512 | below the timer's resolution | below the timer's resolution |
+
+Both loops do the same additions, so the roughly fourfold gap is consistent with memory locality. The run did not count cache or TLB misses, so it does not show which of them dominates. `lscpu` in this virtual machine reports an L3 cache larger than the array, a figure that may not describe what one core can really use. Another machine will give other figures.
+
+## 36.9 Correctness
+
+**Blocked transpose** visits every (i, j) exactly once because the tiles partition the index square. **Misses:** with L-aligned rows, one L×L tile touches L lines of A and L of B; a cache of at least 2L lines keeps them all, and each line belongs to one tile, giving 2n²/L misses when L divides n. **Depth:** each recursive call gets fewer than half the elements of its caller's current range. A caller at depth d−1 ≥ 1 has at least 2 elements and at most n/2^{d−2}, so d ≤ ⌊log₂n⌋ + 1. ∎
+
+## 36.10 Complexity analysis
+
+| | Auxiliary space |
+|---|---|
+| Quicksort, both sides recursive | Θ(n) worst case |
+| Quicksort, smaller side first | Θ(log n) stack |
+| Merge sort on vectors | Θ(n) |
+| `reverse` / `nreverse` | Θ(n) / Θ(1) |
+
+The space bound changes no time bound: sorted input still costs Θ(n²) comparisons with this pivot.
+
+## 36.11 Practical applications
+
+Loop order in numerical code, tiled matrix multiplication, B-trees (Chapter 47), and structure layout.
+
+## 36.12 Alternatives and comparisons
+
+*Cache-aware* algorithms take L and C as parameters. *Cache-oblivious* ones divide recursively until pieces fit whatever the cache is. The simulator ignores prefetching, several cache levels and address translation.
+
+## 36.13 Common mistakes
+
+* Forgetting the stack when claiming "in place".
+* Assuming Common Lisp eliminates tail calls; the standard does not require it.
+* Assuming list elements are contiguous. They may be after allocation, but nothing guarantees it.
+* Reading simulator counts as timings.
+
+## 36.14 Macro Verdict
+
+**No macro.** A trace is a function that takes a visitor, and that composes. A `do-tiles` macro would be reasonable if many tiled loops appeared; one does not justify it.
+
+## 36.15 Exercises
+
+1. *(Beginner)* How many misses does a scan of 1000 aligned elements cost with L = 8?
+2. *(Intermediate)* Show that LRU with C lines misses on every access when cycling over C + 1 blocks, and test it.
+3. *(Advanced)* Write a recursive, cache-oblivious transpose trace and compare its misses.
+
+## 36.16 Further reading
+
+Frigo, Leiserson, Prokop and Ramachandran, "Cache-oblivious algorithms" (1999). Drepper, "What every programmer should know about memory" (2007). Bryant and O'Hallaron, *Computer Systems: A Programmer's Perspective*.
+
+## 36.17 Chapter summary
+
+Space includes the stack. Memory moves in lines, so order of access matters. A small model explains the effect; measurement tells you its size on your machine.
+
+---
+
+# Part III Capstone: `define-algorithm`
+
+## A.1 Goal
+
+Put Part III into one declaration. An algorithm records its **name**, **precondition**, **postcondition**, **invariants** and **cost bound**, and gets two functions: a plain one, and a **traced** one that returns the result, the measured cost and the states seen at each checkpoint.
+
+## A.2 The language
+
+```text
+(define-algorithm name lambda-list
+  (:requires form)            ; checked on every call
+  (:ensures (result) form)    ; checked when *check-invariants* is true
+  (:cost form)                ; upper bound, checked by the traced version
+  body...)
+```
+
+Inside the body, `(tick)` charges one unit of cost, and `(checkpoint invariant variable...)` checks an invariant and, when tracing, records the listed variables. These two names are **deliberately captured**: they are the interface.
+
+## A.3 Why this needs a macro
+
+The same body must become two programs. In the plain one `(tick)` must cost nothing, and in the traced one it must update a counter that no user variable can collide with. A function cannot compile one body two ways. All the run-time logic that can be an ordinary function is one.
+
+## A.4 Implementation
+
+```lisp
+;;; [tested] analysis/cap-define-algorithm.lisp
+(in-package :cs)
+
+(define-condition contract-violation (error)
+  ((algorithm :initarg :algorithm :reader contract-violation-algorithm)
+   (kind :initarg :kind :reader contract-violation-kind)
+   (form :initarg :form :reader contract-violation-form))
+  (:report (lambda (c stream)
+             (format stream "~S: ~(~A~) failed: ~S"
+                     (contract-violation-algorithm c)
+                     (contract-violation-kind c)
+                     (contract-violation-form c)))))
+
+(defstruct algorithm-record
+  name parameters requires ensures invariants cost traced-name)
+
+(defvar *algorithms* (make-hash-table))
+
+(defun find-algorithm (name)
+  (values (gethash name *algorithms*)))
+
+(defun demand (ok algorithm kind form)
+  (unless ok
+    (error 'contract-violation :algorithm algorithm :kind kind :form form)))
+
+(defun snapshot (value)
+  (if (vectorp value) (copy-seq value) value))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun parse-algorithm (forms)
+    "Split FORMS into (values requires result-variable ensures cost declarations body)."
+    (let ((requires t) (result (gensym "RESULT")) (ensures t) (cost nil) (seen '()))
+      (loop while (and (consp (first forms))
+                       (member (first (first forms)) '(:requires :ensures :cost)))
+            do (destructuring-bind (key &rest arguments) (pop forms)
+                 (when (member key seen)
+                   (error "DEFINE-ALGORITHM: ~S given twice" key))
+                 (push key seen)
+                 (ecase key
+                   (:requires (destructuring-bind (form) arguments (setf requires form)))
+                   (:cost (destructuring-bind (form) arguments (setf cost form)))
+                   (:ensures (destructuring-bind ((variable) form) arguments
+                               (setf result variable ensures form))))))
+      (when (and (consp (first forms)) (keywordp (first (first forms))))
+        (error "DEFINE-ALGORITHM: unknown clause ~S" (first (first forms))))
+      (values requires result ensures cost forms)))
+
+  (defun checkpoint-invariants (form)
+    "The invariants of the CHECKPOINT forms written literally in FORM. A plain tree
+search: it does not see checkpoints produced by other macros."
+    (cond ((atom form) '())
+          ((eq (first form) 'quote) '())
+          ((eq (first form) 'checkpoint) (list (second form)))
+          (t (loop for tail on form
+                   append (checkpoint-invariants (car tail))
+                   while (listp (cdr tail))))))
+
+  (defun lambda-list-arguments (lambda-list)
+    (dolist (item lambda-list lambda-list)
+      (unless (and (symbolp item) (not (member item lambda-list-keywords)))
+        (error "DEFINE-ALGORITHM: only required parameters are supported, not ~S" item)))))
+
+(defmacro define-algorithm (name lambda-list &body forms)
+  (lambda-list-arguments lambda-list)
+  (multiple-value-bind (requires result ensures cost body) (parse-algorithm forms)
+    (let ((traced (intern (format nil "~A-TRACED" (symbol-name name))
+                          (symbol-package name))))
+      (with-gensyms (units trace)
+        `(progn
+           (defun ,name ,lambda-list
+             (demand ,requires ',name :requires ',requires)
+             (let ((,result
+                     (macrolet ((tick () nil)
+                                (checkpoint (invariant &rest variables)
+                                  (declare (ignore variables))
+                                  `(when *check-invariants*
+                                     (demand ,invariant ',',name :invariant ',invariant))))
+                       (block ,name ,@body))))
+               (when *check-invariants*
+                 (demand ,ensures ',name :ensures ',ensures))
+               ,result))
+           (defun ,traced ,lambda-list
+             (demand ,requires ',name :requires ',requires)
+             (let ((,units 0)
+                   (,trace '()))
+               (let ((,result
+                       (macrolet ((tick () '(incf ,units))
+                                  (checkpoint (invariant &rest variables)
+                                    `(progn
+                                       (demand ,invariant ',',name :invariant ',invariant)
+                                       (push (list ,@(loop for v in variables
+                                                           collect `(cons ',v (snapshot ,v))))
+                                             ,',trace))))
+                         (block ,name ,@body))))
+                 (demand ,ensures ',name :ensures ',ensures)
+                 ,@(when cost
+                     `((demand (<= ,units ,cost) ',name :cost ',cost)))
+                 (values ,result ,units (nreverse ,trace)))))
+           (setf (gethash ',name *algorithms*)
+                 (make-algorithm-record :name ',name :parameters ',lambda-list
+                                        :requires ',requires :ensures ',ensures
+                                        :invariants ',(checkpoint-invariants body)
+                                        :cost ',cost :traced-name ',traced))
+           ',name)))))
+```
+
+## A.5 Using it
+
+```lisp
+;;; [tested] analysis/cap-define-algorithm.lisp
+(define-algorithm contract-search (v key)
+  (:requires (ordered-p (coerce v 'list)))
+  (:ensures (index) (if index (= (aref v index) key) (not (find key v))))
+  (:cost (integer-length (length v)))
+  (let ((low 0) (high (length v)))
+    (loop while (< low high)
+          do (checkpoint (or (not (find key v)) (find key v :start low :end high))
+                         low high)
+             (tick)
+             (let ((mid (floor (+ low high) 2)))
+               (cond ((= (aref v mid) key) (return-from contract-search mid))
+                     ((< (aref v mid) key) (setf low (1+ mid)))
+                     (t (setf high mid)))))
+    nil))
+
+;; The trace must hold a copy: V changes after the checkpoint.
+(define-algorithm zero-first (v)
+  (checkpoint t v)
+  (setf (aref v 0) 0)
+  v)
+
+;; A wrong cost claim: linear search does not run in logarithmic time.
+(define-algorithm overclaimed-search (v key)
+  (:cost (integer-length (length v)))
+  (dotimes (i (length v))
+    (tick)
+    (when (eql (aref v i) key) (return-from overclaimed-search i))))
+
+;; A wrong postcondition on some inputs, and a user variable named UNITS.
+(define-algorithm careless-maximum (numbers)
+  (:requires (consp numbers))
+  (:ensures (m) (= m (reduce #'max numbers)))
+  (let ((units 0))
+    (dolist (x numbers units)
+      (tick)
+      (setf units (max units x)))))
+
+(defun violation-kind (thunk)
+  (handler-case (progn (funcall thunk) nil)
+    (contract-violation (c) (contract-violation-kind c))))
+
+(deftest test-capstone-search
+  (let ((*check-invariants* t))
+    (dolist (list (all-lists '(1 3 5 7) 5))
+      (when (ordered-p list)
+        (let ((v (coerce list 'vector)))
+          (loop for key from 0 to 8
+                do (multiple-value-bind (index cost trace) (contract-search-traced v key)
+                     (check (eql index (contract-search v key)))
+                     (check (<= cost (integer-length (length v))))
+                     (check (= cost (length trace))))))))
+    (multiple-value-bind (index cost trace) (contract-search-traced #(1 3 5 7 9) 9)
+      (check (= index 4))
+      (check (= cost 2))
+      (check (equal trace '(((low . 0) (high . 5)) ((low . 3) (high . 5))))))))
+
+(deftest test-capstone-violations
+  (check (equalp (third (multiple-value-list (zero-first-traced (vector 5 6))))
+                 (list (list (cons 'v (vector 5 6))))))
+  (check (handler-case
+             (progn (macroexpand-1 '(define-algorithm f (x) (:cost 1) (:cost 2) x)) nil)
+           (error () t)))
+  (let ((*check-invariants* t))
+    (check (eq (violation-kind (lambda () (contract-search #(3 1) 1))) :requires))
+    (check (eq (violation-kind (lambda () (overclaimed-search-traced #(1 2 3 4 5 6 7 8) 8)))
+               :cost))
+    ;; The plain version makes no cost claim at run time.
+    (check (= (overclaimed-search #(1 2 3 4 5 6 7 8) 8) 7))
+    (check (= (careless-maximum '(2 9 4)) 9))
+    (check (= (nth-value 1 (careless-maximum-traced '(2 9 4))) 3))
+    (check (eq (violation-kind (lambda () (careless-maximum '(-5 -2)))) :ensures)))
+  (check (algorithm-record-cost (find-algorithm 'contract-search)))
+  (check (equal (algorithm-record-invariants (find-algorithm 'contract-search))
+                '((or (not (find key v)) (find key v :start low :end high)))))
+  (check (eq (algorithm-record-traced-name (find-algorithm 'contract-search))
+             'contract-search-traced))
+  (check (handler-case
+             (progn (macroexpand-1 '(define-algorithm f (x) (:ensure (r) t) x)) nil)
+           (error () t)))
+  (check (handler-case
+             (progn (macroexpand-1 '(define-algorithm f (&optional x) x)) nil)
+           (error () t))))
+```
+
+## A.6 What it does and does not give you
+
+The contracts are **checked on the runs you make**; they are not proofs (Chapter 28). The cost counts only the `tick`s you wrote, so a bound can pass while the real work is larger: here `find` inside a checkpoint is linear and uncharged. The body is compiled twice, so definitions that have side effects at macroexpansion time would see them twice. Only required parameters are supported. A postcondition that reads a parameter sees its value **after** the body; copy inputs you intend to modify.
+
+## A.7 Exercises
+
+1. Add a `:variant` form to `checkpoint` using `variant-decreases-p`.
+2. Use `define-algorithm` for insertion sort with a comparison count and the bound n(n−1)/2.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -22411,4 +23461,11 @@ Notes, for honesty:
   3. Stale chapter numbers from the earlier plan were corrected where found for memoization and dynamic programming (now Chapter 69). The older chapters were **not** audited for other stale references.
   4. **Not established.** Proofs are by hand; the new citations are from memory; the floor-and-ceiling form of the Master theorem is cited, not proved; the quicksort best-case entry in 30.10 is stated without proof. The solution code was not mutated.
 
-*End of installment 27. Next: Chapter 33 (see PROGRESS.md).*
+* **Installment 28 (chapters 33-36 and the Part III capstone).** Environment: SBCL 2.2.9.debian. All three modes: 486 tests, 65120 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed. A re-read then found that the capstone did not record invariants although it said so, a garbled argument for the median's robustness, and an omitted caveat on the benchmark; all were corrected.
+  2. **Mutation testing:** 27 new mutants; 3 survived the first run (only one cache set ever exercised; duplicate clauses never tried; trace snapshots never tested). Tests were added. All 78 Part III mutants are now detected and the no-op controls survive.
+  3. One wrong cross-reference in chapter 34 was corrected (reductions are Chapter 108).
+  4. The timing table in 36.8 comes from `tools/bench-ch36.lisp`, run three times on one virtual machine. It is not an automatic check and it did not count cache misses.
+  5. **Not established.** Proofs are by hand; further-reading citations and the literature result on sorting 12 elements are from memory; the adversary step for minimum-and-maximum is cited, not proved. The mutants are hand-picked, so their detection does not show the tests are complete.
+
+*End of installment 28. Next: Part IV, Chapter 37 (see PROGRESS.md).*

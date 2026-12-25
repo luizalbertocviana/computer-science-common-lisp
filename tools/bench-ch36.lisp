@@ -1,0 +1,23 @@
+;;;; Row versus column traversal. usage: sbcl --script tools/bench-ch36.lisp
+(defun row-sum (a n)
+  (declare (type (simple-array double-float (* *)) a) (type fixnum n) (optimize speed))
+  (let ((s 0d0))
+    (declare (type double-float s))
+    (dotimes (i n s) (dotimes (j n) (incf s (aref a i j))))))
+(defun column-sum (a n)
+  (declare (type (simple-array double-float (* *)) a) (type fixnum n) (optimize speed))
+  (let ((s 0d0))
+    (declare (type double-float s))
+    (dotimes (j n s) (dotimes (i n) (incf s (aref a i j))))))
+(compile 'row-sum)
+(compile 'column-sum)
+(defun best-ms (f a n)
+  (loop repeat 5
+        minimize (let ((start (get-internal-real-time)))
+                   (assert (= (funcall f a n) (* n n)))
+                   (/ (* 1000 (- (get-internal-real-time) start))
+                      internal-time-units-per-second))))
+(dolist (n '(512 4096))
+  (let ((a (make-array (list n n) :element-type 'double-float :initial-element 1d0)))
+    (format t "n=~D rows ~,1F ms, columns ~,1F ms~%"
+            n (best-ms #'row-sum a n) (best-ms #'column-sum a n))))

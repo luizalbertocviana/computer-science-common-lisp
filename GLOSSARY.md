@@ -199,3 +199,9 @@
 **Potential function.** A non-negative measure of stored credit in amortized analysis (Ch. 32).
 **Substitution method.** Guess a bound for a recurrence and prove it by induction (Ch. 31).
 **Worst / best case.** The maximum / minimum cost over inputs of a given size (Ch. 30).
+**Adversary argument.** A lower-bound proof that chooses answers to keep the algorithm uncertain as long as possible (Ch. 34).
+**Auxiliary space.** Memory used beyond the input, including the control stack (Ch. 36).
+**Cache line.** The block of adjacent data moved between memory levels together (Ch. 36).
+**Decision tree.** The branching structure of a comparison-based algorithm for one input size (Ch. 34).
+**Las Vegas / Monte Carlo.** Randomized algorithms with random running time / possibly wrong answers (Ch. 33).
+**Median absolute deviation.** The median distance from the median; a robust measure of spread (Ch. 35).

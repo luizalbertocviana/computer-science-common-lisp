@@ -1,0 +1,31 @@
+(in-package :cs)
+
+(deftest test-solution-36-2
+  (let ((cycle (lambda (blocks)
+                 (lambda (visit)
+                   (dotimes (round 10)
+                     (dotimes (b blocks) (funcall visit (* 8 b))))))))
+    (check (= (cache-misses (funcall cycle 17)) 170))
+    (check (= (cache-misses (funcall cycle 16)) 16))))
+(defun oblivious-transpose-trace (n)
+  (lambda (visit)
+    (labels ((walk (top left height width)
+               (cond ((and (<= height 2) (<= width 2))
+                      (loop for i from top below (+ top height)
+                            do (loop for j from left below (+ left width)
+                                     do (funcall visit (+ (* i n) j))
+                                        (funcall visit (+ (* n n) (* j n) i)))))
+                     ((>= height width)
+                      (let ((half (floor height 2)))
+                        (walk top left half width)
+                        (walk (+ top half) left (- height half) width)))
+                     (t
+                      (let ((half (floor width 2)))
+                        (walk top left height half)
+                        (walk top (+ left half) height (- width half)))))))
+      (walk 0 0 n n))))
+
+(deftest test-solution-36-3
+  (check (= (cache-misses (oblivious-transpose-trace 64) :lines 32) 1024))
+  (check (< (cache-misses (oblivious-transpose-trace 64))
+            (cache-misses (transpose-trace 64 64)))))

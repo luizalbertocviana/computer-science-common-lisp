@@ -62,7 +62,7 @@ flowchart TD
 
 ## Part III: Algorithm Analysis
 
-✅ 27-32 · 📝 33-36 and the capstone
+✅ 27-36 and the capstone
 
 27 What Is an Algorithm? · 28 Correctness, Termination, Loop Invariants · 29 Asymptotics: O, Ω, Θ · 30 Best, Average, Worst Cases · 31 Recurrences and the Master Theorem · 32 Amortized Analysis (aggregate, accounting, potential) · 33 Randomized Analysis · 34 Lower Bounds · 35 Measuring: Benchmarks and Profiles · 36 Space, Memory Hierarchy, Cache Effects
 

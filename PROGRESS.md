@@ -8,7 +8,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 |---|---|
 | 1 Architecture (TOC, dependencies, conventions, repository, tooling) | **done** |
 | 2 Foundations | **Part I complete (10 of 10 chapters)**; Part II (Common Lisp as a language workbench) chapters 11-26 and the capstone `csbook-kit` done |
-| 3 Core computer science | **Part III: chapters 27-32 done** |
+| 3 Core computer science | **Part III written: chapters 27-36 and capstone** |
 | 4 Advanced computer science | planned |
 | 5 Integration | planned |
 | 6 Final review | planned |
@@ -50,6 +50,11 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 30 | Best, Average, Worst Cases | done | verified | exact averages over all orders for n <= 7 against derived formulas | 4 exercises; 30.2, 30.4 tested |
 | 31 | Recurrences and the Master Theorem | done | verified | all three cases by exact ratios on powers; gap case; two uneven recurrences to n = 3000 | 4 exercises; 31.2 tested |
 | 32 | Amortized Analysis | done | verified | potential bound checked on random push/pop runs; thrashing demonstrated | 4 exercises; 32.2 tested |
+| 33 | Randomized Analysis | done | verified | exact distribution of comparisons; exact Freivalds error on corrupted products | 4 exercises; 33.3 tested |
+| 34 | Lower Bounds | done | verified | exhaustive optimal sorting for n <= 5; adversary run to n = 300 | 4 exercises; 34.2 tested |
+| 35 | Measuring: Benchmarks and Profiles | done | verified | statistics on synthetic data; no timing asserted | 3 exercises; 35.3 tested |
+| 36 | Space, Memory Hierarchy, Cache Effects | done | verified | simulated miss counts; stack depth bound; one measurement | 3 exercises; 36.2, 36.3 tested |
+| Cap III | define-algorithm | done | verified | contracts, cost bound, trace, expansion errors | 2 exercises; A.2 tested |
 
 ## Quality log
 
@@ -81,12 +86,14 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapters 30-32: 51 mutants in all, 1 new test gap closed. Chapter numbers copied from older chapters can be stale: always look them up in TABLE_OF_CONTENTS.md.
 
+* Part III finished: 78 mutants, all detected after 3 added tests. Run by chapter: `sbcl --script tools/analysis-mutate.lisp ch33 ch34 ...`.
+
 ## Next exact task
 
-**Chapter 33: Randomized Analysis**, then 34 (lower bounds), 35, 36 and the `define-algorithm` capstone. Reuse `make-rng`, `random-below`, `quicksort-comparisons`, `quicksort-average-formula` (33 is the natural home for randomized quicksort), `cost-summary`, `all-orderings`. Mutation test: `sbcl --script tools/analysis-mutate.lisp` (add new solution files to its list; it is near the 300 s limit only if many more mutants are added, so split by chapter if needed). Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
+**Part IV, Chapter 37: Abstract Data Types**, then 38 (arrays and vectors), in a new `code/structures/` folder. First add that folder to `tools/check-duplicates.lisp` and give it a mutation runner. Reuse `define-algorithm`, `dtable` (38), `batch-queue` (40), `cache-misses` (38, 47). The Part IV capstone is `define-adt`. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
 
 Lessons from Chapters 21-26: (1) never call `check` while `*failures*` is rebound; (2) a test that passes under `load` may fail after `compile-file`, and the ASDF mode is stricter still: run all three modes after every change; (3) test both outcomes of anything that reports success or failure; (4) a new test can duplicate the text a mutant targets and make it INVALID, so rerun the sweep after editing tests; (5) do not put deliberately wrong code in a `[tested]` block unless it only misbehaves when called; (6) a generator or helper needs its own check that it varies (a coverage count per construct, not one count); (7) a compiler macro defined in a file also runs on later calls in that file; (8) probe before explaining: a first explanation was wrong twice; (9) **test helpers are code and have bugs**: a helper that catches a broad class of conditions (`condition-signaled`) broke when a later chapter used it in a new way; (10) every fragment of Markdown that ends in a code block must end with its closing fence, or the next fragment is swallowed; (11) **a property test of a function that has a compiler macro tests the macro, not the function, when the call has a constant argument**: call the function through a non-constant or call the internal entry point directly; (12) **test your own reader or macro function, not the standard one you meant to imitate**; (13) never state the cause of a difference before minimizing the case; (14) a mutation runner that loads a preloaded core and runs only the new chapter's tests takes about 15 s per mutant (10 per command), against about 60 s with `tools/mutate.lisp`, and gives the same verdicts; its list is stored in the standard `tools/mutants/chN.sexp` format; a mutant that makes the tests loop or crash is detected, but only by the timeout, so it deserves a look. Run mutants with `tools/mutate.lisp`: about 30 s each, at most 8 per command (the limit of one command is 300 s). `tools/build.sh` runs load, compile and ASDF modes, about 2 minutes.
 
 ## Not yet done
 
-* Chapter-level cross-reference check; EXERCISE_INDEX generation; appendices; chapters 33-36 and Parts IV-XVII.
+* Chapter-level cross-reference check; EXERCISE_INDEX generation; appendices; Parts IV-XVII.

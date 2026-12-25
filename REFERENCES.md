@@ -85,3 +85,9 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Bentley, J. L., Haken, D., and Saxe, J. B. "A general method for solving divide-and-conquer recurrences." *SIGACT News* 12(3), 1980.
 * Okasaki, C. *Purely Functional Data Structures.* Cambridge University Press, 1998.
 * Tarjan, R. E. "Amortized computational complexity." *SIAM Journal on Algebraic and Discrete Methods* 6(2), 1985.
+* Ford, L. R., and Johnson, S. M. "A tournament problem." *American Mathematical Monthly* 66, 1959.
+* Freivalds, R. "Probabilistic machines can use less running time." *IFIP Congress*, 1977.
+* Frigo, M., Leiserson, C. E., Prokop, H., and Ramachandran, S. "Cache-oblivious algorithms." *FOCS*, 1999.
+* Kalibera, T., and Jones, R. "Rigorous benchmarking in reasonable time." *ISMM*, 2013.
+* Motwani, R., and Raghavan, P. *Randomized Algorithms.* Cambridge University Press, 1995.
+* Mytkowicz, T., Diwan, A., Hauswirth, M., and Sweeney, P. F. "Producing wrong data without doing anything obviously wrong!" *ASPLOS*, 2009.
