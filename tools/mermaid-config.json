@@ -1,0 +1,8 @@
+{
+  "htmlLabels": false,
+  "fontFamily": "Noto Sans",
+  "theme": "default",
+  "flowchart": {
+    "useMaxWidth": false
+  }
+}
