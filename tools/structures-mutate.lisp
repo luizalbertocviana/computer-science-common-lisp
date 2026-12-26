@@ -5,7 +5,8 @@
        (manifest (with-open-file (in (merge-pathnames "MANIFEST.sexp" code)) (read in)))
        (mine (remove-if-not (lambda (f) (or (search "structures/" f)
                                             (some (lambda (n) (search n f))
-                                                  '("solutions/ch37" "solutions/ch38" "solutions/ch39" "solutions/ch40"))))
+                                                  '("solutions/ch37" "solutions/ch38" "solutions/ch39" "solutions/ch40" "solutions/ch41" "solutions/ch42"
+                                                    "solutions/ch43" "solutions/ch44"))))
                             manifest)))
   (flet ((quietly (thunk)
            (let ((*standard-output* (make-broadcast-stream))

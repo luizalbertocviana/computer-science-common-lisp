@@ -4928,3 +4928,158 @@ None of these solutions is run code: they are decisions and sketches, and they s
 ```
 
 **40.3** Use the idea of 40.2 on both stacks: each entry records the maximum at or below it. The queue's maximum is the larger of the two tops. Transferring the in-stack to the out-stack recomputes the records, and each element is transferred once, so operations are O(1) amortized.
+
+## Chapter 41
+
+**41.1** All have home 2: slots 2, 3 and 4.
+
+**41.2**
+
+```lisp
+;;; [tested] solutions/ch41.lisp
+(in-package :cs)
+
+(deftest test-solution-41-2
+  (let ((table (make-probe-table :hash (constantly 0))))
+    (probe-put table 'a 1)
+    (probe-put table 'b 2)
+    ;; The wrong way: just empty the home slot.
+    (setf (svref (probe-table-slots table) 0) nil)
+    (check (not (nth-value 1 (probe-get table 'b))))))
+
+(defun birthday-threshold (m)
+  "Least n for which n uniform keys in M slots collide with probability over 1/2."
+  (loop with distinct = 1
+        for n from 1
+        do (setf distinct (* distinct (/ (- m (1- n)) m)))
+        when (< distinct 1/2) return n))
+
+(deftest test-solution-41-3
+  (check (= (birthday-threshold 365) 23)))
+```
+
+**41.3** 23, by the second function above: it multiplies the exact probabilities of no collision.
+
+## Chapter 42
+
+**42.1, 42.2 and 42.3** For 42.2, `(logand (1- s) set)` steps down through the subsets. For 42.3, binary search the long vector for each element of the short one: O(m log n).
+
+```lisp
+;;; [tested] solutions/ch42.lisp
+(in-package :cs)
+
+(defun sorted-subset-p (a b)
+  (null (sorted-difference a b)))
+
+(defun all-subset-masks (set)
+  (loop with out = '()
+        for s = set then (logand (1- s) set)
+        do (push s out)
+        until (zerop s)
+        finally (return out)))
+
+(defun gallop-intersection (small large)
+  (loop for x across small
+        when (binary-search large x) collect x))
+
+(deftest test-solutions-42
+  (check (sorted-subset-p '(2 4) '(1 2 3 4)))
+  (check (not (sorted-subset-p '(2 5) '(1 2 3 4))))
+  (let ((masks (all-subset-masks #b10110)))
+    (check (= (length masks) 8))
+    (check (= (length (remove-duplicates masks)) 8))
+    (check (every (lambda (m) (zerop (logandc2 m #b10110))) masks)))
+  (check (equal (gallop-intersection (vector 3 500 999)
+                                     (coerce (loop for i below 1000 by 3 collect i) 'vector))
+                '(3 999))))
+```
+
+## Chapter 43
+
+**43.1** Indices ⌊n/2⌋ to n−1.
+
+**43.2 and 43.3** For the median keep the lower half in a max-heap and the upper in a min-heap, with sizes differing by at most one.
+
+```lisp
+;;; [tested] solutions/ch43.lisp
+(in-package :cs)
+
+(defun k-largest (list k)
+  "The K largest elements, largest first."
+  (let ((heap (make-bheap #'<)))
+    (dolist (x list)
+      (bheap-push heap x)
+      (when (> (bheap-size heap) k)
+        (bheap-pop heap)))
+    (let ((out '()))
+      (loop while (plusp (bheap-size heap))
+            do (push (bheap-pop heap) out))
+      out)))
+
+(defun running-medians (list)
+  "The lower median after each element."
+  (let ((low (make-bheap #'>))
+        (high (make-bheap #'<)))
+    (loop for x in list
+          do (if (or (zerop (bheap-size low)) (<= x (bheap-peek low)))
+                 (bheap-push low x)
+                 (bheap-push high x))
+             (cond ((> (bheap-size low) (1+ (bheap-size high)))
+                    (bheap-push high (bheap-pop low)))
+                   ((> (bheap-size high) (bheap-size low))
+                    (bheap-push low (bheap-pop high))))
+          collect (bheap-peek low))))
+
+(deftest test-solutions-43
+  (let ((rng (make-rng 9)))
+    (dotimes (trial 100)
+      (let ((list (loop repeat (1+ (random-below rng 30)) collect (random-below rng 20))))
+        (check (equal (k-largest list 4)
+                      (subseq (sort (copy-list list) #'>) 0 (min 4 (length list)))))
+        (check (equal (running-medians list)
+                      (loop for n from 1 to (length list)
+                            collect (let ((s (sort (subseq list 0 n) #'<)))
+                                      (nth (floor (1- n) 2) s)))))))))
+```
+
+## Chapter 44
+
+**44.1 to 44.3** For 44.3, every shape of an n-node binary tree arises, so the count is the Catalan number C(2n,n)/(n+1) (Chapter 8).
+
+```lisp
+;;; [tested] solutions/ch44.lisp
+(in-package :cs)
+
+(defun bst-predecessor (tree value)
+  (let ((best nil))
+    (loop while tree
+          do (if (< (bnode-key tree) value)
+                 (setf best (bnode-key tree)
+                       tree (bnode-right tree))
+                 (setf tree (bnode-left tree))))
+    best))
+
+(defun balanced-bst (v &optional (low 0) (high (length v)))
+  (when (< low high)
+    (let ((mid (floor (+ low high) 2)))
+      (bnode (aref v mid) (balanced-bst v low mid) (balanced-bst v (1+ mid) high)))))
+
+(defun bst-shape (tree)
+  (and tree (cons (bst-shape (bnode-left tree)) (bst-shape (bnode-right tree)))))
+
+(deftest test-solutions-44
+  (let ((tree (bst-from-list '(5 2 8 1 9))))
+    (check (eql (bst-predecessor tree 5) 2))
+    (check (eql (bst-predecessor tree 100) 9))
+    (check (null (bst-predecessor tree 1))))
+  (loop for n to 40
+        do (let ((tree (balanced-bst (coerce (iota-list n) 'vector))))
+             (check (= (bst-height tree) (integer-length n)))
+             (check (bst-valid-p tree))))
+  (loop for n from 0 to 6
+        do (check (= (length (remove-duplicates
+                              (mapcar (lambda (o) (bst-shape (bst-from-list o)))
+                                      (all-orderings (iota-list n)))
+                              :test #'equal))
+                     (/ (binomial (* 2 n) n) (1+ n))))))
+```

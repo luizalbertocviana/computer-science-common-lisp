@@ -70,7 +70,7 @@ flowchart TD
 
 ## Part IV: Data Structures
 
-✅ 37-40 · 📝 41-55 and the capstone
+✅ 37-44 · 📝 45-54 and the capstone
 
 37 Abstract Data Types · 38 Arrays and Vectors · 39 Linked Lists · 40 Stacks, Queues, Deques · 41 Hash Tables · 42 Sets and Maps · 43 Heaps and Priority Queues · 44 Binary Search Trees · 45 AVL Trees · 46 Red-Black Trees · 47 B-Trees and B+ Trees · 48 Tries · 49 Disjoint-Set Union · 50 Segment and Fenwick Trees · 51 Skip Lists · 52 Graph Representations · 53 Bloom Filters and Sketches (Count-Min, HyperLogLog) · 54 Persistent and Immutable Structures (HAMT)
 

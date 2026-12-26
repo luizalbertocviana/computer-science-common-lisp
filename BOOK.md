@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 29 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 40** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 30 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 44** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -24360,6 +24360,958 @@ Order of removal defines the structure. A ring makes both ends cheap, and keepin
 
 ---
 
+# Chapter 41: Hash Tables
+
+## 41.1 Learning objectives
+
+After this chapter you can: explain how hashing gives expected constant-time lookup; build chained and open-addressed tables; delete correctly under linear probing; and say what "expected" assumes.
+
+## 41.2 Motivation
+
+To find a record by name in a million, scanning costs a million steps and binary search about twenty, but needs sorted data. A hash table usually needs one or two.
+
+## 41.3 Intuition
+
+A cloakroom: your ticket number tells the attendant which hook to check. Two coats may share a hook, so the attendant still reads the names on that hook.
+
+## 41.4 Formal definitions
+
+A **hash function** h maps keys to slots 0 … m−1. A **collision** is two different keys with the same slot. The **load factor** is α = n/m. **Chaining** keeps a list per slot. **Open addressing** stores entries in the slots themselves; **linear probing** tries h, h+1, h+2, … (mod m).
+
+A table is correct only if equal keys hash equally: `(equal a b)` must imply h(a) = h(b).
+
+## 41.5 Mathematical foundations
+
+If each key's slot is uniform and independent, the expected number of colliding pairs among n keys is C(n,2)/m (indicators, Chapter 30).
+
+A family of functions is **universal** if for any two distinct keys, a random member collides them with probability at most 1/m. For a prime p and keys below p, the family h(k) = ((a·k + b) mod p) mod m with 1 ≤ a < p, 0 ≤ b < p is universal (Carter and Wegman). The randomness is then ours, not an assumption about the keys (Chapter 33).
+
+## 41.6 How it works: deleting under linear probing
+
+A lookup stops at the first empty slot, so simply emptying a slot can cut a later key off from its home. **Backward-shift deletion** walks the cluster after the hole and moves back each entry whose home is not between the hole and its current slot.
+
+## 41.7 Pseudocode
+
+```text
+delete at hole i:
+  j ← i
+  repeat: j ← j+1 mod m
+    if slot j empty: stop
+    k ← home of slot j
+    if k is not in the cyclic range (i, j]: move slot j to i ; i ← j
+```
+
+## 41.8 Common Lisp implementation
+
+Both tables take the hash function as an argument, so tests can supply a terrible one. A correct table stays correct with a bad hash; only its speed suffers.
+
+```lisp
+;;; [tested] structures/ch41-hashing.lisp
+(in-package :cs)
+
+(defstruct (chain-table (:constructor make-chain-table (&key (hash #'sxhash))))
+  hash
+  (buckets (make-array 4 :initial-element '()))
+  (count 0))
+
+(defun chain-index (table key)
+  (mod (funcall (chain-table-hash table) key) (length (chain-table-buckets table))))
+
+(defun chain-get (table key)
+  (let ((entry (assoc key (svref (chain-table-buckets table) (chain-index table key))
+                      :test #'equal)))
+    (if entry (values (cdr entry) t) (values nil nil))))
+
+(defun chain-grow (table)
+  (let ((old (chain-table-buckets table)))
+    (setf (chain-table-buckets table)
+          (make-array (* 2 (length old)) :initial-element '()))
+    (loop for bucket across old
+          do (dolist (entry bucket)
+               (push entry (svref (chain-table-buckets table)
+                                  (chain-index table (car entry))))))))
+
+(defun chain-put (table key value)
+  (let* ((i (chain-index table key))
+         (entry (assoc key (svref (chain-table-buckets table) i) :test #'equal)))
+    (cond (entry (setf (cdr entry) value))
+          (t (push (cons key value) (svref (chain-table-buckets table) i))
+             (when (> (incf (chain-table-count table))
+                      (length (chain-table-buckets table)))
+               (chain-grow table)))))
+  value)
+
+(defun chain-remove (table key)
+  (let ((i (chain-index table key)))
+    (when (nth-value 1 (chain-get table key))
+      (setf (svref (chain-table-buckets table) i)
+            (remove key (svref (chain-table-buckets table) i) :key #'car :test #'equal))
+      (decf (chain-table-count table))
+      t)))
+```
+
+### Linear probing
+
+```lisp
+;;; [tested] structures/ch41-hashing.lisp
+(defstruct (probe-table (:constructor make-probe-table (&key (hash #'sxhash))))
+  hash
+  (slots (make-array 8 :initial-element nil))    ; each NIL or (key . value)
+  (count 0))
+
+(defun probe-home (table key)
+  (mod (funcall (probe-table-hash table) key) (length (probe-table-slots table))))
+
+(defun probe-find (table key)
+  "The slot holding KEY, or else the empty slot where it would go."
+  (let ((slots (probe-table-slots table)))
+    (loop for i = (probe-home table key) then (mod (1+ i) (length slots))
+          for entry = (svref slots i)
+          when (or (null entry) (equal (car entry) key)) return i)))
+
+(defun probe-get (table key)
+  (let ((entry (svref (probe-table-slots table) (probe-find table key))))
+    (if entry (values (cdr entry) t) (values nil nil))))
+
+(defun probe-put (table key value)
+  (let* ((i (probe-find table key))
+         (entry (svref (probe-table-slots table) i)))
+    (cond (entry (setf (cdr entry) value))
+          (t (setf (svref (probe-table-slots table) i) (cons key value))
+             ;; Keep the load at most 1/2, so an empty slot always exists.
+             (when (> (* 2 (incf (probe-table-count table)))
+                      (length (probe-table-slots table)))
+               (let ((old (probe-table-slots table)))
+                 (setf (probe-table-slots table)
+                       (make-array (* 2 (length old)) :initial-element nil))
+                 (loop for e across old
+                       when e do (setf (svref (probe-table-slots table)
+                                              (probe-find table (car e)))
+                                       e)))))))
+  value)
+
+(defun cyclically-after-p (i k j)
+  "True when K lies in the cyclic range (I, J]."
+  (if (<= i j)
+      (and (< i k) (<= k j))
+      (or (< i k) (<= k j))))
+
+(defun probe-remove (table key)
+  (let* ((slots (probe-table-slots table))
+         (m (length slots))
+         (hole (probe-find table key)))
+    (when (svref slots hole)
+      (decf (probe-table-count table))
+      (loop for j = (mod (1+ hole) m) then (mod (1+ j) m)
+            for entry = (svref slots j)
+            while entry
+            unless (cyclically-after-p hole (probe-home table (car entry)) j)
+              do (setf (svref slots hole) entry
+                       hole j))
+      (setf (svref slots hole) nil)
+      t)))
+```
+
+### Testing with good and bad hash functions
+
+```lisp
+;;; [tested] structures/ch41-hashing.lisp
+(defun table-subject (make get put remove)
+  (lambda ()
+    (let ((table (funcall make)))
+      (lambda (operation)
+        (destructuring-bind (name x) operation
+          (ecase name
+            (:put (funcall put table x (* 2 x)) nil)
+            (:get (multiple-value-list (funcall get table x)))
+            (:remove (funcall remove table x))))))))
+
+(defun table-model-step (alist operation)
+  (destructuring-bind (name x) operation
+    (let ((hit (assoc x alist)))
+      (ecase name
+        (:put (values (acons x (* 2 x) (remove x alist :key #'car)) nil))
+        (:get (values alist (list (cdr hit) (and hit t))))
+        (:remove (values (remove x alist :key #'car) (and hit t)))))))
+
+(deftest test-hash-tables
+  (let ((rng (make-rng 41)))
+    (dolist (hash (list #'sxhash #'identity (constantly 0) (lambda (k) (- 7 (mod k 3)))))
+      (let ((subjects
+              (list (table-subject (lambda () (make-chain-table :hash hash))
+                                   #'chain-get #'chain-put #'chain-remove)
+                    (table-subject (lambda () (make-probe-table :hash hash))
+                                   #'probe-get #'probe-put #'probe-remove))))
+        (dotimes (trial 100)
+          (let ((operations (random-operations rng 120 '(:put :put :get :remove) 20)))
+            (dolist (subject subjects)
+              (check (not (first-disagreement operations subject
+                                              #'table-model-step '()))))))))))
+```
+
+### Two exact facts
+
+```lisp
+;;; [tested] structures/ch41-hashing.lisp
+(defun total-displacement (homes m)
+  "Insert keys with the given home slots by linear probing; return the sum of the
+distances from home."
+  (assert (<= (length homes) m))
+  (let ((used (make-array m :initial-element nil)))
+    (loop for home in homes
+          sum (loop for d from 0
+                    for i = (mod (+ home d) m)
+                    unless (svref used i)
+                      do (setf (svref used i) t)
+                         (return d)))))
+
+(defun universal-collision-probability (x y p m)
+  (/ (loop for a from 1 below p
+           sum (loop for b below p
+                     count (= (mod (mod (+ (* a x) b) p) m)
+                              (mod (mod (+ (* a y) b) p) m))))
+     (* (1- p) p)))
+
+(deftest test-table-bookkeeping
+  (let ((chain (make-chain-table))
+        (probe (make-probe-table)))
+    (loop for k below 100
+          do (chain-put chain k k)
+             (probe-put probe k k)
+             (check (= (chain-table-count chain) (probe-table-count probe) (1+ k)))
+             ;; Load at most 1 when chaining, at most 1/2 when probing.
+             (check (<= (chain-table-count chain) (length (chain-table-buckets chain))))
+             (check (<= (* 2 (probe-table-count probe)) (length (probe-table-slots probe)))))
+    (loop for k below 100
+          do (check (chain-remove chain k))
+             (check (probe-remove probe k)))
+    (check (= (chain-table-count chain) (probe-table-count probe) 0))))
+
+(deftest test-cyclic-range
+  ;; Against the definition: walk from I up to J and see whether K is passed.
+  (dotimes (i 8)
+    (dotimes (j 8)
+      (dotimes (k 8)
+        (check (eq (cyclically-after-p i k j)
+                   (and (loop for d from 1 to (mod (- j i) 8)
+                              thereis (= k (mod (+ i d) 8)))
+                        t)))))))
+
+(deftest test-probing-order-does-not-change-total
+  (check (= (total-displacement '(0 0 0) 8) 3))
+  (check (= (total-displacement '(7 7) 8) 1))
+  (let ((homes '(0 0 1 5 0 6 7)))
+    (check (= (length (remove-duplicates
+                       (mapcar (lambda (order) (total-displacement order 8))
+                               (all-orderings homes))))
+              1))))
+
+(deftest test-universal-family
+  (dolist (m '(2 3 5 8))
+    (loop for x below 17
+          do (loop for y from (1+ x) below 17
+                   do (check (<= (universal-collision-probability x y 17 m) (/ 1 m)))))))
+```
+
+## 41.9 Correctness
+
+**Linear probing invariant:** for every stored entry, all slots from its home up to it are occupied. Insertion preserves it. In deletion, an entry at j whose home k is *outside* (hole, j] has the hole on its path, so it must move; one whose home is inside does not pass the hole. ∎
+
+**Order independence** (n < m). Let hᵢ be the number of keys with home i, and cᵢ the number carried from slot i past to the next. Each slot keeps one of the keys that reach it, so cᵢ = max(0, cᵢ₋₁ + hᵢ − 1) around the circle. Since some slot is empty, these equations are solved starting from it, and involve only the counts hᵢ. Each unit of displacement is one key crossing one boundary, so the total is Σcᵢ, whatever the order. ∎
+
+## 41.10 Complexity analysis
+
+| | Expected, under uniform hashing | Worst |
+|---|---|---|
+| Chaining, search | Θ(1 + α) | Θ(n) |
+| Linear probing, successful search | about ½(1 + 1/(1−α)) | Θ(n) |
+| Linear probing, unsuccessful | about ½(1 + 1/(1−α)²) | Θ(n) |
+
+The probing estimates are Knuth's results, quoted and not derived here. Resizing adds amortized O(1). Our tables never shrink.
+
+## 41.11 Practical applications
+
+Symbol tables, caches, database joins, deduplication.
+
+## 41.12 Alternatives and comparisons
+
+Common Lisp's `make-hash-table` supports the tests `eq`, `eql`, `equal` and `equalp`; its internal design is the implementation's choice. Use it in applications. Chaining tolerates high load; probing is compact and cache-friendly but degrades sharply as α approaches 1. Balanced trees (Chapters 45 and 46) keep keys in order and bound the worst case.
+
+## 41.13 Common mistakes
+
+* Mutating a key while it is in a table.
+* Using the default `eql` test for string keys.
+* Assuming an iteration order.
+* Deleting from a probe table by writing `nil`.
+* Assuming `sxhash` resists deliberately chosen keys; the standard makes no such promise.
+
+## 41.14 Macro Verdict
+
+**No macro.** `table-subject` shows that functions passed as values are enough to drive two representations through one test.
+
+## 41.15 Exercises
+
+1. *(Beginner)* With m = 10 and h(k) = k mod 10, insert 12, 22, 2 by linear probing. Where do they go?
+2. *(Intermediate)* Show by example that deleting by emptying the slot loses a key.
+3. *(Advanced)* How many keys, placed uniformly in m = 365 slots, make a collision more likely than not? Compute it exactly.
+
+## 41.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 3, section 6.4. Carter and Wegman, "Universal classes of hash functions" (1979).
+
+## 41.17 Chapter summary
+
+Hashing trades order for speed. Correctness comes from the table's invariant; speed comes from the hash function and the load factor.
+
+---
+
+# Chapter 42: Sets and Maps
+
+## 42.1 Learning objectives
+
+After this chapter you can: choose a representation for a set or map; merge sorted sets in linear time; use integers as bit sets; and avoid the traps of Common Lisp's list set functions.
+
+## 42.2 Motivation
+
+"Have I seen this?" and "what goes with this key?" are among the most frequent questions in programming.
+
+## 42.3 Intuition
+
+A guest list. Kept alphabetically, two lists can be compared by running a finger down both at once.
+
+## 42.4 Formal definitions
+
+A **set** holds elements without multiplicity or order. A **map** is a finite partial function from keys to values. A **multiset** (bag) records how often each element occurs.
+
+## 42.5 Mathematical foundations
+
+|A ∪ B| = |A| + |B| − |A ∩ B|. A set over the universe {0, …, u−1} corresponds to the integer Σ 2^x over its elements; union, intersection and difference become `logior`, `logand` and `logandc2` (Chapter 7).
+
+## 42.6 How it works
+
+To combine two sorted lists, compare the heads. The smaller cannot occur later in the other list, so it can be dealt with and discarded.
+
+## 42.7 Pseudocode
+
+```text
+merge(a, b, keep-only-a, keep-both, keep-only-b):
+  while both non-empty:
+    if head a < head b: emit if keep-only-a ; advance a
+    elif head b < head a: emit if keep-only-b ; advance b
+    else: emit if keep-both ; advance both
+  emit the rest of a or b if its flag says so
+```
+
+## 42.8 Common Lisp implementation
+
+One merge gives all four operations.
+
+```lisp
+;;; [tested] structures/ch42-sets.lisp
+(in-package :cs)
+
+(defun merge-sets (a b only-a both only-b)
+  "Combine strictly increasing lists of reals A and B, keeping the classes whose flag is true."
+  (let ((out '()))
+    (loop while (and a b)
+          do (cond ((< (first a) (first b))
+                    (when only-a (push (first a) out))
+                    (pop a))
+                   ((< (first b) (first a))
+                    (when only-b (push (first b) out))
+                    (pop b))
+                   (t (when both (push (first a) out))
+                      (pop a)
+                      (pop b))))
+    (nreconc out (cond ((and a only-a) (copy-list a))
+                       ((and b only-b) (copy-list b))
+                       (t '())))))
+
+(defun sorted-union (a b) (merge-sets a b t t t))
+(defun sorted-intersection (a b) (merge-sets a b nil t nil))
+(defun sorted-difference (a b) (merge-sets a b t nil nil))
+(defun sorted-symmetric-difference (a b) (merge-sets a b t nil t))
+
+(defun bitset (elements)
+  (reduce (lambda (set x) (logior set (ash 1 x))) elements :initial-value 0))
+
+(defun bitset-elements (set)
+  "The members of the non-negative integer SET, in increasing order."
+  (check-type set (integer 0))
+  (loop for x below (integer-length set)
+        when (logbitp x set) collect x))
+
+(defun random-small-set (rng universe)
+  (loop for x below universe
+        when (zerop (random-below rng 2)) collect x))
+
+(deftest test-set-operations
+  (let ((rng (make-rng 42)))
+    (dotimes (trial 500)
+      (let* ((a (random-small-set rng 12))
+             (b (random-small-set rng 12))
+             (x (bitset a))
+             (y (bitset b)))
+        (check (equal (bitset-elements x) a))
+        (check (equal (sorted-union a b) (bitset-elements (logior x y))))
+        (check (equal (sorted-intersection a b) (bitset-elements (logand x y))))
+        (check (equal (sorted-difference a b) (bitset-elements (logandc2 x y))))
+        (check (equal (sorted-symmetric-difference a b) (bitset-elements (logxor x y))))
+        (check (= (logcount (logior x y))
+                  (- (+ (logcount x) (logcount y)) (logcount (logand x y)))))
+        ;; Agreement with the standard functions, which promise no particular order.
+        (check (equal (sorted-union a b)
+                      (sort (copy-list (union a b)) #'<)))))))
+```
+
+### A persistent map and a multiset
+
+```lisp
+;;; [tested] structures/ch42-sets.lisp
+(defun pmap-put (map key value)
+  "A new sorted alist with KEY bound to VALUE; MAP is unchanged."
+  (cond ((or (null map) (< key (car (first map)))) (acons key value map))
+        ((= key (car (first map))) (acons key value (rest map)))
+        (t (cons (first map) (pmap-put (rest map) key value)))))
+
+(defun pmap-remove (map key)
+  (remove key map :key #'car))
+
+(defun bag-counts (items)
+  "A hash table from each item (compared by EQUAL) to its number of occurrences."
+  (let ((counts (make-hash-table :test 'equal)))
+    (dolist (item items counts)
+      (incf (gethash item counts 0)))))
+
+(defun anagram-p (a b)
+  (let ((x (bag-counts (coerce a 'list)))
+        (y (bag-counts (coerce b 'list))))
+    (and (= (hash-table-count x) (hash-table-count y))
+         (loop for key being the hash-keys of x using (hash-value n)
+               always (eql (gethash key y) n)))))
+
+(deftest test-maps-and-bags
+  (let* ((one (pmap-put '() 5 'five))
+         (two (pmap-put one 2 'two))
+         (three (pmap-put two 5 'cinq)))
+    (check (equal one '((5 . five))))
+    (check (equal two '((2 . two) (5 . five))))
+    (check (equal three '((2 . two) (5 . cinq))))
+    (check (equal (pmap-remove three 2) '((5 . cinq)))))
+  (check (anagram-p "listen" "silent"))
+  (check (not (anagram-p "aab" "abb")))
+  (check (not (anagram-p "ab" "abc"))))
+```
+
+## 42.9 Correctness
+
+In `merge-sets`, at each step the smaller head is less than everything remaining in the other list, because that list is increasing. So it belongs to exactly one of the three classes, and the class is known. When one list ends, the rest of the other belongs to its "only" class. The output is increasing because elements are emitted in order. ∎
+
+`pmap-put` copies the cells up to the key and **shares** the rest, so older versions remain valid.
+
+## 42.10 Complexity analysis
+
+| Representation | Member | Union | Space |
+|---|---|---|---|
+| Unsorted list | O(n) | O(n·m) if done naively | O(n) |
+| Sorted list | O(n) | O(n + m) | O(n) |
+| Hash table | O(1) expected | O(n + m) expected | O(n) |
+| Bit set | O(1)-ish for small u | O(u / word size) | u bits |
+
+Testing one bit of a large integer is cheap in practice but its cost model is the implementation's. **Updating** an integer bit set allocates a new integer of Θ(u) bits.
+
+## 42.11 Practical applications
+
+Permissions as bit flags, inverted-index intersection in search (Chapter 140), tag sets, frequency counting.
+
+## 42.12 Alternatives and comparisons
+
+`union`, `intersection` and `set-difference` accept `:test` and `:key`, return results in unspecified order, and may share structure with their arguments. They are convenient for small lists.
+
+## 42.13 Common mistakes
+
+* Relying on the order returned by `union`.
+* Forgetting `:test #'equal` for strings or lists.
+* Destructive `nunion` on data still in use.
+* Using a bit set for a huge sparse universe.
+
+## 42.14 Macro Verdict
+
+**No macro.** Four operations from one function with three flags is ordinary abstraction.
+
+## 42.15 Exercises
+
+1. *(Beginner)* Write subset testing for sorted lists.
+2. *(Intermediate)* Enumerate all subsets of a bit set.
+3. *(Advanced)* Intersect a short sorted vector with a very long one faster than linearly in the long one.
+
+## 42.16 Further reading
+
+The HyperSpec, sections on conses as sets and on hash tables. Demaine, López-Ortiz and Munro, "Adaptive set intersections, unions, and differences" (2000).
+
+## 42.17 Chapter summary
+
+The operations you need pick the representation: sorted sequences for ordered merging, hash tables for membership, bit sets for small dense universes.
+
+---
+
+# Chapter 43: Heaps and Priority Queues
+
+## 43.1 Learning objectives
+
+After this chapter you can: state the heap invariant; store a complete tree in a vector; prove that building a heap takes linear time; and use heaps to merge and to select.
+
+## 43.2 Motivation
+
+Schedulers and shortest-path searches repeatedly need "the most urgent item", while new items keep arriving. Keeping everything sorted is more work than necessary.
+
+## 43.3 Intuition
+
+A company chart where every manager is at least as urgent as each direct report. The most urgent is at the top, but two people in different branches are not ordered.
+
+## 43.4 Formal definitions
+
+A **priority queue** supports insert, look at the best, and remove the best. A **binary heap** is a complete binary tree in which no child is better than its parent. In a vector, the children of index i are 2i+1 and 2i+2, and the parent of i > 0 is ⌊(i−1)/2⌋.
+
+## 43.5 Mathematical foundations
+
+A complete tree of n nodes has height ⌊log₂n⌋ and at most ⌈n/2^{h+1}⌉ nodes of height h. So the total height of all nodes is O(n·Σ h/2^h) = O(n).
+
+## 43.6 How it works
+
+**Sift up:** a new last element swaps with its parent while it is better. **Sift down:** an element swaps with its better child while that child is better. **Build:** sift down every internal node, last first.
+
+## 43.7 Pseudocode
+
+```text
+sift-down(a, i):
+  while i has a child:
+    c ← the better child
+    if c is not better than a[i]: stop
+    swap a[i], a[c] ; i ← c
+```
+
+## 43.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch43-heaps.lisp
+(in-package :cs)
+
+(defstruct (bheap (:constructor %make-bheap (before items)))
+  before                                  ; (before a b): a must leave first
+  items)
+
+(defun make-bheap (before &optional contents)
+  "A heap ordered by the strict weak order BEFORE, holding CONTENTS; built in O(n)."
+  (let* ((items (make-array (max 1 (length contents)) :adjustable t :fill-pointer 0))
+         (heap (%make-bheap before items)))
+    (map nil (lambda (x) (vector-push-extend x items)) contents)
+    (loop for i from (1- (floor (length items) 2)) downto 0
+          do (bheap-sift-down heap i))
+    heap))
+
+(defun bheap-size (heap)
+  (length (bheap-items heap)))
+
+(defun bheap-sift-up (heap i)
+  (let ((v (bheap-items heap)))
+    (loop while (plusp i)
+          do (let ((parent (floor (1- i) 2)))
+               (unless (funcall (bheap-before heap) (aref v i) (aref v parent))
+                 (return))
+               (rotatef (aref v i) (aref v parent))
+               (setf i parent)))))
+
+(defun bheap-sift-down (heap i)
+  (let* ((v (bheap-items heap))
+         (n (length v))
+         (before (bheap-before heap)))
+    (loop for child = (1+ (* 2 i))
+          while (< child n)
+          do (when (and (< (1+ child) n)
+                        (funcall before (aref v (1+ child)) (aref v child)))
+               (incf child))
+             (unless (funcall before (aref v child) (aref v i))
+               (return))
+             (rotatef (aref v i) (aref v child))
+             (setf i child))))
+
+(defun bheap-push (heap x)
+  (vector-push-extend x (bheap-items heap))
+  (bheap-sift-up heap (1- (bheap-size heap)))
+  x)
+
+(defun bheap-peek (heap)
+  (assert (plusp (bheap-size heap)))
+  (aref (bheap-items heap) 0))
+
+(defun bheap-pop (heap)
+  (let ((top (bheap-peek heap))
+        (last (vector-pop (bheap-items heap))))
+    (when (plusp (bheap-size heap))
+      (setf (aref (bheap-items heap) 0) last)
+      (bheap-sift-down heap 0))
+    top))
+
+(defun bheap-valid-p (heap)
+  (let ((v (bheap-items heap)))
+    (loop for i from 1 below (length v)
+          never (funcall (bheap-before heap) (aref v i) (aref v (floor (1- i) 2))))))
+```
+
+### Testing against a model
+
+```lisp
+;;; [tested] structures/ch43-heaps.lisp
+(defun make-bheap-subject ()
+  (let ((heap (make-bheap #'<)))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:push (bheap-push heap x) nil)
+                 (:pop (if (zerop (bheap-size heap)) :empty (bheap-pop heap)))
+                 (:size (bheap-size heap)))
+          (assert (bheap-valid-p heap)))))))
+
+(defun bheap-model-step (sorted operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:push (values (merge 'list (list x) (copy-list sorted) #'<) nil))
+      (:pop (if sorted
+                (values (rest sorted) (first sorted))
+                (values sorted :empty)))
+      (:size (values sorted (length sorted))))))
+
+(deftest test-heap-validator-rejects
+  (let ((heap (make-bheap #'< '(1 2 3))))
+    (setf (aref (bheap-items heap) 0) 9)
+    (check (not (bheap-valid-p heap)))))
+
+(deftest test-heap
+  (let ((rng (make-rng 43)))
+    (dotimes (trial 200)
+      (check (not (first-disagreement
+                   (random-operations rng 80 '(:push :push :pop :size) 10)
+                   #'make-bheap-subject #'bheap-model-step '()))))))
+
+(deftest test-build-heap-is-linear
+  (let ((rng (make-rng 7)))
+    (dolist (n '(0 1 2 3 10 100 1000 5000))
+      (dolist (contents (list (iota-list n)
+                              (reverse (iota-list n))
+                              (loop repeat n collect (random-below rng 50))))
+        (let* ((comparisons 0)
+               (heap (make-bheap (lambda (a b) (incf comparisons) (> a b)) contents)))
+          (check (<= comparisons (* 2 n)))
+          (check (bheap-valid-p heap)))))))
+```
+
+### Merging sorted lists
+
+```lisp
+;;; [tested] structures/ch43-heaps.lisp
+(defun merge-many (lists)
+  "Merge sorted lists of reals. With k lists and n elements this is O(n log k)."
+  (let ((heap (make-bheap (lambda (a b) (< (first a) (first b)))
+                          (remove nil lists)))
+        (out '()))
+    (loop while (plusp (bheap-size heap))
+          do (let ((list (bheap-pop heap)))
+               (push (first list) out)
+               (when (rest list)
+                 (bheap-push heap (rest list)))))
+    (nreverse out)))
+
+(deftest test-merge-many
+  (let ((rng (make-rng 8)))
+    (dotimes (trial 200)
+      (let ((lists (loop repeat (random-below rng 8)
+                         collect (sort (loop repeat (random-below rng 8)
+                                             collect (random-below rng 100))
+                                       #'<))))
+        (check (equal (merge-many lists)
+                      (sort (reduce #'append lists :from-end t :initial-value '()) #'<)))))))
+```
+
+`sort` may destroy its argument, and `append` shares the last list; `merge-many` has finished with `lists` before the reference result is built.
+
+## 43.9 Correctness
+
+**Sift down.** Precondition: both subtrees of i are heaps. After swapping with the better child c, the new parent is no worse than the other child and than c's children, and the only possible violation is at c. Induction on height finishes. **Build** works from the last internal node backwards, so both subtrees of each node are heaps when it is processed. ∎
+
+## 43.10 Complexity analysis
+
+| Operation | Time |
+|---|---|
+| Peek | O(1) |
+| Push, pop | O(log n) comparisons; push also amortized O(1) resizing |
+| Build | at most 2n comparisons |
+| Search for an arbitrary item | Θ(n) |
+
+Sift down uses two comparisons per level, and by 43.5 the levels summed over all nodes are fewer than n.
+
+## 43.11 Practical applications
+
+Event simulation, Dijkstra's algorithm, external sorting, keeping the k largest of a stream.
+
+## 43.12 Alternatives and comparisons
+
+An unsorted list inserts in O(1) and removes in Θ(n); a sorted list the reverse. Pairing and Fibonacci heaps improve some bounds, at a cost in complexity. Heapsort (Chapter 59) is this structure used as a sort.
+
+## 43.13 Common mistakes
+
+* Expecting the vector to be sorted.
+* Using `<=` as the order: the predicate must be strict.
+* Changing an item's priority while it is inside.
+* Assuming equal priorities leave in arrival order. Add a sequence number if that matters.
+
+## 43.14 Macro Verdict
+
+**No macro.** The order is a function argument, so one heap serves minimum, maximum and record priorities.
+
+## 43.15 Exercises
+
+1. *(Beginner)* Which indices are leaves in a heap of n elements?
+2. *(Intermediate)* Return the k largest elements of a list in O(n log k).
+3. *(Advanced)* Maintain the median of a stream using two heaps.
+
+## 43.16 Further reading
+
+Williams, "Algorithm 232: Heapsort" (1964). Floyd, "Algorithm 245: Treesort 3" (1964), for linear-time construction.
+
+## 43.17 Chapter summary
+
+A heap orders only along paths, which is exactly enough to find the best quickly, and it fits in a vector with no pointers.
+
+---
+
+# Chapter 44: Binary Search Trees
+
+## 44.1 Learning objectives
+
+After this chapter you can: state the search-tree invariant correctly; search, insert and delete; validate a tree; relate its shape to insertion order; and build a persistent version.
+
+## 44.2 Motivation
+
+A hash table cannot answer "what is the next key after this one?". A sorted vector can, but inserting into it shifts elements. A search tree keeps order **and** allows local change.
+
+## 44.3 Intuition
+
+The guessing game "higher or lower", frozen into a structure: each node is a guess, and its two subtrees hold what to try next.
+
+## 44.4 Formal definitions
+
+A **binary search tree** is empty, or a node with a key, a left tree and a right tree such that **every** key on the left is smaller and **every** key on the right is larger. The **height** counts nodes on the longest path from the root; the **depth** of a node counts edges from the root.
+
+## 44.5 Mathematical foundations: insertion order
+
+Inserting distinct keys in the order given, the first becomes the root, and each later key is compared with it. The smaller keys then form the left subtree in their original order, and the larger the right. That is exactly how first-pivot quicksort partitions (Chapter 30). Therefore **the sum of all node depths equals the number of quicksort comparisons** on the same sequence, and for a uniformly random order its expectation is 2(n+1)Hₙ − 4n.
+
+## 44.6 How it works: deletion
+
+A leaf is removed. A node with one child is replaced by that child. A node with two children takes the smallest key of its right subtree, which is then deleted from there.
+
+## 44.7 Pseudocode
+
+```text
+delete(t, k):
+  if t empty: return t
+  if k < t.key: return node(t.key, delete(t.left, k), t.right)
+  if k > t.key: return node(t.key, t.left, delete(t.right, k))
+  if a child is empty: return the other
+  s ← minimum(t.right)
+  return node(s, t.left, delete(t.right, s))
+```
+
+## 44.8 Common Lisp implementation
+
+Our trees are **persistent**: operations build new nodes along one path and share everything else.
+
+```lisp
+;;; [tested] structures/ch44-bst.lisp
+(in-package :cs)
+
+(defstruct (bnode (:constructor bnode (key left right)))
+  (key 0 :read-only t)
+  (left nil :read-only t)
+  (right nil :read-only t))
+
+(defun bst-contains-p (tree key)
+  (loop while tree
+        do (cond ((< key (bnode-key tree)) (setf tree (bnode-left tree)))
+                 ((> key (bnode-key tree)) (setf tree (bnode-right tree)))
+                 (t (return t)))))
+
+(defun bst-insert (tree key)
+  "A tree containing KEY and the keys of TREE. Returns TREE itself if KEY is present."
+  (if (null tree)
+      (bnode key nil nil)
+      (let ((k (bnode-key tree))
+            (l (bnode-left tree))
+            (r (bnode-right tree)))
+        (cond ((< key k)
+               (let ((new (bst-insert l key)))
+                 (if (eq new l) tree (bnode k new r))))
+              ((> key k)
+               (let ((new (bst-insert r key)))
+                 (if (eq new r) tree (bnode k l new))))
+              (t tree)))))
+
+(defun bst-min (tree)
+  (assert tree)
+  (loop while (bnode-left tree)
+        do (setf tree (bnode-left tree)))
+  (bnode-key tree))
+
+(defun bst-delete (tree key)
+  (if (null tree)
+      nil
+      (let ((k (bnode-key tree))
+            (l (bnode-left tree))
+            (r (bnode-right tree)))
+        (cond ((< key k) (bnode k (bst-delete l key) r))
+              ((> key k) (bnode k l (bst-delete r key)))
+              ((null l) r)
+              ((null r) l)
+              (t (let ((successor (bst-min r)))
+                   (bnode successor l (bst-delete r successor))))))))
+
+(defun bst-keys (tree)
+  "The keys in increasing order (in-order traversal) in O(n)."
+  (let ((out '()))
+    (labels ((walk (node)
+               (when node
+                 (walk (bnode-right node))
+                 (push (bnode-key node) out)
+                 (walk (bnode-left node)))))
+      (walk tree))
+    out))
+
+(defun bst-valid-p (tree &optional low high)
+  "Check every key against the bounds inherited from ALL its ancestors."
+  (or (null tree)
+      (let ((k (bnode-key tree)))
+        (and (or (null low) (< low k))
+             (or (null high) (< k high))
+             (bst-valid-p (bnode-left tree) low k)
+             (bst-valid-p (bnode-right tree) k high)))))
+
+(defun bst-height (tree)
+  (if tree
+      (1+ (max (bst-height (bnode-left tree)) (bst-height (bnode-right tree))))
+      0))
+
+(defun bst-total-depth (tree &optional (depth 0))
+  (if tree
+      (+ depth
+         (bst-total-depth (bnode-left tree) (1+ depth))
+         (bst-total-depth (bnode-right tree) (1+ depth)))
+      0))
+
+(defun bst-from-list (keys)
+  (let ((tree nil))
+    (dolist (k keys tree)
+      (setf tree (bst-insert tree k)))))
+```
+
+### Tests
+
+```lisp
+;;; [tested] structures/ch44-bst.lisp
+(defun make-bst-subject ()
+  (let ((tree nil))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:insert (setf tree (bst-insert tree x)) nil)
+                 (:delete (setf tree (bst-delete tree x)) nil)
+                 (:member (bst-contains-p tree x))
+                 (:keys (bst-keys tree)))
+          (assert (bst-valid-p tree)))))))
+
+(defun bst-model-step (keys operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:insert (values (sorted-insert x keys) nil))
+      (:delete (values (remove x keys) nil))
+      (:member (values keys (and (member x keys) t)))
+      (:keys (values keys keys)))))
+
+(deftest test-bst
+  (let ((rng (make-rng 44)))
+    (dotimes (trial 300)
+      (check (not (first-disagreement
+                   (random-operations rng 80 '(:insert :insert :delete :member :keys) 25)
+                   #'make-bst-subject #'bst-model-step '()))))))
+
+(deftest test-bst-is-persistent
+  (let* ((old (bst-from-list '(50 30 70 20 40 60 80)))
+         (new (bst-delete (bst-insert old 45) 30)))
+    (check (equal (bst-keys old) '(20 30 40 50 60 70 80)))
+    (check (equal (bst-keys new) '(20 40 45 50 60 70 80)))
+    (check (eq (bnode-right old) (bnode-right new)))     ; untouched half is shared
+    (check (eq (bst-insert old 40) old))))
+
+(deftest test-local-check-is-not-enough
+  ;; Each child is on the correct side of its parent, yet 60 is left of 50.
+  (check (not (bst-valid-p (bnode 50 (bnode 30 nil (bnode 60 nil nil)) nil))))
+  ;; The mirror image: 40 is right of 50.
+  (check (not (bst-valid-p (bnode 50 nil (bnode 70 (bnode 40 nil nil) nil))))))
+
+(deftest test-shape-and-quicksort
+  (loop for n from 1 to 7
+        for orders = (all-orderings (iota-list n))
+        do (check (every (lambda (order)
+                           (= (bst-total-depth (bst-from-list order))
+                              (quicksort-comparisons order)))
+                         orders))
+           (check (= (bst-height (bst-from-list (iota-list n))) n))
+           (check (= (reduce #'min orders :key (lambda (o) (bst-height (bst-from-list o))))
+                     (integer-length n)))))
+```
+
+## 44.9 Correctness
+
+By induction on the tree. Insertion descends to the only place where the key can be, preserving every ancestor's bounds. In two-child deletion the successor is larger than everything on the left and smaller than everything else on the right, so it may stand at the root. ∎
+
+## 44.10 Complexity analysis
+
+Search, insert and delete take O(h) time, where h is the height, between ⌊log₂n⌋+1 and n. Persistent updates allocate O(h) nodes. For random insertion order the expected **average** depth is Θ(log n), by 44.5. Sorted insertion gives a chain. The recursive functions here use stack proportional to h.
+
+## 44.11 Practical applications
+
+Ordered maps and range queries, though production code uses the balanced trees of the next two chapters.
+
+## 44.12 Alternatives and comparisons
+
+Hash tables are faster for exact lookup but unordered. Sorted vectors are compact and fast to search but slow to change.
+
+## 44.13 Common mistakes
+
+* Validating only parent against child.
+* Assuming inputs arrive in random order.
+* Forgetting that repeated deletion by successor can skew a tree; the analysis of 44.5 covers insertions only.
+
+## 44.14 Macro Verdict
+
+**No macro.** A `walk` function or a `do-` form for in-order traversal becomes worthwhile when many clients iterate; `bst-keys` is enough here.
+
+## 44.15 Exercises
+
+1. *(Beginner)* Find the largest key strictly below a given value.
+2. *(Intermediate)* Build a tree of minimum height from a sorted vector.
+3. *(Advanced)* How many distinct shapes can n insertions produce? Test it.
+
+## 44.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.2. Hibbard, "Some combinatorial properties of certain trees" (1962).
+
+## 44.17 Chapter summary
+
+The invariant is about whole subtrees. Cost is height, and height depends on history; the next chapters control it.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -24542,4 +25494,10 @@ Notes, for honesty:
   3. Two wrong chapter numbers in the new text were corrected before release (segment trees; breadth-first search).
   4. **Not established.** Proofs are by hand and citations are from memory. No timing was measured for these chapters.
 
-*End of installment 29. Next: Chapter 41 (see PROGRESS.md).*
+* **Installment 30 (chapters 41-44).** Environment: SBCL 2.2.9.debian. All three modes: 526 tests, 102663 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed. A re-read found the order-independence proof for linear probing too loose; it was rewritten.
+  2. **Mutation testing:** 25 new mutants; **8 survived** the first run (resizing, entry counts, wrap-around in deletion, an exact displacement value, and rejection by the heap and tree validators were not tested). Tests were added; all 57 Part IV mutants are now detected and the no-op controls survive. A passing suite on the first build had not shown these gaps.
+  3. One wrong chapter number (inverted indexes) was corrected before release.
+  4. **Not established.** Proofs are by hand; citations are from memory; Knuth's linear-probing estimates are quoted, not derived or measured.
+
+*End of installment 30. Next: Chapter 45 (see PROGRESS.md).*

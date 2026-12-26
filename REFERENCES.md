@@ -95,3 +95,8 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Claessen, K., and Hughes, J. "QuickCheck: a lightweight tool for random testing of Haskell programs." *ICFP*, 2000.
 * Hoare, C. A. R. "Proof of correctness of data representations." *Acta Informatica* 1, 1972.
 * Liskov, B., and Zilles, S. "Programming with abstract data types." *ACM SIGPLAN Notices* 9(4), 1974.
+* Carter, J. L., and Wegman, M. N. "Universal classes of hash functions." *Journal of Computer and System Sciences* 18, 1979.
+* Demaine, E. D., López-Ortiz, A., and Munro, J. I. "Adaptive set intersections, unions, and differences." *SODA*, 2000.
+* Floyd, R. W. "Algorithm 245: Treesort 3." *Communications of the ACM* 7(12), 1964.
+* Hibbard, T. N. "Some combinatorial properties of certain trees with applications to searching and sorting." *Journal of the ACM* 9, 1962.
+* Williams, J. W. J. "Algorithm 232: Heapsort." *Communications of the ACM* 7(6), 1964.

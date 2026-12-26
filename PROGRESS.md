@@ -59,6 +59,10 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 38 | Arrays and Vectors | done | verified | row-major formula against `array-row-major-index`; exhaustive rotations and range sums | 3 exercises; 38.3 tested |
 | 39 | Linked Lists | done | verified | Floyd on every function on 5 points; LRU against a model | 3 exercises; 39.2, 39.3 tested |
 | 40 | Stacks, Queues, Deques | done | verified | deque against a model; monotonic structures against brute force | 3 exercises; 40.1, 40.2 tested |
+| 41 | Hash Tables | done | verified | chaining and probing against a model, with good and bad hashes | 3 exercises; 41.2, 41.3 tested |
+| 42 | Sets and Maps | done | verified | merge operations against integer bit sets | 3 exercises; all tested |
+| 43 | Heaps and Priority Queues | done | verified | model test; build-heap comparison bound | 3 exercises; 43.2, 43.3 tested |
+| 44 | Binary Search Trees | done | verified | model test; depth sum equals quicksort comparisons | 3 exercises; all tested |
 
 ## Quality log
 
@@ -94,9 +98,11 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapters 37-40: 32 mutants, all detected after 3 added tests (`sbcl --script tools/structures-mutate.lisp`).
 
+* Chapters 41-44: 25 mutants, 8 survivors on the first run. Test validators with BAD input and assert bookkeeping (counts, capacity) directly.
+
 ## Next exact task
 
-**Chapter 41: Hash Tables**, then 42 (sets and maps), 43 and 44, in `code/structures/`. Check each title in TABLE_OF_CONTENTS.md first. Reuse `first-disagreement`, `shrink-operations`, `random-operations` (37), `dtable` (32), `deque` (40). Add new solution files to the list in `tools/structures-mutate.lisp`. The Part IV capstone `define-adt` comes after 55. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
+**Chapter 45: AVL Trees**, then 46 (red-black), 47 (B-trees), 48 (tries), in `code/structures/`. Part IV ends at chapter 54 (not 55). Reuse `bnode`-style persistence, `bst-valid-p`, `bst-keys`, `first-disagreement`; test each balance validator on deliberately unbalanced input. Then 49-54 and the `define-adt` capstone. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
 
 Lessons from Chapters 21-26: (1) never call `check` while `*failures*` is rebound; (2) a test that passes under `load` may fail after `compile-file`, and the ASDF mode is stricter still: run all three modes after every change; (3) test both outcomes of anything that reports success or failure; (4) a new test can duplicate the text a mutant targets and make it INVALID, so rerun the sweep after editing tests; (5) do not put deliberately wrong code in a `[tested]` block unless it only misbehaves when called; (6) a generator or helper needs its own check that it varies (a coverage count per construct, not one count); (7) a compiler macro defined in a file also runs on later calls in that file; (8) probe before explaining: a first explanation was wrong twice; (9) **test helpers are code and have bugs**: a helper that catches a broad class of conditions (`condition-signaled`) broke when a later chapter used it in a new way; (10) every fragment of Markdown that ends in a code block must end with its closing fence, or the next fragment is swallowed; (11) **a property test of a function that has a compiler macro tests the macro, not the function, when the call has a constant argument**: call the function through a non-constant or call the internal entry point directly; (12) **test your own reader or macro function, not the standard one you meant to imitate**; (13) never state the cause of a difference before minimizing the case; (14) a mutation runner that loads a preloaded core and runs only the new chapter's tests takes about 15 s per mutant (10 per command), against about 60 s with `tools/mutate.lisp`, and gives the same verdicts; its list is stored in the standard `tools/mutants/chN.sexp` format; a mutant that makes the tests loop or crash is detected, but only by the timeout, so it deserves a look. Run mutants with `tools/mutate.lisp`: about 30 s each, at most 8 per command (the limit of one command is 300 s). `tools/build.sh` runs load, compile and ASDF modes, about 2 minutes.
 

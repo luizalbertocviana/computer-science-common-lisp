@@ -213,3 +213,9 @@
 **Prefix sums.** Running totals that answer static range-sum queries in constant time (Ch. 38).
 **Representation invariant.** The condition every legal concrete state satisfies (Ch. 37).
 **Sentinel.** A dummy node that removes special cases at the ends of a linked structure (Ch. 39).
+**Binary heap.** A complete binary tree, stored in a vector, in which no child is better than its parent (Ch. 43).
+**Binary search tree.** A tree whose every left key is smaller, and every right key larger, than the node's (Ch. 44).
+**Load factor.** Entries divided by slots in a hash table (Ch. 41).
+**Linear probing.** Open addressing that tries successive slots (Ch. 41).
+**Multiset.** A collection that records how often each element occurs (Ch. 42).
+**Universal hashing.** Choosing the hash function at random from a family with few collisions for every pair of keys (Ch. 41).
