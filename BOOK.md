@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 28 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 36** and the Part II and III capstones (Parts I to III written). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 29 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 40** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -23292,6 +23292,1074 @@ The contracts are **checked on the runs you make**; they are not proofs (Chapter
 
 ---
 
+# Part IV: Data Structures
+
+A data structure is a way of arranging data so that certain operations are cheap. Part IV asks the same questions of each: what is it *supposed* to do, what must always be true of its insides, and what does each operation cost. Part III supplies the tools: invariants (Chapter 28), bounds (Chapter 29) and amortization (Chapter 32).
+
+# Chapter 37: Abstract Data Types
+
+## 37.1 Learning objectives
+
+After this chapter you can: separate an abstract data type from its representation; state its behaviour as laws; write a representation invariant and an abstraction function; and test an implementation against a model.
+
+## 37.2 Motivation
+
+Code that depends on *how* a set is stored breaks when the storage changes. Code that depends only on *what a set does* does not.
+
+## 37.3 Intuition
+
+A vending machine: you know the buttons and what they promise. The arrangement of cans inside is the owner's business.
+
+## 37.4 Formal definitions
+
+An **abstract data type (ADT)** is a set of operations together with laws relating their results. A **representation** is a concrete structure plus code for the operations. The **representation invariant** says which concrete states are legal. The **abstraction function** maps each legal state to the abstract value it stands for.
+
+For a stack: `pop(push(x, s))` yields x and leaves s; `size(push(x, s)) = size(s) + 1`; a new stack has size 0.
+
+## 37.5 Mathematical foundations
+
+A representation is correct if, for every operation, *doing it concretely and then abstracting* gives the same result as *abstracting and then doing it abstractly*, and the invariant is preserved. By induction on the number of operations, no client can tell the difference.
+
+## 37.6 How it works
+
+Keep a second, obviously correct implementation: the **model**. Run the same operations on both and compare what each reports. When they differ, delete operations while the difference remains, to get a small counterexample.
+
+## 37.7 Pseudocode
+
+```text
+shrink(ops):
+  repeat: if deleting some one operation still fails, delete it
+  until no single deletion fails
+```
+
+## 37.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch37-adt.lisp
+(in-package :cs)
+
+(defun first-disagreement (operations make-subject model-step initial-model)
+  "MAKE-SUBJECT returns a fresh function from an operation to an observation.
+MODEL-STEP takes (model operation) and returns (values new-model observation).
+Returns the index of the first operation whose observations differ, or NIL."
+  (let ((subject (funcall make-subject))
+        (state initial-model))
+    (loop for operation in operations
+          for index from 0
+          do (multiple-value-bind (next expected) (funcall model-step state operation)
+               (unless (equal expected
+                              (handler-case (funcall subject operation)
+                                (error () :signalled)))
+                 (return index))
+               (setf state next)))))
+
+(defun shrink-operations (operations fails-p)
+  "Delete single operations while (FAILS-P list) stays true."
+  (loop
+    (let ((smaller (loop for i below (length operations)
+                         for candidate = (append (subseq operations 0 i)
+                                                 (nthcdr (1+ i) operations))
+                         when (funcall fails-p candidate) return (list candidate))))
+      (if smaller
+          (setf operations (first smaller))
+          (return operations)))))
+
+(defun random-operations (rng count names limit)
+  "COUNT operations of the form (NAME ARGUMENT) with 0 <= ARGUMENT < LIMIT."
+  (loop repeat count
+        collect (list (nth (random-below rng (length names)) names)
+                      (random-below rng limit))))
+```
+
+### One ADT, two representations, and a broken third
+
+The set ADT here has `:add`, `:remove`, `:member` and `:size`.
+
+```lisp
+;;; [tested] structures/ch37-adt.lisp
+(defun set-model-step (items operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:add (values (adjoin x items) nil))
+      (:remove (values (remove x items) nil))
+      (:member (values items (and (member x items) t)))
+      (:size (values items (length items))))))
+
+(defun sorted-insert (x list)
+  "Insert X into a strictly increasing list, without duplicating it."
+  (cond ((or (null list) (< x (first list))) (cons x list))
+        ((= x (first list)) list)
+        (t (cons (first list) (sorted-insert x (rest list))))))
+
+(defun strictly-increasing-p (list)
+  "Representation invariant of the sorted-list set."
+  (loop for (a b) on list
+        always (or (null b) (< a b))))
+
+(defun make-sorted-set-subject ()
+  (let ((items '()))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:add (setf items (sorted-insert x items)) nil)
+                 (:remove (setf items (remove x items)) nil)
+                 (:member (and (member x items) t))
+                 (:size (length items)))
+          (assert (strictly-increasing-p items)))))))
+
+(defun make-bit-set-subject ()
+  "A set of integers 0..63 as a bit vector."
+  (let ((bits (make-array 64 :element-type 'bit :initial-element 0)))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:add (setf (bit bits x) 1) nil)
+          (:remove (setf (bit bits x) 0) nil)
+          (:member (= (bit bits x) 1))
+          (:size (count 1 bits)))))))
+
+(defun make-duplicating-set-subject ()
+  "Deliberately wrong: :ADD stores duplicates, so :SIZE lies."
+  (let ((items '()))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:add (push x items) nil)
+          (:remove (setf items (remove x items)) nil)
+          (:member (and (member x items) t))
+          (:size (length items)))))))
+
+(deftest test-set-invariant
+  (check (strictly-increasing-p '(1 2 5)))
+  (check (not (strictly-increasing-p '(1 1 2))))
+  (check (not (strictly-increasing-p '(2 1)))))
+
+(deftest test-set-representations
+  (let ((rng (make-rng 37)))
+    (dotimes (trial 100)
+      (let ((operations (random-operations rng 60 '(:add :remove :member :size) 8)))
+        (dolist (make (list #'make-sorted-set-subject #'make-bit-set-subject))
+          (check (not (first-disagreement operations make #'set-model-step '()))))))))
+
+(deftest test-shrinking-finds-the-bug
+  (flet ((fails-p (operations)
+           (first-disagreement operations #'make-duplicating-set-subject
+                               #'set-model-step '())))
+    (let ((operations (random-operations (make-rng 1) 200 '(:add :remove :member :size) 4)))
+      (check (fails-p operations))
+      (let ((small (shrink-operations operations #'fails-p)))
+        (check (= (length small) 3))
+        (check (equal (mapcar #'first small) '(:add :add :size)))
+        (check (= (second (first small)) (second (second small))))))))
+```
+
+### Generic functions as the interface
+
+```lisp
+;;; [tested] structures/ch37-adt.lisp
+(defgeneric stk-push (item stack))
+(defgeneric stk-pop (stack) (:documentation "Remove and return the top, or :EMPTY."))
+(defgeneric stk-size (stack))
+
+(defclass list-stack () ((items :initform '())))
+(defclass vector-stack ()
+  ((items :initform (make-array 2 :adjustable t :fill-pointer 0))))
+
+(defmethod stk-push (item (s list-stack)) (push item (slot-value s 'items)))
+(defmethod stk-pop ((s list-stack))
+  (if (slot-value s 'items) (pop (slot-value s 'items)) :empty))
+(defmethod stk-size ((s list-stack)) (length (slot-value s 'items)))
+
+(defmethod stk-push (item (s vector-stack))
+  (vector-push-extend item (slot-value s 'items)))
+(defmethod stk-pop ((s vector-stack))
+  (with-slots (items) s
+    (if (zerop (fill-pointer items)) :empty (vector-pop items))))
+(defmethod stk-size ((s vector-stack)) (fill-pointer (slot-value s 'items)))
+
+(defun stack-subject (class)
+  (lambda ()
+    (let ((s (make-instance class)))
+      (lambda (operation)
+        (destructuring-bind (name x) operation
+          (ecase name
+            (:push (stk-push x s) nil)
+            (:pop (stk-pop s))
+            (:size (stk-size s))))))))
+
+(defun stack-model-step (items operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:push (values (cons x items) nil))
+      (:pop (if items
+                (values (rest items) (first items))
+                (values items :empty)))
+      (:size (values items (length items))))))
+
+(deftest test-stack-representations
+  (let ((rng (make-rng 38)))
+    (dotimes (trial 100)
+      (let ((operations (random-operations rng 50 '(:push :pop :size) 5)))
+        (dolist (class '(list-stack vector-stack))
+          (check (not (first-disagreement operations (stack-subject class)
+                                          #'stack-model-step '()))))))))
+```
+
+## 37.9 Correctness
+
+For the sorted-list set the abstraction function is "the set of elements of the list". `sorted-insert` preserves strict increase, by induction on the list, and its element set is the old one plus x. Removing elements preserves strict increase. So the diagram of 37.5 commutes for every operation. ∎
+
+The shrinker's result is **locally** minimal: no single deletion keeps it failing. A shorter failing sequence of a different shape may exist.
+
+## 37.10 Complexity analysis
+
+| | `:add` | `:member` | `:size` | Space |
+|---|---|---|---|---|
+| Sorted list | O(n) | O(n) | O(n) | O(n) |
+| Bit vector over 0..u−1 | O(1) | O(1) | O(u) | u bits |
+
+The ADT fixes behaviour, not cost. Costs belong in each representation's documentation.
+
+## 37.11 Practical applications
+
+Library interfaces; swapping a storage engine; model-based testing of anything with state.
+
+## 37.12 Alternatives and comparisons
+
+Closures (Chapter 14), generic functions (Chapter 19) and packages all hide representations to different degrees. Common Lisp does not forbid access: `slot-value` and `::` reach inside, so the barrier is a convention.
+
+## 37.13 Common mistakes
+
+* Returning the internal list or vector, letting a client break the invariant.
+* A model that shares code with the implementation, and so shares its bugs.
+* Random arguments from a range so wide that collisions never happen.
+
+## 37.14 Macro Verdict
+
+**Not yet.** Generic functions and closures already express an interface. The part's capstone, `define-adt`, will add one thing they do not: generating the law checks from the declaration.
+
+## 37.15 Exercises
+
+1. *(Beginner)* Write the laws of a FIFO queue.
+2. *(Intermediate)* Write a set subject whose `:remove` is wrong and find the shrunk counterexample.
+3. *(Advanced)* Why can no finite set of tests show that two representations are equivalent?
+
+## 37.16 Further reading
+
+Liskov and Zilles, "Programming with abstract data types" (1974). Hoare, "Proof of correctness of data representations" (1972). Claessen and Hughes, "QuickCheck" (2000).
+
+## 37.17 Chapter summary
+
+An ADT is operations plus laws. A representation is correct when it preserves its invariant and commutes with the abstraction function. A model and a shrinker find disagreements quickly.
+
+---
+
+# Chapter 38: Arrays and Vectors
+
+## 38.1 Learning objectives
+
+After this chapter you can: compute where an element lives; account for the cost of inserting in the middle; rotate in place; and trade preprocessing for constant-time range queries.
+
+## 38.2 Motivation
+
+Arrays give constant-time access by index, and most other structures are built on them.
+
+## 38.3 Intuition
+
+Numbered lockers in one row. Finding locker 57 takes no searching. Squeezing a new locker into the middle means shifting all the later ones.
+
+## 38.4 Formal definitions
+
+An array maps index tuples within fixed bounds to elements. A **vector** is a one-dimensional array. In Common Lisp a vector may have a **fill pointer** (its active length) and may be **adjustable**. A **simple** vector has neither.
+
+## 38.5 Mathematical foundations
+
+For dimensions d₁ … d_r and subscripts i₁ … i_r, the row-major offset is (…((i₁·d₂ + i₂)·d₃ + i₃)…)·d_r + i_r, Horner's rule again.
+
+For a sequence a, let P[k] = a₀ + … + a_{k−1}. Then the sum of a_i … a_{j−1} is P[j] − P[i]. In two dimensions, inclusion–exclusion (Chapter 8) does the same with four table entries.
+
+## 38.6 How it works: rotation by three reversals
+
+To rotate left by k, write the vector as AB with |A| = k. Reversing A, then B, then the whole gives (Aᴿ Bᴿ)ᴿ = BA.
+
+## 38.7 Pseudocode
+
+```text
+rotate-left(v, k):
+  reverse v[0..k) ; reverse v[k..n) ; reverse v[0..n)
+```
+
+## 38.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch38-arrays.lisp
+(in-package :cs)
+
+(defun row-major-offset (dimensions subscripts)
+  (assert (= (length dimensions) (length subscripts)))
+  (let ((offset 0))
+    (loop for d in dimensions
+          for i in subscripts
+          do (assert (< -1 i d))
+             (setf offset (+ (* offset d) i)))
+    offset))
+
+(deftest test-row-major-offset
+  (let ((array (make-array '(3 4 5))))
+    (dotimes (i 3)
+      (dotimes (j 4)
+        (dotimes (k 5)
+          (check (= (row-major-offset '(3 4 5) (list i j k))
+                    (array-row-major-index array i j k)))))))
+  (check (= (row-major-offset '() '()) 0))
+  (check (handler-case (progn (row-major-offset '(3 4) '(1 4)) nil)
+           (error () t))))
+
+(defun vector-insert-at (vector index item)
+  "Insert ITEM into an adjustable VECTOR with a fill pointer; return the number of
+elements shifted."
+  (assert (<= 0 index (length vector)))
+  (vector-push-extend item vector)
+  (replace vector vector :start1 (1+ index) :start2 index :end2 (1- (length vector)))
+  (setf (aref vector index) item)
+  (- (length vector) 1 index))
+
+(defun vector-remove-at (vector index)
+  "Remove the element at INDEX; return (values element shifted-count)."
+  (assert (< -1 index (length vector)))
+  (let ((item (aref vector index)))
+    (replace vector vector :start1 index :start2 (1+ index))
+    (vector-pop vector)
+    (values item (- (length vector) index))))
+
+(defun make-array-list-subject ()
+  (let ((v (make-array 1 :adjustable t :fill-pointer 0)))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:insert (vector-insert-at v (mod x (1+ (length v))) x) nil)
+          (:remove (if (zerop (length v))
+                       :empty
+                       (values (vector-remove-at v (mod x (length v))))))
+          (:contents (coerce v 'list)))))))
+
+(defun array-list-model-step (items operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:insert (let ((i (mod x (1+ (length items)))))
+                 (values (append (subseq items 0 i) (list x) (nthcdr i items)) nil)))
+      (:remove (if items
+                   (let ((i (mod x (length items))))
+                     (values (append (subseq items 0 i) (nthcdr (1+ i) items))
+                             (nth i items)))
+                   (values items :empty)))
+      (:contents (values items items)))))
+
+(deftest test-insert-and-remove
+  (let ((rng (make-rng 39)))
+    (dotimes (trial 100)
+      (check (not (first-disagreement
+                   (random-operations rng 60 '(:insert :remove :contents) 100)
+                   #'make-array-list-subject #'array-list-model-step '())))))
+  (let ((v (make-array 4 :adjustable t :fill-pointer 4 :initial-contents '(a b c d))))
+    (check (= (vector-insert-at v 1 'x) 3))
+    (check (= (nth-value 1 (vector-remove-at v 0)) 4))
+    (check (= (nth-value 1 (vector-remove-at v 2)) 1))))
+```
+
+`replace` on overlapping regions of the *same* vector is specified to behave as if the source were copied first, so shifting right is safe.
+
+### Rotation
+
+```lisp
+;;; [tested] structures/ch38-arrays.lisp
+(defun reverse-range (v start end)
+  "Reverse V[START, END) in place."
+  (loop for i from start
+        for j downfrom (1- end)
+        while (< i j)
+        do (rotatef (aref v i) (aref v j)))
+  v)
+
+(defun vector-rotate-left (v k)
+  "Rotate V left by K places in place, using O(1) extra space."
+  (let ((n (length v)))
+    (when (plusp n)
+      (setf k (mod k n))
+      (reverse-range v 0 k)
+      (reverse-range v k n)
+      (reverse-range v 0 n))
+    v))
+
+(deftest test-rotation
+  (loop for n from 0 to 12
+        do (loop for k from -15 to 15
+                 do (let ((list (loop for i below n collect i)))
+                      (check (equal (coerce (vector-rotate-left (coerce list 'vector) k) 'list)
+                                    (if (zerop n)
+                                        '()
+                                        (let ((s (mod k n)))
+                                          (append (nthcdr s list) (subseq list 0 s))))))))))
+```
+
+### Prefix sums
+
+```lisp
+;;; [tested] structures/ch38-arrays.lisp
+(defun make-prefix-sums (v)
+  (let ((p (make-array (1+ (length v)) :initial-element 0)))
+    (dotimes (i (length v) p)
+      (setf (aref p (1+ i)) (+ (aref p i) (aref v i))))))
+
+(defun range-sum (prefix start end)
+  "Sum of the elements in [START, END)."
+  (- (aref prefix end) (aref prefix start)))
+
+(defun make-prefix-table (grid)
+  (destructuring-bind (rows columns) (array-dimensions grid)
+    (let ((table (make-array (list (1+ rows) (1+ columns)) :initial-element 0)))
+      (dotimes (r rows table)
+        (dotimes (c columns)
+          (setf (aref table (1+ r) (1+ c))
+                (- (+ (aref grid r c) (aref table r (1+ c)) (aref table (1+ r) c))
+                   (aref table r c))))))))
+
+(defun rectangle-sum (table top left bottom right)
+  "Sum over rows [TOP, BOTTOM) and columns [LEFT, RIGHT)."
+  (+ (- (aref table bottom right) (aref table top right) (aref table bottom left))
+     (aref table top left)))
+
+(deftest test-prefix-sums
+  (let* ((rng (make-rng 40))
+         (v (coerce (loop repeat 40 collect (- (random-below rng 21) 10)) 'vector))
+         (p (make-prefix-sums v))
+         (grid (make-array '(6 7))))
+    (loop for i from 0 to 40
+          do (loop for j from i to 40
+                   do (check (= (range-sum p i j) (reduce #'+ (subseq v i j))))))
+    (dotimes (i 42) (setf (row-major-aref grid i) (- (random-below rng 21) 10)))
+    (let ((table (make-prefix-table grid)))
+      (loop for top to 6 do
+        (loop for bottom from top to 6 do
+          (loop for left to 7 do
+            (loop for right from left to 7
+                  do (check (= (rectangle-sum table top left bottom right)
+                               (loop for r from top below bottom
+                                     sum (loop for c from left below right
+                                               sum (aref grid r c))))))))))))
+```
+
+## 38.9 Correctness
+
+**Rotation** is the identity of 38.6: reversal of a concatenation reverses the order of the parts, and reversing twice restores each. **Rectangle sum:** `table[b][r]` counts rows above b and columns left of r; subtracting the strip above `top` and the strip left of `left` removes the corner block twice, so it is added back once. ∎
+
+## 38.10 Complexity analysis
+
+| Operation | Time |
+|---|---|
+| Access by index | O(1) |
+| Insert or remove at i | Θ(n − i), plus amortized resizing |
+| Rotate | Θ(n) time, O(1) extra |
+| Build prefix sums / query | Θ(n) / O(1) |
+| Update one element under prefix sums | Θ(n) (Chapter 50 does better) |
+
+`vector-push-extend` does not promise a growth policy, so the amortized bound of Chapter 32 applies to our own doubling table, not necessarily to the built-in one.
+
+## 38.11 Practical applications
+
+Image integral tables, time-series window totals, ring buffers, and nearly every matrix library.
+
+## 38.12 Alternatives and comparisons
+
+Lists insert at a known cell in O(1) but index in Θ(n). Specialized arrays such as `(simple-array double-float (*))` can be far more compact; which element types are specialized is implementation-dependent (`upgraded-array-element-type`).
+
+## 38.13 Common mistakes
+
+* Confusing `length` (the fill pointer) with `array-total-size` (the capacity).
+* Reading a fresh array made without `:initial-element` or `:initial-contents`: what it holds is implementation-dependent.
+* Modifying a literal vector `#(...)`, which is undefined.
+* Off-by-one errors: prefer half-open ranges throughout.
+
+## 38.14 Macro Verdict
+
+**No macro.** `row-major-offset` takes lists because clarity matters here; code that needs speed should use `aref`, which the compiler already optimizes.
+
+## 38.15 Exercises
+
+1. *(Beginner)* How many elements move when inserting at the front of a 1000-element vector?
+2. *(Intermediate)* Use a difference array to apply many range additions in O(1) each.
+3. *(Advanced)* Find the maximum sum of a contiguous block in one pass and prove it.
+
+## 38.16 Further reading
+
+The Common Lisp HyperSpec, chapter 15 (Arrays). Bentley, *Programming Pearls*, on rotation and maximum subarray.
+
+## 38.17 Chapter summary
+
+Arrays buy constant-time access with expensive insertion. Reversal rotates in place; prefix sums answer static range queries.
+
+---
+
+# Chapter 39: Linked Lists
+
+## 39.1 Learning objectives
+
+After this chapter you can: relink a list in place and prove the loop; append in constant time with a tail pointer; detect a cycle without extra memory; and build a doubly linked list and an LRU cache. Chapter 13 introduced conses; here we treat lists as **mutable structures**.
+
+## 39.2 Motivation
+
+When elements must be removed from or moved within the middle of a sequence, and you already hold a reference to the place, links beat shifting.
+
+## 39.3 Intuition
+
+A treasure hunt: each clue says where the next one is. Changing the route means rewriting one clue, not moving the treasure.
+
+## 39.4 Formal definitions
+
+A **singly linked list** is empty, or a cell holding an element and a link to a list. A **doubly linked** cell also links backwards. A **sentinel** is a dummy cell that removes the special cases at the ends. Following a function f from x gives x, f(x), f(f(x)), …; on a finite set it has a **tail** of length μ and then a **cycle** of length λ.
+
+## 39.5 Mathematical foundations: Floyd's method
+
+Let x_i be the i-th value. For i ≥ μ, x_i = x_{i+kλ}. So x_i = x_{2i} exactly when i ≥ μ and λ divides i. A slow pointer (one step) and a fast pointer (two) therefore meet at the smallest such i > 0, which is at most μ + λ.
+
+## 39.6 How it works
+
+To find μ, restart one pointer at the beginning and move both one step: they meet at x_μ, because the meeting index i is a multiple of λ.
+
+## 39.7 Pseudocode
+
+```text
+floyd(f, x0):
+  slow ← f(x0); fast ← f(f(x0))
+  while slow ≠ fast: slow ← f(slow); fast ← f(f(fast))
+  μ ← 0; slow ← x0
+  while slow ≠ fast: slow ← f(slow); fast ← f(fast); μ ← μ+1
+  λ ← 1; fast ← f(slow)
+  while slow ≠ fast: fast ← f(fast); λ ← λ+1
+```
+
+## 39.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch39-lists.lisp
+(in-package :cs)
+
+(defun relink-reverse (list)
+  "Reverse LIST by reusing its conses. LIST itself must not be used afterwards."
+  (let ((done '())
+        (rest list)
+        (original (when *check-invariants* (copy-list list))))
+    (verified-while (:invariant (equal (revappend done rest) original)
+                     :variant (length rest)
+                     :label "relink-reverse")
+        rest
+      (let ((next (cdr rest)))
+        (setf (cdr rest) done
+              done rest
+              rest next)))
+    done))
+
+(deftest test-relink-reverse
+  (let ((*check-invariants* t))
+    (loop for n from 0 to 20
+          do (let* ((list (iota-list n))
+                    (cells (loop for c on list collect c))
+                    (result (relink-reverse list)))
+               (check (equal result (nreverse (iota-list n))))
+               ;; The very same conses, in the opposite order: nothing was allocated.
+               (check (every #'eq (loop for c on result collect c) (reverse cells)))))))
+```
+
+### A list with a tail pointer
+
+```lisp
+;;; [tested] structures/ch39-lists.lisp
+(defstruct (tlist (:constructor make-tlist ()))
+  (head '())
+  (tail '()))
+
+(defun tlist-append (tlist item)
+  "Add ITEM at the end in constant time."
+  (let ((cell (list item)))
+    (if (tlist-head tlist)
+        (setf (cdr (tlist-tail tlist)) cell)
+        (setf (tlist-head tlist) cell))
+    (setf (tlist-tail tlist) cell)
+    tlist))
+
+(defun tlist-join (a b)
+  "Move all of B onto the end of A in constant time, leaving B empty."
+  (assert (not (eq a b)))
+  (when (tlist-head b)
+    (if (tlist-head a)
+        (setf (cdr (tlist-tail a)) (tlist-head b))
+        (setf (tlist-head a) (tlist-head b)))
+    (setf (tlist-tail a) (tlist-tail b))
+    (setf (tlist-head b) '()
+          (tlist-tail b) '()))
+  a)
+
+(deftest test-tail-pointer
+  (loop for n to 5 do
+    (loop for m to 5
+          do (let ((a (make-tlist))
+                   (b (make-tlist)))
+               (dotimes (i n) (tlist-append a i))
+               (dotimes (i m) (tlist-append b (+ 100 i)))
+               (tlist-join a b)
+               (tlist-append a :end)
+               (check (equal (tlist-head a)
+                             (append (loop for i below n collect i)
+                                     (loop for i below m collect (+ 100 i))
+                                     '(:end))))
+               (check (null (tlist-head b)))))))
+```
+
+### Cycle detection
+
+```lisp
+;;; [tested] structures/ch39-lists.lisp
+(defun floyd-cycle (next start)
+  "(values tail-length cycle-length) of START, NEXT(START), ...; NEXT must map a
+finite set into itself."
+  (let ((slow (funcall next start))
+        (fast (funcall next (funcall next start))))
+    (loop until (eql slow fast)
+          do (setf slow (funcall next slow)
+                   fast (funcall next (funcall next fast))))
+    (let ((tail 0)
+          (cycle 1))
+      (setf slow start)
+      (loop until (eql slow fast)
+            do (setf slow (funcall next slow)
+                     fast (funcall next fast))
+               (incf tail))
+      (setf fast (funcall next slow))
+      (loop until (eql slow fast)
+            do (setf fast (funcall next fast))
+               (incf cycle))
+      (values tail cycle))))
+
+(defun cycle-by-memory (next start)
+  "The obvious method, remembering every value: the reference for testing."
+  (let ((seen (make-hash-table)))
+    (loop for x = start then (funcall next x)
+          for i from 0
+          do (let ((first (gethash x seen)))
+               (when first (return (values first (- i first))))
+               (setf (gethash x seen) i)))))
+
+(deftest test-floyd
+  ;; Every function on {0,...,4}, from every start.
+  (dotimes (code (expt 5 5))
+    (flet ((next (x) (mod (floor code (expt 5 x)) 5)))
+      (dotimes (start 5)
+        (check (equal (multiple-value-list (floyd-cycle #'next start))
+                      (multiple-value-list (cycle-by-memory #'next start))))))))
+```
+
+### Doubly linked lists and an LRU cache
+
+A **least recently used** cache keeps at most `capacity` entries and, when full, discards the one unused for longest. A hash table finds an entry; a doubly linked list keeps the order, so moving an entry to the front takes constant time.
+
+```lisp
+;;; [tested] structures/ch39-lists.lisp
+(defstruct (dnode (:constructor %make-dnode (key value)))
+  key value prev next)
+
+(defmethod print-object ((node dnode) stream)
+  ;; The default printer would follow the links round the circle.
+  (print-unreadable-object (node stream :type t)
+    (format stream "~S ~S" (dnode-key node) (dnode-value node))))
+
+(defun make-sentinel ()
+  (let ((s (%make-dnode nil nil)))
+    (setf (dnode-prev s) s
+          (dnode-next s) s)))
+
+(defun dnode-unlink (node)
+  (setf (dnode-next (dnode-prev node)) (dnode-next node)
+        (dnode-prev (dnode-next node)) (dnode-prev node))
+  node)
+
+(defun dnode-insert-after (anchor node)
+  (setf (dnode-prev node) anchor
+        (dnode-next node) (dnode-next anchor)
+        (dnode-prev (dnode-next anchor)) node
+        (dnode-next anchor) node)
+  node)
+
+(defstruct (lru (:constructor %make-lru (capacity)))
+  capacity
+  (table (make-hash-table :test 'equal))
+  (sentinel (make-sentinel)))
+
+(defun make-lru (capacity)
+  (check-type capacity (integer 1))
+  (%make-lru capacity))
+
+(defun lru-touch (cache node)
+  (dnode-insert-after (lru-sentinel cache) (dnode-unlink node)))
+
+(defun lru-get (cache key)
+  "(values value present-p); a hit makes KEY the most recently used."
+  (let ((node (gethash key (lru-table cache))))
+    (cond (node (lru-touch cache node)
+                (values (dnode-value node) t))
+          (t (values nil nil)))))
+
+(defun lru-put (cache key value)
+  (let ((node (gethash key (lru-table cache))))
+    (cond (node (setf (dnode-value node) value)
+                (lru-touch cache node))
+          (t (when (= (hash-table-count (lru-table cache)) (lru-capacity cache))
+               (let ((oldest (dnode-prev (lru-sentinel cache))))
+                 (remhash (dnode-key oldest) (lru-table cache))
+                 (dnode-unlink oldest)))
+             (setf (gethash key (lru-table cache))
+                   (dnode-insert-after (lru-sentinel cache) (%make-dnode key value))))))
+  value)
+
+(defun make-lru-subject ()
+  (let ((cache (make-lru 3)))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:get (values (lru-get cache x)))
+          (:put (lru-put cache x (* 10 x)) nil)
+          (:update (lru-put cache x (- x)) nil))))))
+
+(defun lru-model-step (entries operation)
+  "ENTRIES is an alist, most recently used first, with at most 3 entries."
+  (destructuring-bind (name x) operation
+    (flet ((store (value)
+             (let ((others (remove x entries :key #'car)))
+               (cons (cons x value) (subseq others 0 (min 2 (length others)))))))
+      (ecase name
+        (:get (let ((hit (assoc x entries)))
+                (if hit
+                    (values (cons hit (remove x entries :key #'car)) (cdr hit))
+                    (values entries nil))))
+        (:put (values (store (* 10 x)) nil))
+        (:update (values (store (- x)) nil))))))
+
+(deftest test-lru
+  (let ((rng (make-rng 42)))
+    (dotimes (trial 300)
+      (check (not (first-disagreement (random-operations rng 80 '(:get :put :update) 6)
+                                      #'make-lru-subject #'lru-model-step '()))))))
+```
+
+## 39.9 Correctness
+
+**Reversal.** Invariant: the elements of `done`, reversed, followed by `rest` are the original list. One pass moves the first cell of `rest` to the front of `done`, which preserves it. At exit `rest` is empty, so `done` is the reverse. The length of `rest` falls each pass. ∎
+
+**Floyd** is 39.5 and 39.6: the second phase meets first at index μ, because x_j = x_{j+i} (with i a multiple of λ) holds exactly when j ≥ μ. ∎
+
+**LRU invariant:** the table and the list hold the same keys, the list is ordered by last use, and there are at most `capacity` of them. Every operation preserves all three.
+
+## 39.10 Complexity analysis
+
+Reversal Θ(n), no allocation. Tail append and join O(1). Floyd O(μ + λ) evaluations of f and O(1) memory. LRU operations O(1) expected, resting on the hash table.
+
+## 39.11 Practical applications
+
+Caches, free lists in allocators, undo histories, and cycle finding in pseudorandom sequences.
+
+## 39.12 Alternatives and comparisons
+
+A vector is usually faster to traverse because its elements are contiguous (Chapter 36). Brent's algorithm finds cycles with fewer evaluations of f than Floyd's.
+
+## 39.13 Common mistakes
+
+* Destructive operations on lists that are shared or quoted.
+* Ignoring the return value: after `relink-reverse`, the old variable points at what is now the last cell.
+* Printing circular structure without `*print-circle*` or a `print-object` method.
+* Using `nth` or `length` inside a loop over the same list.
+
+## 39.14 Macro Verdict
+
+**No macro.** The pointer operations are small functions, and naming them (`dnode-unlink`) does the work a macro might have pretended to do.
+
+## 39.15 Exercises
+
+1. *(Beginner)* Why can a singly linked list not delete a cell in O(1) given only that cell, when it is the last?
+2. *(Intermediate)* Merge two sorted lists by relinking.
+3. *(Advanced)* Find the middle of a list in one pass, and test it.
+
+## 39.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 1, section 2.2; Volume 2, exercise 3.1-6 on Floyd's method. Brent, "An improved Monte Carlo factorization algorithm" (1980).
+
+## 39.17 Chapter summary
+
+Links make local changes cheap and random access expensive. Tail pointers and sentinels remove work and special cases; a hash table plus a doubly linked list gives an O(1) cache.
+
+---
+
+# Chapter 40: Stacks, Queues, Deques
+
+## 40.1 Learning objectives
+
+After this chapter you can: implement a deque in a circular buffer; choose between LIFO and FIFO order; and use monotonic stacks and deques to replace nested loops with linear passes.
+
+## 40.2 Motivation
+
+Function calls, parsing and undo need the newest item first. Scheduling and breadth-first search need the oldest first.
+
+## 40.3 Intuition
+
+A stack is a pile of plates. A queue is a line at a counter. A **deque** (double-ended queue) allows both ends.
+
+## 40.4 Formal definitions
+
+A **stack** is last-in, first-out; a **queue** first-in, first-out; a **deque** supports insertion and removal at both ends. A **circular buffer** of capacity c stores logical element i at physical index (start + i) mod c.
+
+## 40.5 Mathematical foundations
+
+Modular arithmetic (Chapter 7) makes the array a ring. For the monotonic structures, the bound is **aggregate** analysis (Chapter 32): each index is pushed once and popped at most once, so n items cause at most 2n stack operations, however they are spread over the iterations.
+
+## 40.6 How it works
+
+The **next greater element** problem asks, for each position, for the first later position holding a larger value. Keep a stack of positions still waiting; their values never increase from bottom to top. A new value resolves every smaller one on top.
+
+## 40.7 Pseudocode
+
+```text
+next-greater(v):
+  S ← empty
+  for i:
+    while S not empty and v[top S] < v[i]: answer[pop S] ← i
+    push i
+```
+
+## 40.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch40-deques.lisp
+(in-package :cs)
+
+(defstruct (deque (:constructor make-deque ()))
+  (buffer (make-array 2 :initial-element nil))
+  (start 0)
+  (count 0))
+
+(defun deque-slot (deque i)
+  "Physical index of logical position I."
+  (mod (+ (deque-start deque) i) (length (deque-buffer deque))))
+
+(defun deque-grow (deque)
+  (when (= (deque-count deque) (length (deque-buffer deque)))
+    (let ((new (make-array (* 2 (deque-count deque)) :initial-element nil)))
+      (dotimes (i (deque-count deque))
+        (setf (svref new i) (svref (deque-buffer deque) (deque-slot deque i))))
+      (setf (deque-buffer deque) new
+            (deque-start deque) 0))))
+
+(defun deque-push-back (deque item)
+  (deque-grow deque)
+  (setf (svref (deque-buffer deque) (deque-slot deque (deque-count deque))) item)
+  (incf (deque-count deque))
+  item)
+
+(defun deque-push-front (deque item)
+  (deque-grow deque)
+  (setf (deque-start deque) (deque-slot deque -1))
+  (setf (svref (deque-buffer deque) (deque-start deque)) item)
+  (incf (deque-count deque))
+  item)
+
+(defun deque-ref (deque i)
+  (assert (< -1 i (deque-count deque)))
+  (svref (deque-buffer deque) (deque-slot deque i)))
+
+(defun deque-pop-front (deque)
+  (let ((item (deque-ref deque 0)))
+    (setf (svref (deque-buffer deque) (deque-start deque)) nil) ; let it be collected
+    (setf (deque-start deque) (deque-slot deque 1))
+    (decf (deque-count deque))
+    item))
+
+(defun deque-pop-back (deque)
+  (let* ((last (1- (deque-count deque)))
+         (item (deque-ref deque last)))
+    (setf (svref (deque-buffer deque) (deque-slot deque last)) nil)
+    (decf (deque-count deque))
+    item))
+
+(defun make-deque-subject ()
+  (let ((d (make-deque)))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:push-front (deque-push-front d x) nil)
+          (:push-back (deque-push-back d x) nil)
+          (:pop-front (if (zerop (deque-count d)) :empty (deque-pop-front d)))
+          (:pop-back (if (zerop (deque-count d)) :empty (deque-pop-back d)))
+          (:contents (loop for i below (deque-count d) collect (deque-ref d i))))))))
+
+(defun deque-model-step (items operation)
+  (destructuring-bind (name x) operation
+    (ecase name
+      (:push-front (values (cons x items) nil))
+      (:push-back (values (append items (list x)) nil))
+      (:pop-front (if items
+                      (values (rest items) (first items))
+                      (values items :empty)))
+      (:pop-back (if items
+                     (values (butlast items) (first (last items)))
+                     (values items :empty)))
+      (:contents (values items items)))))
+
+(deftest test-deque-releases-popped-items
+  ;; A popped slot must not keep its item reachable.
+  (let ((d (make-deque)))
+    (dotimes (i 4) (deque-push-back d (list i)))
+    (deque-pop-front d)
+    (deque-pop-back d)
+    (deque-pop-front d)
+    (deque-pop-back d)
+    (check (every #'null (deque-buffer d)))))
+
+(deftest test-deque
+  (let ((rng (make-rng 43)))
+    (dotimes (trial 300)
+      (check (not (first-disagreement
+                   (random-operations rng 80 '(:push-front :push-back :push-back
+                                               :pop-front :pop-back :contents)
+                                      50)
+                   #'make-deque-subject #'deque-model-step '())))))
+  (check (handler-case (progn (deque-pop-front (make-deque)) nil)
+           (error () t))))
+```
+
+### Bracket matching with a stack
+
+```lisp
+;;; [tested] structures/ch40-deques.lisp
+(defun balanced-p (string)
+  "True when the () and [] in STRING nest properly; other characters are ignored."
+  (let ((open '()))
+    (loop for ch across string
+          do (case ch
+               ((#\( #\[) (push ch open))
+               ((#\) #\])
+                (unless (eql (pop open) (if (char= ch #\)) #\( #\[))
+                  (return-from balanced-p nil)))))
+    (null open)))
+
+(defun balanced-by-deletion-p (string)
+  "Reference definition for bracket-only strings: delete adjacent pairs while possible."
+  (let ((at (or (search "()" string) (search "[]" string))))
+    (if at
+        (balanced-by-deletion-p (concatenate 'string (subseq string 0 at)
+                                             (subseq string (+ at 2))))
+        (zerop (length string)))))
+
+(deftest test-balanced
+  (dolist (chars (all-lists '(#\( #\) #\[ #\]) 6))
+    (let ((s (coerce chars 'string)))
+      (check (eq (balanced-p s) (balanced-by-deletion-p s)))))
+  (check (balanced-p "(defun f (x) [x])")))
+```
+
+### Monotonic stack and monotonic deque
+
+```lisp
+;;; [tested] structures/ch40-deques.lisp
+(defun next-greater (v)
+  "(values answers operations): for each index of V, the first later index with a
+larger value, or NIL."
+  (let ((answer (make-array (length v) :initial-element nil))
+        (waiting '())
+        (operations 0))
+    (dotimes (i (length v))
+      (loop while (and waiting (< (aref v (first waiting)) (aref v i)))
+            do (setf (aref answer (pop waiting)) i)
+               (incf operations))
+      (push i waiting)
+      (incf operations))
+    (values answer operations)))
+
+(defun sliding-window-maximum (v width)
+  "The maximum of each window of WIDTH consecutive elements of V, as a list."
+  (assert (<= 1 width))
+  (let ((candidates (make-deque))     ; indices; their values strictly decrease
+        (result '()))
+    (dotimes (i (length v) (nreverse result))
+      (loop while (and (plusp (deque-count candidates))
+                       (<= (aref v (deque-ref candidates (1- (deque-count candidates))))
+                           (aref v i)))
+            do (deque-pop-back candidates))
+      (deque-push-back candidates i)
+      (when (<= (deque-ref candidates 0) (- i width))
+        (deque-pop-front candidates))
+      (when (>= i (1- width))
+        (push (aref v (deque-ref candidates 0)) result)))))
+
+(deftest test-monotonic
+  (let ((rng (make-rng 44)))
+    (dotimes (trial 300)
+      (let* ((n (random-below rng 25))
+             (v (coerce (loop repeat n collect (random-below rng 8)) 'vector)))
+        (multiple-value-bind (answer operations) (next-greater v)
+          (check (<= operations (* 2 n)))
+          (dotimes (i n)
+            (check (eql (aref answer i)
+                        (position-if (lambda (x) (> x (aref v i))) v :start (1+ i))))))
+        (loop for width from 1 to 6
+              do (check (equal (sliding-window-maximum v width)
+                               (loop for start from 0 to (- n width)
+                                     collect (reduce #'max v :start start
+                                                             :end (+ start width))))))))))
+```
+
+## 40.9 Correctness
+
+**Deque invariant:** 0 ≤ count ≤ capacity, and the logical elements occupy `(deque-slot d 0)` to `(deque-slot d (1- count))`. Growth copies them in logical order and resets `start`.
+
+**Next greater.** A position leaves the stack when the first larger value arrives: any earlier larger value would already have removed it.
+
+**Window maximum.** A candidate with value ≤ that of a newer one can never again be a maximum, since it leaves the window first. So the deque holds exactly the positions that still can, in decreasing order of value, and its front is the maximum. At most one position expires per step. ∎
+
+## 40.10 Complexity analysis
+
+Deque operations are O(1) amortized, the growth argument being that of Chapter 32. `next-greater` and `sliding-window-maximum` are Θ(n), against Θ(n·w) for recomputing each window. This deque never shrinks.
+
+## 40.11 Practical applications
+
+Call stacks, job queues, breadth-first search (Chapter 78), work stealing, and streaming statistics.
+
+## 40.12 Alternatives and comparisons
+
+A list is the natural stack. For a queue, the two-list `batch-queue` of Chapter 32 is simpler than a ring; the ring allocates nothing per operation once large enough.
+
+## 40.13 Common mistakes
+
+* Confusing full with empty in a ring that stores only two indices; keeping a count avoids it.
+* Using `append` to enqueue, which is linear per operation.
+* Forgetting that these structures are not safe for concurrent use.
+
+## 40.14 Macro Verdict
+
+**No macro.** Every operation is a function; `push` and `pop` already exist for lists.
+
+## 40.15 Exercises
+
+1. *(Beginner)* Evaluate a postfix expression with a stack.
+2. *(Intermediate)* Build a stack that also reports its minimum in O(1).
+3. *(Advanced)* Build a queue from two stacks that reports its maximum in O(1) amortized.
+
+## 40.16 Further reading
+
+Knuth, *The Art of Computer Programming*, Volume 1, section 2.2. Cormen et al., chapter on elementary data structures.
+
+## 40.17 Chapter summary
+
+Order of removal defines the structure. A ring makes both ends cheap, and keeping a stack or deque monotonic turns repeated scanning into one pass.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -23468,4 +24536,10 @@ Notes, for honesty:
   4. The timing table in 36.8 comes from `tools/bench-ch36.lisp`, run three times on one virtual machine. It is not an automatic check and it did not count cache misses.
   5. **Not established.** Proofs are by hand; further-reading citations and the literature result on sorting 12 elements are from memory; the adversary step for minimum-and-maximum is cited, not proved. The mutants are hand-picked, so their detection does not show the tests are complete.
 
-*End of installment 28. Next: Part IV, Chapter 37 (see PROGRESS.md).*
+* **Installment 29 (chapters 37-40, the start of Part IV).** Environment: SBCL 2.2.9.debian. All three modes: 506 tests, 95720 checks, 0 failures; no duplicate names (the checker now scans `code/structures/`); the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed. A re-read found an unstable merge in the solution to 39.2; it was corrected. Its test cannot distinguish stability, since it merges plain numbers.
+  2. **Mutation testing** (`tools/structures-mutate.lisp`): 32 mutants. In the first run one pattern was mistyped and 3 survived (set invariant never tried on bad input; removal cost checked only at index 0; clearing of popped deque slots never checked). Tests were added and the pattern fixed; all 32 are detected and the no-op control survives. Solution code was not mutated.
+  3. Two wrong chapter numbers in the new text were corrected before release (segment trees; breadth-first search).
+  4. **Not established.** Proofs are by hand and citations are from memory. No timing was measured for these chapters.
+
+*End of installment 29. Next: Chapter 41 (see PROGRESS.md).*

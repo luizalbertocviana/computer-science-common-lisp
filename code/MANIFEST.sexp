@@ -16,6 +16,8 @@
  "analysis/ch32-amortized.lisp" "analysis/ch33-randomized.lisp"
  "analysis/ch34-lower-bounds.lisp" "analysis/ch35-measuring.lisp"
  "analysis/ch36-space.lisp" "analysis/cap-define-algorithm.lisp"
+ "structures/ch37-adt.lisp" "structures/ch38-arrays.lisp"
+ "structures/ch39-lists.lisp" "structures/ch40-deques.lisp"
  "solutions/ch01.lisp" "solutions/ch02.lisp" "solutions/ch03.lisp"
  "solutions/ch04.lisp" "solutions/ch05.lisp" "solutions/ch06.lisp"
  "solutions/ch07.lisp" "solutions/ch08.lisp" "solutions/ch09.lisp"
@@ -28,4 +30,5 @@
  "solutions/ch28.lisp" "solutions/ch29.lisp" "solutions/ch30.lisp"
  "solutions/ch31.lisp" "solutions/ch32.lisp" "solutions/ch33.lisp"
  "solutions/ch34.lisp" "solutions/ch35.lisp" "solutions/ch36.lisp"
- "solutions/cap3.lisp")
+ "solutions/cap3.lisp" "solutions/ch37.lisp" "solutions/ch38.lisp"
+ "solutions/ch39.lisp" "solutions/ch40.lisp")

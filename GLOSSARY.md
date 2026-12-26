@@ -205,3 +205,11 @@
 **Decision tree.** The branching structure of a comparison-based algorithm for one input size (Ch. 34).
 **Las Vegas / Monte Carlo.** Randomized algorithms with random running time / possibly wrong answers (Ch. 33).
 **Median absolute deviation.** The median distance from the median; a robust measure of spread (Ch. 35).
+**Abstract data type.** Operations and the laws relating them, independent of representation (Ch. 37).
+**Abstraction function.** Maps a concrete representation state to the abstract value it stands for (Ch. 37).
+**Circular buffer.** An array used as a ring, indexing modulo its capacity (Ch. 40).
+**Deque.** A queue open at both ends (Ch. 40).
+**Fill pointer.** The active length of a Common Lisp vector, possibly below its capacity (Ch. 38).
+**Prefix sums.** Running totals that answer static range-sum queries in constant time (Ch. 38).
+**Representation invariant.** The condition every legal concrete state satisfies (Ch. 37).
+**Sentinel.** A dummy node that removes special cases at the ends of a linked structure (Ch. 39).

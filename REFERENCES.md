@@ -91,3 +91,7 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Kalibera, T., and Jones, R. "Rigorous benchmarking in reasonable time." *ISMM*, 2013.
 * Motwani, R., and Raghavan, P. *Randomized Algorithms.* Cambridge University Press, 1995.
 * Mytkowicz, T., Diwan, A., Hauswirth, M., and Sweeney, P. F. "Producing wrong data without doing anything obviously wrong!" *ASPLOS*, 2009.
+* Brent, R. P. "An improved Monte Carlo factorization algorithm." *BIT* 20, 1980.
+* Claessen, K., and Hughes, J. "QuickCheck: a lightweight tool for random testing of Haskell programs." *ICFP*, 2000.
+* Hoare, C. A. R. "Proof of correctness of data representations." *Acta Informatica* 1, 1972.
+* Liskov, B., and Zilles, S. "Programming with abstract data types." *ACM SIGPLAN Notices* 9(4), 1974.

@@ -4792,3 +4792,139 @@ None of these solutions is run code: they are decisions and sketches, and they s
       (check (equal (coerce v 'list) (iota-list 6)))
       (check (= cost (insertion-sort-comparisons input))))))
 ```
+
+## Chapter 37
+
+**37.1** A new queue is empty. Removing from an empty queue reports emptiness. If a queue is empty, add x then remove yields x and an empty queue. If q is not empty, removing after adding x yields the same element as removing from q, and leaves what that removal leaves, with x added.
+
+**37.2**
+
+```lisp
+;;; [tested] solutions/ch37.lisp
+(in-package :cs)
+
+(defun make-clearing-set-subject ()
+  "Wrong: :REMOVE empties the whole set."
+  (let ((items '()))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (ecase name
+          (:add (pushnew x items) nil)
+          (:remove (setf items '()) nil)
+          (:member (and (member x items) t))
+          (:size (length items)))))))
+
+(deftest test-solution-37-2
+  (flet ((fails-p (operations)
+           (first-disagreement operations #'make-clearing-set-subject #'set-model-step '())))
+    (let ((small (shrink-operations
+                  (random-operations (make-rng 2) 300 '(:add :remove :member :size) 4)
+                  #'fails-p)))
+      (check (fails-p small))
+      (check (= (length small) 3)))))
+```
+
+**37.3** A representation can behave correctly on every sequence up to length k and differ on the next, for example one that fails when it first holds k+1 elements. Equivalence over all sequences needs an argument such as induction.
+
+## Chapter 38
+
+**38.1** All 1000.
+
+**38.2** Keep d of length n+1. Adding x to [i, j) is `d[i] += x`, `d[j] −= x`. The values are the running sums of d.
+
+**38.3** Let best-ending-here be e_k = max(a_k, e_{k−1} + a_k): a block ending at k is either a_k alone or extends a block ending at k−1. The answer is the largest e_k.
+
+```lisp
+;;; [tested] solutions/ch38.lisp
+(in-package :cs)
+
+(defun max-block-sum (list)
+  (loop for x in list
+        for here = x then (max x (+ here x))
+        maximize here))
+
+(deftest test-solution-38-3
+  (let ((rng (make-rng 41)))
+    (dotimes (trial 200)
+      (let ((list (loop repeat (1+ (random-below rng 12))
+                        collect (- (random-below rng 21) 10))))
+        (check (= (max-block-sum list)
+                  (loop for tail on list
+                        maximize (loop for x in tail
+                                       sum x into s
+                                       maximize s))))))))
+```
+
+## Chapter 39
+
+**39.1** The predecessor's link must change and cannot be reached from the cell. For a non-last cell one can copy the successor into it; the last has none.
+
+**39.2 and 39.3**
+
+```lisp
+;;; [tested] solutions/ch39.lisp
+(in-package :cs)
+
+(defun relink-merge (a b)
+  (let* ((head (list nil))
+         (tail head))
+    (loop while (and a b)
+          do (if (< (first b) (first a))          ; ties come from A: stable
+                 (setf (cdr tail) b b (cdr b))
+                 (setf (cdr tail) a a (cdr a)))
+             (setf tail (cdr tail)))
+    (setf (cdr tail) (or a b))
+    (cdr head)))
+
+(defun middle-tail (list)
+  "The tail of LIST starting at index floor(n/2)."
+  (loop with slow = list
+        for fast = list then (cddr fast)
+        while (and fast (cdr fast))
+        do (setf slow (cdr slow))
+        finally (return slow)))
+
+(deftest test-solutions-39
+  (check (equal (relink-merge (list 1 4 6) (list 2 3 7 8)) '(1 2 3 4 6 7 8)))
+  (check (equal (relink-merge '() (list 1)) '(1)))
+  (loop for n to 20
+        do (let ((list (iota-list n)))
+             (check (eq (middle-tail list) (nthcdr (floor n 2) list))))))
+```
+
+## Chapter 40
+
+**40.1 and 40.2** Each entry of the minimum stack stores the minimum of itself and everything below it.
+
+```lisp
+;;; [tested] solutions/ch40.lisp
+(in-package :cs)
+
+(defun evaluate-postfix (tokens)
+  (let ((stack '()))
+    (dolist (token tokens)
+      (if (numberp token)
+          (push token stack)
+          (let ((b (pop stack))
+                (a (pop stack)))
+            (assert (and a b))
+            (push (ecase token (+ (+ a b)) (- (- a b)) (* (* a b))) stack))))
+    (assert (= (length stack) 1))
+    (first stack)))
+
+(defun min-push (x stack)
+  (cons (cons x (if stack (min x (cdr (first stack))) x)) stack))
+
+(deftest test-solutions-40
+  (check (= (evaluate-postfix '(2 3 4 * + 5 -)) 9))
+  (check (handler-case (progn (evaluate-postfix '(1 +)) nil) (error () t)))
+  (let ((stack '())
+        (values '(5 7 3 9 1)))
+    (loop for x in values
+          for n from 1
+          do (setf stack (min-push x stack))
+             (check (= (cdr (first stack)) (reduce #'min (subseq values 0 n)))))
+    (check (= (cdr (second stack)) 3))))
+```
+
+**40.3** Use the idea of 40.2 on both stacks: each entry records the maximum at or below it. The queue's maximum is the larger of the two tops. Transferring the in-stack to the out-stack recomputes the records, and each element is transferred once, so operations are O(1) amortized.
