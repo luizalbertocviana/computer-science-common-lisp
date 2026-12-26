@@ -24,6 +24,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # Mermaid configuration file (same directory as this script)
 MERMAID_CONFIG="$SCRIPT_DIR/mermaid-config.json"
 
+# lua filters file
+LUA_FILTER="$SCRIPT_DIR/typst-layout.lua"
+
 # ------------------------------------------------------------
 # Fonts (can be overridden through environment variables)
 # ------------------------------------------------------------
@@ -148,6 +151,7 @@ echo "Generating PDF..."
 pandoc \
     --from=gfm+tex_math_dollars \
     --to=typst \
+    --lua-filter="$LUA_FILTER" \
     --pdf-engine=typst \
     --standalone \
     --resource-path="$INPUT_DIR:$SVG_DIR" \
