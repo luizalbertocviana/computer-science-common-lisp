@@ -67,6 +67,13 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 46 | Red-Black Trees | done | verified | same exhaustive scheme; deletion has tests but no full proof | 3 exercises; 46.1, 46.2 tested |
 | 47 | B-Trees and B+ Trees | done | verified | exhaustive, random and draining deletes; read-only B+ range scan | 3 exercises; tested |
 | 48 | Tries | done | verified | model test over all short words on two letters | 3 exercises; 48.2, 48.3 tested |
+| 49 | Disjoint-Set Union | done | verified | against label arrays; depth bounds | 3 exercises; tested |
+| 50 | Segment and Fenwick Trees | done | verified | brute force, including a non-commutative operation | 3 exercises; tested |
+| 51 | Skip Lists | done | verified | model test; level validator | 3 exercises; 51.2 tested |
+| 52 | Graph Representations | done | verified | round trips on random graphs | 3 exercises; 52.2, 52.3 tested |
+| 53 | Bloom Filters and Sketches | done | verified | guarantees exact; accuracy on fixed inputs only | 3 exercises; 53.2, 53.3 tested |
+| 54 | Persistent Structures (HAMT) | done | verified | every old version re-read; bad hashes | 3 exercises; tested |
+| Cap IV | define-adt | done | verified | contracts, law hook, declaration errors | 2 exercises; B.1 tested |
 
 ## Quality log
 
@@ -106,9 +113,11 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapters 45-48: 30 mutants, 1 survivor. Also test draining a structure to empty.
 
+* Part IV finished: 118 mutants. The build now takes about 3 minutes and must be run as its own command; run mutants in two batches (ch37-48, then ch49-54 and cap-define).
+
 ## Next exact task
 
-**Chapter 49: Disjoint-Set Union**, then 50-54 and the `define-adt` capstone, which completes Part IV. Check titles in TABLE_OF_CONTENTS.md. Reuse `first-disagreement`, `make-rng`, `chain-table` hashing ideas (54 is persistent structures, HAMT). Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
+**Part V, Chapter 55: Linear and Binary Search**, then 56-64, in a new `code/algorithms/` folder (add it to `tools/check-duplicates.lisp` and give it a mutation runner). Much of Part V overlaps code already written (binary search, insertion sort, quicksort counts, heaps, lower bounds): refer back and add only what is new. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
 
 Lessons from Chapters 21-26: (1) never call `check` while `*failures*` is rebound; (2) a test that passes under `load` may fail after `compile-file`, and the ASDF mode is stricter still: run all three modes after every change; (3) test both outcomes of anything that reports success or failure; (4) a new test can duplicate the text a mutant targets and make it INVALID, so rerun the sweep after editing tests; (5) do not put deliberately wrong code in a `[tested]` block unless it only misbehaves when called; (6) a generator or helper needs its own check that it varies (a coverage count per construct, not one count); (7) a compiler macro defined in a file also runs on later calls in that file; (8) probe before explaining: a first explanation was wrong twice; (9) **test helpers are code and have bugs**: a helper that catches a broad class of conditions (`condition-signaled`) broke when a later chapter used it in a new way; (10) every fragment of Markdown that ends in a code block must end with its closing fence, or the next fragment is swallowed; (11) **a property test of a function that has a compiler macro tests the macro, not the function, when the call has a constant argument**: call the function through a non-constant or call the internal entry point directly; (12) **test your own reader or macro function, not the standard one you meant to imitate**; (13) never state the cause of a difference before minimizing the case; (14) a mutation runner that loads a preloaded core and runs only the new chapter's tests takes about 15 s per mutant (10 per command), against about 60 s with `tools/mutate.lisp`, and gives the same verdicts; its list is stored in the standard `tools/mutants/chN.sexp` format; a mutant that makes the tests loop or crash is detected, but only by the timeout, so it deserves a look. Run mutants with `tools/mutate.lisp`: about 30 s each, at most 8 per command (the limit of one command is 300 s). `tools/build.sh` runs load, compile and ASDF modes, about 2 minutes.
 

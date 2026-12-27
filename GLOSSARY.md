@@ -224,3 +224,11 @@
 **Red-black tree.** A search tree balanced by node colours and equal black height (Ch. 46).
 **Rotation.** A local restructuring that preserves in-order sequence (Ch. 45).
 **Trie.** A tree with character-labelled edges that shares common prefixes (Ch. 48).
+**Bloom filter.** A bit array for set membership with false positives but no false negatives (Ch. 53).
+**Fenwick tree.** An array of block sums supporting updates and prefix sums in logarithmic time (Ch. 50).
+**HAMT.** A trie over hash bits with bitmap-compressed branches (Ch. 54).
+**Monoid.** A set with an associative operation and an identity (Ch. 50).
+**Persistent structure.** One whose old versions stay usable after updates (Ch. 54).
+**Segment tree.** A tree of combined blocks for range queries under updates (Ch. 50).
+**Skip list.** Layered sorted linked lists with random levels (Ch. 51).
+**Union-find.** A structure maintaining a partition under merging (Ch. 49).

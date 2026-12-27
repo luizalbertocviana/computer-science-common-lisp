@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 31 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 48** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 32 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 54** and the Part II, III and IV capstones (Parts I to IV written). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -26424,6 +26424,1331 @@ A trie spends one node per distinct prefix and answers prefix questions in time 
 
 ---
 
+# Chapter 49: Disjoint-Set Union
+
+## 49.1 Learning objectives
+
+After this chapter you can: maintain a partition under merging; apply union by size and path compression; and prove the height bound.
+
+## 49.2 Motivation
+
+"Are these two machines connected?" asked while cables keep being added. Searching the network each time repeats work.
+
+## 49.3 Intuition
+
+Clubs that merge. Each member points to someone senior; following the pointers reaches the president, and two members share a club when they reach the same one.
+
+## 49.4 Formal definitions
+
+A **disjoint-set union** (union-find) maintains a partition of {0, …, n−1} with `find(x)`, returning a representative of x's block, and `union(x, y)`, merging two blocks. Two elements are in one block exactly when their representatives are equal.
+
+## 49.5 Mathematical foundations: union by size
+
+Always hang the smaller tree under the larger. An element's depth grows only when its block is at least doubled, so depth never exceeds ⌊log₂n⌋. ∎
+
+## 49.6 How it works: path compression
+
+While walking to the root, shorten the path. **Path halving** points every other node at its grandparent. It changes no block, only the shape.
+
+## 49.7 Pseudocode
+
+```text
+find(x):  while parent[x] ≠ x: parent[x] ← parent[parent[x]] ; x ← parent[x]
+union(x, y):  a ← find(x), b ← find(y); if a ≠ b: hang smaller under larger
+```
+
+## 49.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch49-dsu.lisp
+(in-package :cs)
+
+(defstruct (dsu (:constructor %make-dsu (parent size blocks)))
+  parent size blocks)
+
+(defun make-dsu (n)
+  (%make-dsu (coerce (loop for i below n collect i) 'vector)
+             (make-array n :initial-element 1)
+             n))
+
+(defun dsu-find (d x)
+  (let ((parent (dsu-parent d)))
+    (loop until (= (svref parent x) x)
+          do (setf (svref parent x) (svref parent (svref parent x))
+                   x (svref parent x)))
+    x))
+
+(defun dsu-union (d x y)
+  "Merge the blocks of X and Y; return true if they were different."
+  (let ((a (dsu-find d x))
+        (b (dsu-find d y)))
+    (unless (= a b)
+      (when (< (svref (dsu-size d) a) (svref (dsu-size d) b))
+        (rotatef a b))
+      (setf (svref (dsu-parent d) b) a)
+      (incf (svref (dsu-size d) a) (svref (dsu-size d) b))
+      (decf (dsu-blocks d))
+      t)))
+
+(defun dsu-depth (d x)
+  "Links from X to its root, without compressing."
+  (loop for i = x then (svref (dsu-parent d) i)
+        until (= (svref (dsu-parent d) i) i)
+        count t))
+
+(deftest test-dsu-against-labels
+  (let ((rng (make-rng 49)))
+    (dotimes (trial 200)
+      (let ((d (make-dsu 12))
+            (label (coerce (loop for i below 12 collect i) 'vector)))
+        (dotimes (step 20)
+          (let* ((x (random-below rng 12))
+                 (y (random-below rng 12))
+                 (lx (svref label x))
+                 (ly (svref label y)))
+            (check (eq (dsu-union d x y) (/= lx ly)))
+            (setf label (substitute lx ly label))
+            (check (= (dsu-blocks d) (length (remove-duplicates label))))
+            (dotimes (i 12)
+              (dotimes (j 12)
+                (check (eq (= (dsu-find d i) (dsu-find d j))
+                           (= (svref label i) (svref label j))))))))))))
+
+(deftest test-dsu-union-by-size
+  ;; Always passing the new singleton first builds a chain unless sizes are compared.
+  (let ((d (make-dsu 100)))
+    (dotimes (i 99)
+      (dsu-union d (1+ i) i))
+    (check (= (loop for i below 100 maximize (dsu-depth d i)) 1))))
+
+(deftest test-dsu-depth
+  (let ((d (make-dsu 1024)))
+    ;; Merge equal-sized blocks: the worst case for depth.
+    (loop for width = 1 then (* 2 width)
+          while (< width 1024)
+          do (loop for start below 1024 by (* 2 width)
+                   do (dsu-union d start (+ start width))))
+    (let ((deepest (loop for i below 1024 maximize (dsu-depth d i))))
+      (check (<= deepest 10))
+      (check (> deepest 1))
+      (dotimes (i 1024) (dsu-find d i))
+      (check (< (loop for i below 1024 sum (dsu-depth d i))
+                (* 2 1024))))))
+```
+
+## 49.9 Correctness
+
+`find` only replaces a parent by a grandparent, an ancestor, so the set of elements under each root is unchanged. `union` links two roots, merging exactly those two sets. ∎
+
+## 49.10 Complexity analysis
+
+With both techniques, m operations on n elements take O(m·α(n)) time, where α is the inverse Ackermann function, at most 4 for any practical n. This is Tarjan's theorem, quoted here and not proved. Union by size alone gives O(log n) per operation.
+
+## 49.11 Practical applications
+
+Kruskal's minimum spanning tree (Chapter 81), connected components, image region labelling, type unification.
+
+## 49.12 Alternatives and comparisons
+
+A label array answers queries in O(1) but relabels in O(n) per merge. DSU cannot efficiently **split** blocks; dynamic connectivity with deletions needs different structures.
+
+## 49.13 Common mistakes
+
+* Linking the elements themselves instead of their roots.
+* Reading `size` at a non-root, where it is stale.
+* Comparing parents rather than finds.
+
+## 49.14 Macro Verdict
+
+**No macro.**
+
+## 49.15 Exercises
+
+1. *(Beginner)* How many successful unions turn n singletons into one block?
+2. *(Intermediate)* Detect whether an undirected edge list contains a cycle.
+3. *(Advanced)* Track the size of the largest block in O(1) per union.
+
+## 49.16 Further reading
+
+Galler and Fisher, "An improved equivalence algorithm" (1964). Tarjan, "Efficiency of a good but not linear set union algorithm" (1975).
+
+## 49.17 Chapter summary
+
+Trees of parent links, kept shallow by size and compression, answer connectivity almost in constant time.
+
+---
+
+# Chapter 50: Segment and Fenwick Trees
+
+## 50.1 Learning objectives
+
+After this chapter you can: answer range queries while elements change; say which algebraic property each structure needs; and search a Fenwick tree by rank.
+
+## 50.2 Motivation
+
+Prefix sums (Chapter 38) answer queries instantly but cost Θ(n) per update. We want both in O(log n).
+
+## 50.3 Intuition
+
+A tournament bracket of subtotals: change one score and only the matches above it need recomputing.
+
+## 50.4 Formal definitions
+
+A **monoid** is a set with an associative operation and an identity element. A **segment tree** stores, at each internal node, the combination of its children. A **Fenwick** (binary indexed) tree stores in cell i (from 1) the sum of the block of length `lowbit(i)` ending at i, where lowbit(i) is the value of the lowest 1 bit.
+
+## 50.5 Mathematical foundations
+
+In two's complement, `(logand i (- i))` is lowbit(i). Removing low bits one at a time splits [1, i] into at most ⌊log₂i⌋+1 blocks. Differences of prefixes need **inverses**; a segment tree needs only associativity, so it also handles max, gcd or concatenation.
+
+## 50.6 How it works
+
+The iterative segment tree puts the n leaves at positions n…2n−1. A query walks both ends upward, collecting whole nodes. Because the operation may not commute, pieces from the left and right ends are accumulated **separately**.
+
+## 50.7 Pseudocode
+
+```text
+query(l, r):  A ← e ; B ← e ; l += n ; r += n
+  while l < r:
+    if l odd: A ← A·t[l] ; l++
+    if r odd: r−− ; B ← t[r]·B
+    l ← l/2 ; r ← r/2
+  return A·B
+```
+
+## 50.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch50-range.lisp
+(in-package :cs)
+
+(defstruct (segtree (:constructor %make-segtree (n combine identity nodes)))
+  n combine identity nodes)
+
+(defun make-segtree (values combine identity)
+  (let* ((n (length values))
+         (nodes (make-array (max 1 (* 2 n)) :initial-element identity)))
+    (replace nodes (coerce values 'vector) :start1 n)
+    (loop for i from (1- n) downto 1
+          do (setf (svref nodes i)
+                   (funcall combine (svref nodes (* 2 i)) (svref nodes (1+ (* 2 i))))))
+    (%make-segtree n combine identity nodes)))
+
+(defun segtree-set (tree index value)
+  (assert (< -1 index (segtree-n tree)))
+  (let ((nodes (segtree-nodes tree))
+        (i (+ index (segtree-n tree))))
+    (setf (svref nodes i) value)
+    (loop while (> i 1)
+          do (setf i (floor i 2))
+             (setf (svref nodes i)
+                   (funcall (segtree-combine tree)
+                            (svref nodes (* 2 i)) (svref nodes (1+ (* 2 i))))))))
+
+(defun segtree-query (tree start end)
+  "Combination of the elements in [START, END), in order."
+  (assert (<= 0 start end (segtree-n tree)))
+  (let ((f (segtree-combine tree))
+        (nodes (segtree-nodes tree))
+        (left (segtree-identity tree))
+        (right (segtree-identity tree)))
+    (loop for l = (+ start (segtree-n tree)) then (floor l 2)
+          for r = (+ end (segtree-n tree)) then (floor r 2)
+          while (< l r)
+          do (when (oddp l)
+               (setf left (funcall f left (svref nodes l)))
+               (incf l))
+             (when (oddp r)
+               (decf r)
+               (setf right (funcall f (svref nodes r) right))))
+    (funcall f left right)))
+
+(defun lowbit (i) (logand i (- i)))
+
+(defun make-fenwick (n)
+  (make-array (1+ n) :initial-element 0))
+
+(defun fenwick-add (tree index delta)
+  "Add DELTA to the element at INDEX (from 0)."
+  (assert (< -1 index (1- (length tree))))
+  (loop for i = (1+ index) then (+ i (lowbit i))
+        while (< i (length tree))
+        do (incf (svref tree i) delta)))
+
+(defun fenwick-prefix (tree end)
+  "Sum of the elements in [0, END)."
+  (loop for i = end then (- i (lowbit i))
+        while (plusp i)
+        sum (svref tree i)))
+
+(defun fenwick-search (tree target)
+  "With non-negative elements and TARGET >= 1, the smallest index whose inclusive
+prefix sum reaches TARGET, or the length if none does."
+  (let ((position 0)
+        (remaining target))
+    (loop for step = (ash 1 (1- (integer-length (1- (length tree))))) then (floor step 2)
+          while (plusp step)
+          do (let ((next (+ position step)))
+               (when (and (< next (length tree)) (< (svref tree next) remaining))
+                 (setf position next)
+                 (decf remaining (svref tree next)))))
+    position))
+```
+
+### Tests
+
+```lisp
+;;; [tested] structures/ch50-range.lisp
+(deftest test-segtree-noncommutative
+  (flet ((join (a b) (concatenate 'string a b)))
+    (let ((rng (make-rng 50)))
+      (loop for n from 0 to 13
+            do (let* ((model (make-array n :initial-element "a"))
+                      (tree (make-segtree model #'join "")))
+                 (dotimes (step 30)
+                   (when (plusp n)
+                     (let ((i (random-below rng n))
+                           (s (string (code-char (+ 97 (random-below rng 26))))))
+                       (setf (aref model i) s)
+                       (segtree-set tree i s)))
+                   (loop for a to n
+                         do (loop for b from a to n
+                                  do (check (string= (segtree-query tree a b)
+                                                     (reduce #'join (subseq model a b)
+                                                             :initial-value "")))))))))))
+
+(deftest test-fenwick
+  (let ((rng (make-rng 51)))
+    (loop for n from 1 to 20
+          do (let ((tree (make-fenwick n))
+                   (model (make-array n :initial-element 0)))
+               (dotimes (step 60)
+                 (let* ((i (random-below rng n))
+                        (new (random-below rng 4)))
+                   (fenwick-add tree i (- new (aref model i)))
+                   (setf (aref model i) new))
+                 (loop for end to n
+                       do (check (= (fenwick-prefix tree end)
+                                    (reduce #'+ model :end end))))
+                 (let ((target (1+ (random-below rng 40))))
+                   (check (= (fenwick-search tree target)
+                             (or (loop for x across model
+                                       for i from 0
+                                       sum x into s
+                                       when (>= s target) return i)
+                                 n)))))))))
+```
+
+## 50.9 Correctness
+
+**Segment query:** at each level, an odd l is a right child whose parent covers elements before the range, so the node is taken alone and l moves past it; symmetrically for r. `left` grows rightwards and `right` leftwards, preserving element order. **Fenwick prefix:** the blocks visited are disjoint and cover [1, end]. ∎
+
+## 50.10 Complexity analysis
+
+| | Build | Update | Query | Space |
+|---|---|---|---|---|
+| Segment tree | Θ(n) | O(log n) | O(log n) | 2n |
+| Fenwick | O(n log n) by repeated add | O(log n) | O(log n) | n+1 |
+
+## 50.11 Practical applications
+
+Live leaderboards, order statistics over changing frequencies, range minima.
+
+## 50.12 Alternatives and comparisons
+
+Fenwick is smaller and shorter; segment trees are more general and support **lazy propagation** for range updates (not covered). For static idempotent queries such as minimum, a sparse table answers in O(1).
+
+## 50.13 Common mistakes
+
+* Assuming the operation commutes.
+* Mixing 0-based and 1-based Fenwick indices.
+* Passing a new value to `fenwick-add`, which expects a difference.
+
+## 50.14 Macro Verdict
+
+**No macro.** The operation and identity are arguments.
+
+## 50.15 Exercises
+
+1. *(Beginner)* Which cells does adding at index 4 (from 0) touch for n = 16?
+2. *(Intermediate)* Count inversions of a permutation in O(n log n) with a Fenwick tree.
+3. *(Advanced)* Find the maximum-sum contiguous block under updates with a segment tree.
+
+## 50.16 Further reading
+
+Fenwick, "A new data structure for cumulative frequency tables" (1994). Bentley, "Algorithms for Klee's rectangle problems" (1977).
+
+## 50.17 Chapter summary
+
+Store combined blocks, and updates and queries each touch a logarithmic number of them.
+
+---
+
+# Chapter 51: Skip Lists
+
+## 51.1 Learning objectives
+
+After this chapter you can: build an ordered set from layered linked lists; explain the role of randomness; and compare it with balanced trees.
+
+## 51.2 Motivation
+
+Balanced trees need careful restructuring. A skip list gets logarithmic expected time with nothing but list splicing.
+
+## 51.3 Intuition
+
+A train line with local and express services. Ride the express as far as possible, then drop to a slower line.
+
+## 51.4 Formal definitions
+
+A **skip list** is a sorted linked list in which each node also appears in some higher lists. A node's **level** is chosen at random on insertion: level k with probability 2^−k (capped).
+
+## 51.5 Mathematical foundations
+
+About n/2^{k−1} nodes reach level k, so the top occupied level is about log₂n. Followed backwards, a search path climbs with probability ½ at each step, so climbing each level takes 2 steps in expectation: O(log n) in all. This expectation is over **our coin tosses**, for every sequence of operations (Chapter 33).
+
+## 51.6 How it works
+
+Search from the top-left. Move right while the next key is smaller, else move down. Remember the last node on each level: those are the links to change.
+
+## 51.7 Pseudocode
+
+```text
+predecessors(key):  x ← head
+  for level from top down:
+    while next(x, level) < key: x ← next(x, level)
+    update[level] ← x
+```
+
+## 51.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch51-skiplist.lisp
+(in-package :cs)
+
+(defconstant +skip-levels+ 16)
+
+(defstruct (skip-node (:constructor make-skip-node (key next)))
+  key next)                                ; NEXT: one successor per level
+
+(defmethod print-object ((node skip-node) stream)
+  (print-unreadable-object (node stream :type t)
+    (prin1 (skip-node-key node) stream)))
+
+(defstruct (skip-list (:constructor %make-skip-list (rng head)))
+  rng head)
+
+(defun make-skip-list (rng)
+  (%make-skip-list rng (make-skip-node nil (make-array +skip-levels+ :initial-element nil))))
+
+(defun skip-predecessors (s key)
+  "For each level, the last node whose key is below KEY."
+  (let ((update (make-array +skip-levels+))
+        (x (skip-list-head s)))
+    (loop for level from (1- +skip-levels+) downto 0
+          do (loop for next = (svref (skip-node-next x) level)
+                   while (and next (< (skip-node-key next) key))
+                   do (setf x next))
+             (setf (svref update level) x))
+    update))
+
+(defun skip-after (update key)
+  "The node holding KEY, given its predecessors, or NIL."
+  (let ((node (svref (skip-node-next (svref update 0)) 0)))
+    (and node (= (skip-node-key node) key) node)))
+
+(defun skip-member-p (s key)
+  (and (skip-after (skip-predecessors s key) key) t))
+
+(defun random-level (rng)
+  (let ((level 1))
+    (loop while (and (< level +skip-levels+) (= (random-below rng 2) 1))
+          do (incf level))
+    level))
+
+(defun skip-insert (s key)
+  (let ((update (skip-predecessors s key)))
+    (unless (skip-after update key)
+      (let* ((level (random-level (skip-list-rng s)))
+             (node (make-skip-node key (make-array level))))
+        (dotimes (i level)
+          (setf (svref (skip-node-next node) i) (svref (skip-node-next (svref update i)) i)
+                (svref (skip-node-next (svref update i)) i) node))))))
+
+(defun skip-delete (s key)
+  (let* ((update (skip-predecessors s key))
+         (node (skip-after update key)))
+    (when node
+      (dotimes (i (length (skip-node-next node)))
+        (setf (svref (skip-node-next (svref update i)) i)
+              (svref (skip-node-next node) i))))))
+
+(defun skip-level-nodes (s level)
+  (loop for x = (svref (skip-node-next (skip-list-head s)) level)
+          then (svref (skip-node-next x) level)
+        while x collect x))
+
+(defun skip-keys (s)
+  (mapcar #'skip-node-key (skip-level-nodes s 0)))
+
+(defun skip-valid-p (s)
+  "Level 0 is increasing, and level i lists exactly the nodes taller than i."
+  (let ((all (skip-level-nodes s 0)))
+    (and (strictly-increasing-p (mapcar #'skip-node-key all))
+         (loop for i from 1 below +skip-levels+
+               always (equal (skip-level-nodes s i)
+                             (remove-if-not (lambda (x) (> (length (skip-node-next x)) i))
+                                            all))))))
+
+(defun make-skip-subject ()
+  (let ((s (make-skip-list (make-rng 510))))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:insert (skip-insert s x) nil)
+                 (:delete (skip-delete s x) nil)
+                 (:member (skip-member-p s x))
+                 (:keys (skip-keys s)))
+          (assert (skip-valid-p s)))))))
+
+(deftest test-skip-list
+  (let ((rng (make-rng 52)))
+    (dotimes (trial 100)
+      (check (not (first-disagreement
+                   (random-operations rng 150 '(:insert :insert :delete :member :keys) 40)
+                   #'make-skip-subject #'bst-model-step '()))))))
+
+(deftest test-skip-validator-and-levels
+  (let ((s (make-skip-list (make-rng 7))))
+    (dotimes (i 4000) (skip-insert s i))
+    (check (skip-valid-p s))
+    ;; Roughly half the nodes reach level 2 and a quarter level 3.
+    (check (< 1800 (length (skip-level-nodes s 1)) 2200))
+    (check (< 850 (length (skip-level-nodes s 2)) 1150))
+    ;; Unlink one node from level 1 only: the validator must notice.
+    (let ((head (skip-node-next (skip-list-head s))))
+      (setf (svref head 1) (svref (skip-node-next (svref head 1)) 1)))
+    (check (not (skip-valid-p s)))))
+```
+
+## 51.9 Correctness
+
+Every level is a sorted sublist of the one below. Insertion splices a node into levels 0…k−1 directly after its predecessors, preserving this; deletion removes it from all of its levels. A search only moves past smaller keys, so it cannot skip the target. ∎
+
+## 51.10 Complexity analysis
+
+Expected O(log n) search, insert and delete; worst case O(n). Expected pointers per node: 2. With a cap of 16 levels the logarithmic behaviour degrades well beyond about 2¹⁶ elements.
+
+## 51.11 Practical applications
+
+In-memory ordered indexes, including in some databases; concurrent ordered maps, since updates are local.
+
+## 51.12 Alternatives and comparisons
+
+Balanced trees (Chapters 45, 46) give worst-case bounds. Skip lists are simpler to write and to make concurrent.
+
+## 51.13 Common mistakes
+
+* Re-drawing a node's level later.
+* Using an input-dependent "random" level, which an adversary can exploit.
+* Forgetting to splice on every level of the node.
+
+## 51.14 Macro Verdict
+
+**No macro.**
+
+## 51.15 Exercises
+
+1. *(Beginner)* What happens if every node gets level 1?
+2. *(Intermediate)* List the keys in [low, high] in expected O(log n + k).
+3. *(Advanced)* How would you support "the i-th smallest key"?
+
+## 51.16 Further reading
+
+Pugh, "Skip lists: a probabilistic alternative to balanced trees" (1990).
+
+## 51.17 Chapter summary
+
+Random express lanes give expected logarithmic search with only list operations.
+
+---
+
+# Chapter 52: Graph Representations
+
+## 52.1 Learning objectives
+
+After this chapter you can: define directed and undirected graphs; store one as an edge list, adjacency lists or a matrix; convert between them; and choose by the operations you need.
+
+## 52.2 Motivation
+
+Roads, links, dependencies and friendships are all graphs. The representation fixes the cost of every algorithm in Part VII.
+
+## 52.3 Intuition
+
+The same map can be a list of roads, a signpost at each town, or a table with a row and column per town.
+
+## 52.4 Formal definitions
+
+A **directed graph** G = (V, E) has vertices V and edges E ⊆ V×V. In an **undirected** graph edges are unordered pairs. Here V = {0, …, n−1} and there are no parallel edges or self-loops. The **degree** of a vertex is the number of edges at it (in a digraph, **out-degree** and **in-degree**).
+
+## 52.5 Mathematical foundations
+
+**Handshake lemma:** in an undirected graph the degrees sum to 2|E|, since each edge is counted at both ends. A simple graph has at most n(n−1)/2 edges. It is **sparse** when |E| is far below that and **dense** when comparable.
+
+## 52.6 How it works
+
+Adjacency lists give each vertex its neighbours. A matrix holds a bit for every ordered pair.
+
+## 52.7 Pseudocode
+
+```text
+lists-from-edges(n, E):
+  A ← n empty lists
+  for (u,v) in E: add v to A[u] ; if undirected: add u to A[v]
+```
+
+## 52.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch52-graphs.lisp
+(in-package :cs)
+
+(defun gr-from-edges (n edges &key directed)
+  "Adjacency lists, each sorted and without duplicates."
+  (let ((adjacency (make-array n :initial-element '())))
+    (loop for (u v) in edges
+          do (assert (and (< -1 u n) (< -1 v n) (/= u v)))
+             (pushnew v (svref adjacency u))
+             (unless directed
+               (pushnew u (svref adjacency v))))
+    (dotimes (i n adjacency)
+      (setf (svref adjacency i) (sort (svref adjacency i) #'<)))))
+
+(defun gr-edges (adjacency &key directed)
+  "Each edge once, in lexicographic order; undirected edges as (u v) with u < v."
+  (loop for u below (length adjacency)
+        nconc (loop for v in (svref adjacency u)
+                    when (or directed (< u v)) collect (list u v))))
+
+(defun gr-matrix (adjacency)
+  (let* ((n (length adjacency))
+         (m (make-array (list n n) :element-type 'bit :initial-element 0)))
+    (dotimes (u n m)
+      (dolist (v (svref adjacency u))
+        (setf (bit m u v) 1)))))
+
+(defun gr-from-matrix (m)
+  (let* ((n (array-dimension m 0))
+         (adjacency (make-array n :initial-element '())))
+    (dotimes (u n adjacency)
+      (setf (svref adjacency u)
+            (loop for v below n when (= (bit m u v) 1) collect v)))))
+
+(defun gr-transpose (adjacency)
+  "Reverse every edge of a digraph, in O(V + E)."
+  (let ((result (make-array (length adjacency) :initial-element '())))
+    (loop for u from (1- (length adjacency)) downto 0
+          do (dolist (v (svref adjacency u))
+               (push u (svref result v))))
+    result))
+
+(defun random-edges (rng n count)
+  (if (< n 2)
+      '()
+      (loop repeat count
+            for u = (random-below rng n)
+            for v = (mod (+ u 1 (random-below rng (1- n))) n)
+            collect (list u v))))
+
+(deftest test-graph-representations
+  (let ((rng (make-rng 520)))
+    (dotimes (trial 300)
+      (let* ((n (random-below rng 9))
+             (edges (random-edges rng n (random-below rng 15))))
+        (dolist (directed '(nil t))
+          (let* ((a (gr-from-edges n edges :directed directed))
+                 (listed (gr-edges a :directed directed))
+                 (matrix (gr-matrix a)))
+            (check (equalp (gr-from-edges n listed :directed directed) a))
+            (check (equalp (gr-from-matrix matrix) a))
+            (dolist (edge edges)
+              (check (= (bit matrix (first edge) (second edge)) 1)))
+            (if directed
+                (progn
+                  (check (equalp (gr-transpose (gr-transpose a)) a))
+                  (check (equalp (gr-transpose a)
+                                 (gr-from-edges n (mapcar #'reverse listed) :directed t))))
+                (progn
+                  (check (equalp (gr-transpose a) a))
+                  (check (= (loop for l across a sum (length l))
+                            (* 2 (length listed)))))))))))
+  (check (equal (gr-edges (gr-from-edges 3 '((2 0) (0 2) (1 0)))) '((0 1) (0 2)))))
+```
+
+## 52.9 Correctness
+
+`gr-transpose` visits sources from high to low and pushes, so each result list ends up increasing. Every edge (u, v) contributes exactly one entry u to list v. ∎
+
+## 52.10 Complexity analysis
+
+| | Space | Edge (u,v)? | Neighbours of u |
+|---|---|---|---|
+| Edge list | Θ(E) | Θ(E) | Θ(E) |
+| Adjacency lists | Θ(V+E) | O(deg u) | Θ(deg u) |
+| Bit matrix | Θ(V²) bits | O(1) | Θ(V) |
+
+`gr-from-edges` uses `pushnew`, which scans; building costs O(Σ deg²) plus sorting.
+
+## 52.11 Practical applications
+
+Dependency resolution, routing, recommendation, program analysis.
+
+## 52.12 Alternatives and comparisons
+
+Compressed sparse row stores all neighbour lists in one vector with offsets: compact and cache-friendly (Chapter 36), but costly to modify. A hash table per vertex gives fast edge tests on sparse graphs.
+
+## 52.13 Common mistakes
+
+* Adding an undirected edge in one direction only.
+* A matrix for a huge sparse graph.
+* Assuming vertex names are small integers without a mapping step.
+
+## 52.14 Macro Verdict
+
+**No macro.**
+
+## 52.15 Exercises
+
+1. *(Beginner)* Why is the number of odd-degree vertices even?
+2. *(Intermediate)* Build the compressed sparse row form.
+3. *(Advanced)* Count triangles using one integer bit set per vertex.
+
+## 52.16 Further reading
+
+Cormen et al., chapter on elementary graph algorithms. Diestel, *Graph Theory*.
+
+## 52.17 Chapter summary
+
+Lists for sparse graphs, matrices for dense graphs or constant-time edge tests.
+
+---
+
+# Chapter 53: Bloom Filters and Sketches
+
+## 53.1 Learning objectives
+
+After this chapter you can: trade exactness for memory; state which way each structure errs; and use Bloom filters, Count-Min and HyperLogLog.
+
+## 53.2 Motivation
+
+Has this URL been seen? How often? How many different visitors were there? Exact answers need memory proportional to the number of distinct items. Often an approximate answer in a few kilobytes is enough.
+
+## 53.3 Intuition
+
+A guest book that records only which of a few boxes each name ticks. An unticked box proves a stranger; all boxes ticked proves little.
+
+## 53.4 Formal definitions
+
+* **Bloom filter:** m bits and k hash functions. Adding sets k bits; a query says "maybe" if all k are set. **No false negatives**; false positives happen.
+* **Count-Min sketch:** d rows of w counters. An estimate is the minimum over rows. For non-negative updates it **never underestimates**.
+* **HyperLogLog:** m registers, each the largest "number of leading zeros plus one" seen among hashes routed to it. It estimates the number of **distinct** items.
+
+## 53.5 Mathematical foundations
+
+After n insertions a given bit is still 0 with probability about e^{−kn/m}, so a false positive has probability about (1−e^{−kn/m})^k, smallest near k = (m/n)·ln 2.
+
+In Count-Min with N total updates, one row overestimates by expected at most N/w, so by Markov it exceeds eN/w with probability at most 1/e, and all d rows do with probability at most e^{−d} (independent hash functions assumed).
+
+HyperLogLog's relative standard error is about 1.04/√m (Flajolet et al., quoted).
+
+## 53.6 How it works
+
+All three hash the item and keep a tiny summary. All three **merge**: OR the bits, add the counters, or take the maximum of the registers.
+
+## 53.7 Pseudocode
+
+```text
+bloom-add(x):  for i < k: bits[h_i(x)] ← 1
+cm-add(x):     for i < d: rows[i][h_i(x)] += 1
+hll-add(x):    h ← hash(x) ; j ← first p bits ; r[j] ← max(r[j], rank of the rest)
+```
+
+## 53.8 Common Lisp implementation
+
+Items are non-negative integers. We use our own 64-bit mixing function (the SplitMix64 finalizer), because `sxhash` differs between implementations.
+
+```lisp
+;;; [tested] structures/ch53-sketches.lisp
+(in-package :cs)
+
+(defun mix64 (x &optional (seed 0))
+  "A fixed 64-bit scrambling of the integer X. Not cryptographic."
+  (flet ((w (v) (ldb (byte 64 0) v)))
+    (let* ((z (w (+ x (* (1+ seed) #x9E3779B97F4A7C15))))
+           (z (w (* (logxor z (ash z -30)) #xBF58476D1CE4E5B9)))
+           (z (w (* (logxor z (ash z -27)) #x94D049BB133111EB))))
+      (logxor z (ash z -31)))))
+
+(defstruct (bloom (:constructor %make-bloom (k bits))) k bits)
+
+(defun make-bloom (m k)
+  (%make-bloom k (make-array m :element-type 'bit :initial-element 0)))
+
+(defun bloom-add (b x)
+  (dotimes (i (bloom-k b))
+    (setf (bit (bloom-bits b) (mod (mix64 x i) (length (bloom-bits b)))) 1)))
+
+(defun bloom-maybe-p (b x)
+  (loop for i below (bloom-k b)
+        always (= 1 (bit (bloom-bits b) (mod (mix64 x i) (length (bloom-bits b)))))))
+
+(defun make-count-min (depth width)
+  (make-array (list depth width) :initial-element 0))
+
+(defun cm-add (sketch x &optional (count 1))
+  (dotimes (i (array-dimension sketch 0))
+    (incf (aref sketch i (mod (mix64 x i) (array-dimension sketch 1))) count)))
+
+(defun cm-estimate (sketch x)
+  (loop for i below (array-dimension sketch 0)
+        minimize (aref sketch i (mod (mix64 x i) (array-dimension sketch 1)))))
+
+(defun make-hll (p)
+  "2^P registers, 7 <= P <= 16."
+  (check-type p (integer 7 16))
+  (make-array (ash 1 p) :initial-element 0))
+
+(defun hll-add (registers x)
+  (let* ((p (1- (integer-length (length registers))))
+         (h (mix64 x))
+         (j (ldb (byte p (- 64 p)) h))
+         (rest (ldb (byte (- 64 p) 0) h))
+         (rank (1+ (- (- 64 p) (integer-length rest)))))
+    (setf (svref registers j) (max (svref registers j) rank))))
+
+(defun hll-estimate (registers)
+  (let* ((m (length registers))
+         (alpha (/ 0.7213d0 (+ 1 (/ 1.079d0 m))))
+         (raw (/ (* alpha m m)
+                 (loop for r across registers sum (expt 2d0 (- r)))))
+         (empty (count 0 registers)))
+    (if (and (<= raw (* 2.5d0 m)) (plusp empty))
+        (* m (log (/ (float m 1d0) empty)))     ; linear counting for small sets
+        raw)))
+```
+
+### Tests
+
+Guarantees are asserted exactly. The statistical behaviour is checked with a loose tolerance on fixed inputs: it shows the code behaves as predicted there, not that the bounds hold in general.
+
+```lisp
+;;; [tested] structures/ch53-sketches.lisp
+(deftest test-bloom
+  (let ((b (make-bloom 9600 7)))
+    (dotimes (i 1000) (bloom-add b i))
+    (check (loop for i below 1000 always (bloom-maybe-p b i)))
+    (let ((predicted (expt (- 1 (exp (/ (* -7 1000) 9600d0))) 7))
+          (observed (/ (loop for i from 1000 below 101000 count (bloom-maybe-p b i))
+                       100000d0)))
+      (check (< (* 0.7 predicted) observed (* 1.3 predicted))))))
+
+(deftest test-count-min
+  (let ((sketch (make-count-min 4 200))
+        (truth (make-hash-table))
+        (rng (make-rng 53))
+        (total 5000))
+    (dotimes (i total)
+      (let ((x (random-below rng (1+ (random-below rng 1000)))))
+        (cm-add sketch x)
+        (incf (gethash x truth 0))))
+    (check (loop for x being the hash-keys of truth using (hash-value n)
+                 always (>= (cm-estimate sketch x) n)))
+    (check (<= (loop for x being the hash-keys of truth using (hash-value n)
+                     count (> (cm-estimate sketch x) (+ n (/ (* 2.72 total) 200))))
+               (* 0.05 (hash-table-count truth))))))
+
+(deftest test-hll
+  (dolist (n '(0 10 100 1000 10000 100000))
+    (let ((r (make-hll 10)))
+      (dotimes (i n) (hll-add r i))
+      (dotimes (i n) (hll-add r i))              ; repeats change nothing
+      ;; Four standard errors of 1.04/sqrt(1024).
+      (check (<= (abs (- (hll-estimate r) n)) (* 0.13 n)))))
+  (let ((a (make-hll 8))
+        (b (make-hll 8))
+        (both (make-hll 8)))
+    (dotimes (i 3000) (hll-add a i) (hll-add both i))
+    (loop for i from 2000 below 7000 do (hll-add b i) (hll-add both i))
+    (check (equalp (map 'vector #'max a b) both))))
+```
+
+## 53.9 Correctness
+
+**Bloom:** bits are only ever set, so the k bits of an added item remain set. **Count-Min:** each counter an item touches includes all its own additions plus non-negative others; so does their minimum. **HyperLogLog merge:** a maximum over a union is the maximum of the two maxima. ∎
+
+## 53.10 Complexity analysis
+
+Add and query take O(k), O(d) and O(1) hash evaluations. Memory: m bits, d·w counters, m small registers, independent of the number of items.
+
+## 53.11 Practical applications
+
+Skipping disk reads for absent keys, heavy-hitter detection, counting distinct visitors.
+
+## 53.12 Alternatives and comparisons
+
+Hash sets are exact and larger. **Counting** Bloom filters and cuckoo filters support deletion.
+
+## 53.13 Common mistakes
+
+* Treating "maybe" as "yes".
+* Clearing bits to delete from a Bloom filter, which creates false negatives.
+* Merging sketches built with different sizes or hashes.
+* Using a fixed public hash where an adversary chooses the items.
+
+## 53.14 Macro Verdict
+
+**No macro.**
+
+## 53.15 Exercises
+
+1. *(Beginner)* For 10 bits per item, which k is best?
+2. *(Intermediate)* Show how to merge two Bloom filters and prove the result equals the filter of the union.
+3. *(Advanced)* Why does a Count-Min estimate with negative updates lose its guarantee? Give an example.
+
+## 53.16 Further reading
+
+Bloom, "Space/time trade-offs in hash coding with allowable errors" (1970). Cormode and Muthukrishnan, "An improved data stream summary" (2005). Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog" (2007).
+
+## 53.17 Chapter summary
+
+Know the direction of each error. Small fixed memory, mergeable summaries, and approximate answers.
+
+---
+
+# Chapter 54: Persistent and Immutable Structures (HAMT)
+
+## 54.1 Learning objectives
+
+After this chapter you can: explain persistence by path copying; build a hash array mapped trie; and say when persistence breaks an amortized bound.
+
+## 54.2 Motivation
+
+If an update cannot disturb old versions, undo is free, snapshots are free and readers need no locks.
+
+## 54.3 Intuition
+
+Editing a page of a shared document by photocopying only that page and the table of contents that points to it.
+
+## 54.4 Formal definitions
+
+A structure is **persistent** if old versions remain available after updates (**fully** persistent if they can also be updated). A **HAMT** is a trie on the bits of a key's hash, taken 5 at a time. Each branch stores a 32-bit **bitmap** of which children exist and a vector holding only those.
+
+## 54.5 Mathematical foundations
+
+The child for index i sits at position popcount(bitmap ∧ (2^i − 1)) of the vector: the number of present children before it (`logcount`, Chapter 42). Depth is about log₃₂n for well-spread hashes.
+
+## 54.6 How it works
+
+Path copying: rebuild the nodes from the root to the change; share all others (as in Chapter 44). Keys whose whole hashes are equal share a leaf.
+
+## 54.7 Pseudocode
+
+```text
+get(node, h, shift):
+  if leaf: search its entries if its hash = h
+  i ← 5 bits of h at shift
+  if bit i of bitmap is 0: absent
+  else get(child[popcount(bitmap below i)], h, shift+5)
+```
+
+## 54.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch54-hamt.lisp
+(in-package :cs)
+
+(defstruct (hleaf (:constructor hleaf (hash entries)))
+  (hash 0 :read-only t)
+  (entries '() :read-only t))              ; alist of all keys with this hash
+
+(defstruct (hbranch (:constructor hbranch (bitmap children)))
+  (bitmap 0 :read-only t)
+  (children #() :read-only t))
+
+(defstruct (hamt (:constructor %make-hamt (hash root)))
+  (hash #'sxhash :read-only t)
+  (root nil :read-only t))
+
+(defun make-hamt (&key (hash #'sxhash))
+  (%make-hamt hash nil))
+
+(defun hamt-position (bitmap index)
+  (logcount (ldb (byte index 0) bitmap)))
+
+(defun vector-with (v i x)
+  (let ((new (copy-seq v)))
+    (setf (svref new i) x)
+    new))
+
+(defun vector-adding (v i x)
+  (concatenate 'simple-vector (subseq v 0 i) (vector x) (subseq v i)))
+
+(defun vector-dropping (v i)
+  (concatenate 'simple-vector (subseq v 0 i) (subseq v (1+ i))))
+
+(defun hnode-put (node h shift key value)
+  (cond ((null node) (hleaf h (list (cons key value))))
+        ((hleaf-p node)
+         (if (= h (hleaf-hash node))
+             (hleaf h (acons key value (remove key (hleaf-entries node)
+                                               :key #'car :test #'equal)))
+             ;; Push the old leaf one level down, then add beside or below it.
+             (hnode-put (hbranch (ash 1 (ldb (byte 5 shift) (hleaf-hash node)))
+                                 (vector node))
+                        h shift key value)))
+        (t (let* ((index (ldb (byte 5 shift) h))
+                  (bitmap (hbranch-bitmap node))
+                  (children (hbranch-children node))
+                  (at (hamt-position bitmap index)))
+             (if (logbitp index bitmap)
+                 (hbranch bitmap
+                          (vector-with children at
+                                       (hnode-put (svref children at) h (+ shift 5) key value)))
+                 (hbranch (logior bitmap (ash 1 index))
+                          (vector-adding children at
+                                         (hleaf h (list (cons key value))))))))))
+
+(defun hnode-remove (node h shift key)
+  "The node without KEY, which must be present."
+  (if (hleaf-p node)
+      (let ((rest (remove key (hleaf-entries node) :key #'car :test #'equal)))
+        (and rest (hleaf h rest)))
+      (let* ((index (ldb (byte 5 shift) h))
+             (bitmap (hbranch-bitmap node))
+             (children (hbranch-children node))
+             (at (hamt-position bitmap index))
+             (child (hnode-remove (svref children at) h (+ shift 5) key))
+             (new-bitmap (if child bitmap (logandc2 bitmap (ash 1 index))))
+             (new (if child
+                      (vector-with children at child)
+                      (vector-dropping children at))))
+        (cond ((zerop (length new)) nil)
+              ;; A branch over a single leaf is redundant.
+              ((and (= (length new) 1) (hleaf-p (svref new 0))) (svref new 0))
+              (t (hbranch new-bitmap new))))))
+
+(defun hamt-get (map key)
+  (let ((h (funcall (hamt-hash map) key))
+        (node (hamt-root map)))
+    (loop for shift from 0 by 5
+          do (cond ((null node) (return (values nil nil)))
+                   ((hleaf-p node)
+                    (let ((entry (and (= h (hleaf-hash node))
+                                      (assoc key (hleaf-entries node) :test #'equal))))
+                      (return (if entry (values (cdr entry) t) (values nil nil)))))
+                   (t (let ((index (ldb (byte 5 shift) h)))
+                        (setf node
+                              (and (logbitp index (hbranch-bitmap node))
+                                   (svref (hbranch-children node)
+                                          (hamt-position (hbranch-bitmap node) index))))))))))
+
+(defun hamt-put (map key value)
+  (%make-hamt (hamt-hash map)
+              (hnode-put (hamt-root map) (funcall (hamt-hash map) key) 0 key value)))
+
+(defun hamt-remove (map key)
+  (if (nth-value 1 (hamt-get map key))
+      (%make-hamt (hamt-hash map)
+                  (hnode-remove (hamt-root map) (funcall (hamt-hash map) key) 0 key))
+      map))
+
+(defun hnode-valid-p (node shift prefix)
+  "PREFIX is the value the low SHIFT bits of every hash below NODE must have."
+  (cond ((null node) (zerop shift))
+        ((hleaf-p node)
+         (and (hleaf-entries node)
+              (let ((keys (mapcar #'car (hleaf-entries node))))
+                (= (length keys) (length (remove-duplicates keys :test #'equal))))
+              (= (ldb (byte shift 0) (hleaf-hash node)) prefix)))
+        (t (let ((bitmap (hbranch-bitmap node))
+                 (children (hbranch-children node)))
+             (and (= (logcount bitmap) (length children))
+                  (plusp (length children))
+                  (not (and (= (length children) 1) (hleaf-p (svref children 0))))
+                  (loop for index below 32
+                        always (or (not (logbitp index bitmap))
+                                   (hnode-valid-p (svref children (hamt-position bitmap index))
+                                                  (+ shift 5)
+                                                  (logior prefix (ash index shift))))))))))
+
+(defun hamt-valid-p (map)
+  (hnode-valid-p (hamt-root map) 0 0))
+```
+
+### Tests
+
+Every version produced is kept and re-read at the end, which is the point of persistence.
+
+```lisp
+;;; [tested] structures/ch54-hamt.lisp
+(deftest test-hamt
+  (let ((rng (make-rng 54)))
+    (dolist (hash (list #'mix64
+                        #'identity
+                        (lambda (k) (mod k 3))           ; many full collisions
+                        (lambda (k) (ash (mod k 8) 20)))) ; long shared prefixes
+      (dotimes (trial 40)
+        (let ((map (make-hamt :hash hash))
+              (model '())
+              (history '()))
+          (dotimes (step 80)
+            (let ((key (random-below rng 30)))
+              (if (< (random-below rng 3) 2)
+                  (setf map (hamt-put map key step)
+                        model (acons key step (remove key model :key #'car)))
+                  (setf map (hamt-remove map key)
+                        model (remove key model :key #'car)))
+              (check (hamt-valid-p map))
+              (push (cons map model) history)))
+          (loop for (old . expected) in history
+                do (check (loop for key below 30
+                                always (let ((hit (assoc key expected)))
+                                         (multiple-value-bind (value found) (hamt-get old key)
+                                           (if hit
+                                               (and found (eql value (cdr hit)))
+                                               (not found))))))))))))
+
+(deftest test-hamt-empties-and-rejects
+  (let ((map (make-hamt :hash #'mix64)))
+    (dotimes (i 500) (setf map (hamt-put map i i)))
+    (dotimes (i 500) (setf map (hamt-remove map i)))
+    (check (null (hamt-root map)))
+    (check (eq (hamt-remove map 1) map)))
+  (check (not (hnode-valid-p (hbranch 1 (vector (hleaf 0 '((a . 1))))) 0 0)))
+  (check (not (hnode-valid-p (hleaf 1 '((a . 1))) 5 2)))
+  (check (not (hnode-valid-p (hleaf 0 '((a . 1) (a . 2))) 0 0)))
+  (check (not (hnode-valid-p (hbranch 3 (vector (hleaf 0 '((a . 1))))) 0 0))))
+```
+
+## 54.9 Correctness
+
+No function modifies an existing node: updates copy vectors before writing, so old roots see exactly what they saw. The trie invariant (a hash's successive 5-bit groups spell its path) is checked by `hnode-valid-p`. ∎
+
+## 54.10 Complexity analysis
+
+Lookup visits O(log₃₂n) levels for well-spread hashes, plus a scan of colliding keys. An update copies one vector of at most 32 entries per level. Hashes are assumed non-negative integers, which `sxhash` and `mix64` return.
+
+Persistence interacts badly with amortization: the two-list queue of Chapter 32 is cheap only if each version is used once. Okasaki's solution uses lazy evaluation and memoization.
+
+## 54.11 Practical applications
+
+Immutable maps in several functional languages, version histories, transactional snapshots.
+
+## 54.12 Alternatives and comparisons
+
+Balanced persistent trees keep keys ordered; a HAMT does not, and is shallower. Copying a whole hash table is Θ(n) per version.
+
+## 54.13 Common mistakes
+
+* Writing into a shared vector "just this once".
+* Ignoring full hash collisions.
+* Mutating stored values and calling the map immutable.
+
+## 54.14 Macro Verdict
+
+**No macro.** `:read-only` slots state the intent; they cannot freeze the vector's elements, so the discipline is in the three copying helpers.
+
+## 54.15 Exercises
+
+1. *(Beginner)* Bitmap #b10110: at which vector position is index 4?
+2. *(Intermediate)* Count the entries in a HAMT.
+3. *(Advanced)* How many branch vectors does one update of a million-key HAMT copy, roughly?
+
+## 54.16 Further reading
+
+Bagwell, "Ideal hash trees" (2001). Okasaki, *Purely Functional Data Structures* (1998). Driscoll, Sarnak, Sleator and Tarjan, "Making data structures persistent" (1989).
+
+## 54.17 Chapter summary
+
+Copy the path, share the rest. A bitmap and a popcount make a wide trie compact.
+
+---
+
+# Part IV Capstone: `define-adt`
+
+## B.1 Goal
+
+From one declaration, generate what Chapter 37 asked of every data type: a **constructor** that refuses illegal values, a **predicate**, read-only **accessors**, an **invariant checker** and a **property-test hook** for the laws.
+
+## B.2 The language
+
+```text
+(define-adt name
+  ((field :type type) ...)
+  (:invariant form)                 ; over the field names
+  (:generator (rng) form)           ; a list of constructor arguments
+  (:law law-name (x y ...) form))   ; each variable is a random instance
+```
+
+`(define-adt span ...)` defines `make-span`, `span-p`, `span-low`, …, `check-span` and `test-span-laws`.
+
+## B.3 Why this needs a macro
+
+It creates **new names** from the type name and field list, and turns the invariant and laws, written over plain variable names, into functions. Violations are reported with the `contract-violation` condition of the Part III capstone.
+
+## B.4 Implementation
+
+```lisp
+;;; [tested] structures/cap-define-adt.lisp
+(in-package :cs)
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun adt-symbol (home &rest parts)
+    "Intern the concatenation of PARTS in the package of the symbol HOME."
+    (intern (apply #'concatenate 'string (mapcar #'string parts))
+            (symbol-package home)))
+
+  (defun parse-adt (name fields clauses)
+    "(values invariant generator laws), after checking the declaration."
+    (let ((invariant t) (generator nil) (laws '())
+          (names (mapcar #'first fields)))
+      (unless (= (length names) (length (remove-duplicates names)))
+        (error "DEFINE-ADT ~S: duplicate field" name))
+      (dolist (clause clauses)
+        (case (first clause)
+          (:invariant (destructuring-bind (form) (rest clause)
+                        (setf invariant form)))
+          (:generator (destructuring-bind ((rng) form) (rest clause)
+                        (setf generator (list rng form))))
+          (:law (destructuring-bind (law variables form) (rest clause)
+                  (push (list law variables form) laws)))
+          (t (error "DEFINE-ADT ~S: unknown clause ~S" name (first clause)))))
+      (when (and laws (not generator))
+        (error "DEFINE-ADT ~S: laws need a :GENERATOR" name))
+      (values invariant generator (nreverse laws)))))
+
+(defun run-laws (laws make-instance trials seed)
+  "LAWS is a list of (name arity function). Returns NIL, or (values law instances)
+for the first failure. A law that signals an error has failed."
+  (let ((rng (make-rng seed)))
+    (loop for (law arity function) in laws
+          do (dotimes (trial trials)
+               (let ((instances (loop repeat arity
+                                      collect (funcall make-instance rng))))
+                 (unless (handler-case (apply function instances)
+                           (error () nil))
+                   (return-from run-laws (values law instances))))))
+    nil))
+
+(defmacro define-adt (name fields &body clauses)
+  (multiple-value-bind (invariant generator laws) (parse-adt name fields clauses)
+    (let* ((names (mapcar #'first fields))
+           (build (adt-symbol name "%MAKE-" (symbol-name name)))
+           (make (adt-symbol name "MAKE-" (symbol-name name)))
+           (check (adt-symbol name "CHECK-" (symbol-name name)))
+           (test (adt-symbol name "TEST-" (symbol-name name) "-LAWS")))
+      (with-gensyms (object trials seed)
+        `(progn
+           (defstruct (,name (:constructor ,build ,names) (:copier nil))
+             ,@(loop for (field) in fields
+                     collect `(,field nil :read-only t)))
+           (defun ,check (,object)
+             "Return the object if its types and invariant hold; otherwise signal."
+             (check-type ,object ,name)
+             (let ,(loop for field in names
+                         collect `(,field (,(adt-symbol name (symbol-name name) "-"
+                                                        (symbol-name field))
+                                           ,object)))
+               (declare (ignorable ,@names))
+               ,@(loop for (field . options) in fields
+                       for type = (getf options :type t)
+                       collect `(demand (typep ,field ',type) ',name :type
+                                        '(,field ,type)))
+               (demand ,invariant ',name :invariant ',invariant))
+             ,object)
+           (defun ,make ,names
+             (,check (,build ,@names)))
+           ,@(when generator
+               (destructuring-bind (rng form) generator
+                 `((defun ,test (&key ((:trials ,trials) 100) ((:seed ,seed) 1))
+                     (run-laws
+                      (list ,@(loop for (law variables body) in laws
+                                    collect `(list ',law ,(length variables)
+                                                   (lambda ,variables
+                                                     (declare (ignorable ,@variables))
+                                                     ,body))))
+                      (lambda (,rng)
+                        (declare (ignorable ,rng))
+                        (apply #',make ,form))
+                      ,trials ,seed)))))
+           ',name)))))
+```
+
+The keyword names are written out, `((:trials ,trials) 100)`, because a keyword derived from a gensym's printed name would not be `:trials`. The first version of this macro made that mistake, and the tests caught it.
+
+## B.5 Using it
+
+```lisp
+;;; [tested] structures/cap-define-adt.lisp
+(defun span-hull (a b)
+  "The smallest span covering both."
+  (make-span (min (span-low a) (span-low b))
+             (max (span-high a) (span-high b))))
+
+(define-adt span
+  ((low :type integer) (high :type integer))
+  (:invariant (<= low high))
+  (:generator (rng)
+    (let ((low (random-below rng 20)))
+      (list low (+ low (random-below rng 5)))))
+  (:law hull-commutes (a b)
+    (equalp (span-hull a b) (span-hull b a)))
+  (:law hull-associates (a b c)
+    (equalp (span-hull (span-hull a b) c) (span-hull a (span-hull b c))))
+  (:law hull-idempotent (a)
+    (equalp (span-hull a a) a)))
+
+;; A false law, to see the hook report it.
+(define-adt tick-mark
+  ((value :type (integer 0)))
+  (:generator (rng) (list (random-below rng 100)))
+  (:law always-small (m) (< (tick-mark-value m) 90)))
+
+(deftest test-define-adt
+  (check (span-p (make-span 1 4)))
+  (check (not (span-p 7)))
+  (check (= (span-low (make-span 1 4)) 1))
+  (check (eq (violation-kind (lambda () (make-span 4 1))) :invariant))
+  (check (eq (violation-kind (lambda () (make-span 1 "4"))) :type))
+  (check (handler-case (progn (check-span 7) nil) (type-error () t)))
+  (check (null (test-span-laws :trials 300)))
+  (multiple-value-bind (law instances) (test-tick-mark-laws)
+    (check (eq law 'always-small))
+    (check (>= (tick-mark-value (first instances)) 90))))
+
+(deftest test-law-that-signals-fails
+  (check (eq (run-laws (list (list 'boom 0 (lambda () (error "boom")))) #'identity 1 1)
+             'boom)))
+
+(deftest test-define-adt-rejects-bad-declarations
+  (flet ((rejected (form)
+           (handler-case (progn (macroexpand-1 form) nil)
+             (error () t))))
+    (check (rejected '(define-adt a ((x) (x)))))
+    (check (rejected '(define-adt a ((x)) (:invarient t))))
+    (check (rejected '(define-adt a ((x)) (:law l (y) t))))
+    (check (not (rejected '(define-adt a ((x))))))))
+```
+
+## B.6 Limits
+
+The check runs **at construction**. Fields are read-only, but a list or vector stored in a field can still be mutated; call the checker again if that is possible. The raw constructor `%make-name` and the `#S(...)` reader syntax can bypass the check, so this guards against mistakes, not against intent. A failed law is reported without shrinking; Chapter 37's shrinker works on operation sequences, not on instances.
+
+## B.7 Exercises
+
+1. Use `define-adt` for a fraction in lowest terms with a positive denominator.
+2. Add an `:operation` clause that re-checks the result of each declared operation.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -26617,4 +27942,10 @@ Notes, for honesty:
   2. **Mutation testing:** 30 new mutants; 1 survived the first run, showing that no test had ever made a B-tree's root disappear. A test that empties whole trees was added; all 30 are then detected and the no-op control survives.
   3. **Not established.** Red-black deletion is supported by exhaustive tests to 7 keys and random tests, not by the full case proof. Proofs are by hand and citations from memory.
 
-*End of installment 31. Next: Chapter 49 (see PROGRESS.md).*
+* **Installment 32 (chapters 49-54 and the Part IV capstone).** Environment: SBCL 2.2.9.debian. All three modes: 569 tests, 885298 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build **failed** 2 tests: `define-adt` derived keyword names from gensyms, so `:trials` was not accepted. Fixed.
+  2. **Mutation testing:** 31 new mutants. In the first run one pattern was mistyped and 3 survived (union by size never needed; duplicate keys in a HAMT leaf invisible; a law that signals could count as passing). Tests and a stronger validator were added. All 118 Part IV mutants are now detected and the no-op controls survive.
+  3. One wrong chapter number (minimum spanning trees) was corrected before release.
+  4. **Not established.** The inverse Ackermann bound and the HyperLogLog error are quoted; sketch accuracy was checked only on fixed inputs; proofs are by hand and citations from memory.
+
+*End of installment 32. Next: Part V, Chapter 55 (see PROGRESS.md).*

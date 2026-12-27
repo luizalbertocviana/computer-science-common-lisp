@@ -5194,3 +5194,194 @@ The maximum found by the test is 4.
     (check (equal (trie-match (build "cat" "cot" "cut" "cab" "ca") "c?t")
                   '("cat" "cot" "cut")))))
 ```
+
+## Chapter 49
+
+**49.1 to 49.3** n − 1. A cycle exists exactly when some edge joins two already-connected vertices. For 49.3, keep a maximum and update it with the new root's size.
+
+```lisp
+;;; [tested] solutions/ch49.lisp
+(in-package :cs)
+
+(defun undirected-cycle-p (n edges)
+  (let ((d (make-dsu n)))
+    (loop for (a b) in edges
+          thereis (not (dsu-union d a b)))))
+
+(defun largest-after-each-union (n pairs)
+  (let ((d (make-dsu n))
+        (largest (min n 1)))
+    (loop for (a b) in pairs
+          do (when (dsu-union d a b)
+               (setf largest (max largest (svref (dsu-size d) (dsu-find d a)))))
+          collect largest)))
+
+(deftest test-solutions-49
+  (check (not (undirected-cycle-p 4 '((0 1) (1 2) (2 3)))))
+  (check (undirected-cycle-p 4 '((0 1) (1 2) (2 0))))
+  (check (equal (largest-after-each-union 6 '((0 1) (2 3) (3 4) (0 1) (1 4)))
+                '(2 2 3 3 5))))
+```
+
+## Chapter 50
+
+**50.1** Cells 5, 6, 8 and 16.
+
+**50.2 and 50.3** For 50.3 each node stores (total, best prefix, best suffix, best block). The combination is associative, which is all a segment tree needs. Empty blocks count, so the answer is at least 0.
+
+```lisp
+;;; [tested] solutions/ch50.lisp
+(in-package :cs)
+
+(defun count-inversions-fenwick (permutation)
+  "PERMUTATION is a list of the integers 0..n-1."
+  (let ((tree (make-fenwick (length permutation))))
+    (loop for x in permutation
+          for seen from 0
+          sum (- seen (fenwick-prefix tree (1+ x)))
+          do (fenwick-add tree x 1))))
+
+(defun block-leaf (x)
+  (let ((p (max x 0)))
+    (list x p p p)))
+
+(defun block-combine (a b)
+  (destructuring-bind (ta pa sa ba) a
+    (destructuring-bind (tb pb sb bb) b
+      (list (+ ta tb) (max pa (+ ta pb)) (max sb (+ tb sa)) (max ba bb (+ sa pb))))))
+
+(deftest test-solutions-50
+  (dolist (p (all-orderings '(0 1 2 3 4 5)))
+    (check (= (count-inversions-fenwick p)
+              (loop for tail on p sum (count-if (lambda (y) (< y (car tail))) (cdr tail))))))
+  (let* ((values (list 2 -5 3 4 -1 2 -9 1))
+         (tree (make-segtree (mapcar #'block-leaf values) #'block-combine '(0 0 0 0))))
+    (check (= (fourth (segtree-query tree 0 8)) 8))
+    (segtree-set tree 1 (block-leaf 5))
+    (check (= (fourth (segtree-query tree 0 8)) 15))))
+```
+
+## Chapter 51
+
+**51.1** It is an ordinary sorted list: Θ(n) search.
+
+**51.2** Find the predecessors of low, then walk level 0.
+
+```lisp
+;;; [tested] solutions/ch51.lisp
+(in-package :cs)
+
+(defun skip-range (s low high)
+  (loop for x = (svref (skip-node-next (svref (skip-predecessors s low) 0)) 0)
+          then (svref (skip-node-next x) 0)
+        while (and x (<= (skip-node-key x) high))
+        collect (skip-node-key x)))
+
+(deftest test-solution-51
+  (let ((s (make-skip-list (make-rng 1))))
+    (dolist (k '(8 3 11 5 1)) (skip-insert s k))
+    (check (equal (skip-range s 3 8) '(3 5 8)))
+    (check (null (skip-range s 12 20)))))
+```
+
+**51.3** Store with every link the number of level-0 steps it spans, and descend by rank, updating the spans on insertion and deletion.
+
+## Chapter 52
+
+**52.1** The degree sum is even, so the odd degrees must occur an even number of times.
+
+**52.2 and 52.3** Each triangle u < v < w is counted once, at its edge (u, v).
+
+```lisp
+;;; [tested] solutions/ch52.lisp
+(in-package :cs)
+
+(defun gr-csr (adjacency)
+  "(values offsets targets): neighbours of u are targets[offsets[u], offsets[u+1])."
+  (let ((offsets (make-array (1+ (length adjacency)) :initial-element 0)))
+    (dotimes (u (length adjacency))
+      (setf (svref offsets (1+ u)) (+ (svref offsets u) (length (svref adjacency u)))))
+    (values offsets (coerce (loop for l across adjacency append l) 'vector))))
+
+(defun count-triangles (adjacency)
+  (let ((masks (map 'vector #'bitset adjacency)))
+    (loop for (u v) in (gr-edges adjacency)
+          sum (logcount (ash (logand (svref masks u) (svref masks v)) (- (1+ v)))))))
+
+(deftest test-solutions-52
+  (multiple-value-bind (offsets targets) (gr-csr (gr-from-edges 3 '((0 1) (0 2))))
+    (check (equalp offsets #(0 2 3 4)))
+    (check (equalp targets #(1 2 0 0))))
+  (check (= (count-triangles (gr-from-edges 4 '((0 1) (0 2) (0 3) (1 2) (1 3) (2 3)))) 4))
+  (check (= (count-triangles (gr-from-edges 4 '((0 1) (1 2) (2 3) (3 0)))) 0)))
+```
+
+## Chapter 53
+
+**53.1** 10·ln 2 ≈ 6.93, so 7.
+
+**53.2 and 53.3** OR-ing sets exactly the bits that some item of either set would set. For 53.3, a negative update on a colliding item pulls a shared counter below another item's true count.
+
+```lisp
+;;; [tested] solutions/ch53.lisp
+(in-package :cs)
+
+(deftest test-solutions-53
+  (let ((a (make-bloom 512 3))
+        (b (make-bloom 512 3))
+        (both (make-bloom 512 3)))
+    (dotimes (i 40) (bloom-add a i) (bloom-add both i))
+    (loop for i from 30 below 90 do (bloom-add b i) (bloom-add both i))
+    (check (equal (bit-ior (bloom-bits a) (bloom-bits b)) (bloom-bits both))))
+  (let ((sketch (make-count-min 1 1)))        ; one counter: everything collides
+    (cm-add sketch 1 5)
+    (cm-add sketch 2 -3)
+    (check (< (cm-estimate sketch 1) 5))))
+```
+
+## Chapter 54
+
+**54.1** Bits 1 and 2 are set below index 4, so position 2.
+
+**54.2 and 54.3** About log₃₂(10⁶) ≈ 4 vectors.
+
+```lisp
+;;; [tested] solutions/ch54.lisp
+(in-package :cs)
+
+(defun hnode-size (node)
+  (cond ((null node) 0)
+        ((hleaf-p node) (length (hleaf-entries node)))
+        (t (loop for child across (hbranch-children node) sum (hnode-size child)))))
+
+(deftest test-solutions-54
+  (check (= (hamt-position #b10110 4) 2))
+  (let ((map (make-hamt :hash (lambda (k) (mod k 50)))))
+    (dotimes (i 200) (setf map (hamt-put map i i)))
+    (check (= (hnode-size (hamt-root map)) 200))))
+```
+
+## Part IV Capstone
+
+**B.1**
+
+```lisp
+;;; [tested] solutions/cap4.lisp
+(in-package :cs)
+
+(define-adt fraction
+  ((top :type integer) (bottom :type (integer 1)))
+  (:invariant (= (gcd top bottom) 1))
+  (:generator (rng)
+    (let ((q (/ (- (random-below rng 41) 20) (1+ (random-below rng 12)))))
+      (list (numerator q) (denominator q))))
+  (:law lowest-terms (f)
+    (= (denominator (/ (fraction-top f) (fraction-bottom f))) (fraction-bottom f))))
+
+(deftest test-solution-cap4
+  (check (null (test-fraction-laws :trials 200)))
+  (check (eq (violation-kind (lambda () (make-fraction 2 4))) :invariant))
+  (check (eq (violation-kind (lambda () (make-fraction 1 0))) :type)))
+```
+
+**B.2** Accept `(:operation (name args) form)` and generate a `defun` whose body passes the value of the form to `check-name` before returning it.

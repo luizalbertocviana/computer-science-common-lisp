@@ -108,3 +108,13 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Kahrs, S. "Red-black trees with types." *Journal of Functional Programming* 11(4), 2001.
 * Morrison, D. R. "PATRICIA: practical algorithm to retrieve information coded in alphanumeric." *Journal of the ACM* 15(4), 1968.
 * Okasaki, C. "Red-black trees in a functional setting." *Journal of Functional Programming* 9(4), 1999.
+* Bagwell, P. "Ideal hash trees." EPFL technical report, 2001.
+* Bentley, J. L. "Algorithms for Klee's rectangle problems." Unpublished manuscript, Carnegie Mellon University, 1977.
+* Bloom, B. H. "Space/time trade-offs in hash coding with allowable errors." *Communications of the ACM* 13(7), 1970.
+* Cormode, G., and Muthukrishnan, S. "An improved data stream summary: the count-min sketch and its applications." *Journal of Algorithms* 55, 2005.
+* Driscoll, J. R., Sarnak, N., Sleator, D. D., and Tarjan, R. E. "Making data structures persistent." *Journal of Computer and System Sciences* 38, 1989.
+* Fenwick, P. M. "A new data structure for cumulative frequency tables." *Software: Practice and Experience* 24, 1994.
+* Flajolet, P., Fusy, E., Gandouet, O., and Meunier, F. "HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm." *AofA*, 2007.
+* Galler, B. A., and Fisher, M. J. "An improved equivalence algorithm." *Communications of the ACM* 7(5), 1964.
+* Pugh, W. "Skip lists: a probabilistic alternative to balanced trees." *Communications of the ACM* 33(6), 1990.
+* Tarjan, R. E. "Efficiency of a good but not linear set union algorithm." *Journal of the ACM* 22(2), 1975.
