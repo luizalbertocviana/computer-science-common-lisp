@@ -5083,3 +5083,114 @@ None of these solutions is run code: they are decisions and sketches, and they s
                               :test #'equal))
                      (/ (binomial (* 2 n) n) (1+ n))))))
 ```
+
+## Chapter 45
+
+**45.1** A double rotation (left on 1, then right on 3); the root becomes 2.
+
+**45.2**
+
+```lisp
+;;; [tested] solutions/ch45.lisp
+(in-package :cs)
+
+(defun avl-thinnest (h &optional (offset 0))
+  "A sparsest AVL tree of height H with keys starting after OFFSET."
+  (cond ((<= h 0) (values nil offset))
+        (t (multiple-value-bind (left used) (avl-thinnest (- h 1) offset)
+             (multiple-value-bind (right used2) (avl-thinnest (- h 2) (1+ used))
+               (values (avl-node (1+ used) left right) used2))))))
+
+(deftest test-solution-45-2
+  (loop for h to 10
+        do (multiple-value-bind (tree size) (avl-thinnest h)
+             (check (avl-valid-p tree))
+             (check (= (avl-depth tree) h))
+             (check (= size (length (avl-keys tree)) (avl-fewest-nodes h))))))
+```
+
+**45.3** After an insertion the rotated subtree has the height it had before, so no ancestor sees a change. A deletion rotation can leave the subtree one shorter, which may unbalance the parent.
+
+## Chapter 46
+
+**46.1** A black 2 with two black children: the red-red repair produces a red root, which is then blackened, and the children were painted black by the repair.
+
+**46.2**
+
+```lisp
+;;; [tested] solutions/ch46.lisp
+(in-package :cs)
+
+(deftest test-solution-46
+  (let ((tree (reduce #'rb-insert '(1 2 3) :initial-value nil)))
+    (check (eq (rbn-color tree) :black))
+    (check (eq (rbn-color (rbn-left tree)) :black))
+    (check (eq (rbn-color (rbn-right tree)) :black)))
+  (check (= (loop for order in (all-orderings (iota-list 7))
+                  maximize (rb-height (reduce #'rb-insert order :initial-value nil)))
+            4)))
+```
+
+The maximum found by the test is 4.
+
+**46.3** By induction on height. An empty tree has b = 0 and 0 = 2⁰ − 1 nodes. A node's children have black height at least b − 1, so the tree has at least 2(2^{b−1} − 1) + 1 = 2^b − 1 nodes.
+
+## Chapter 47
+
+**47.1** h ≤ 1 + log₁₀₀(500000.5) ≈ 3.85, so at most 3 levels.
+
+**47.2 and 47.3** Sorted insertion always splits the rightmost node and never returns to the left halves, so they stay at the minimum fill.
+
+```lisp
+;;; [tested] solutions/ch47.lisp
+(in-package :cs)
+
+(defun bt-node-sizes (tree)
+  (cons (length (bt-keys tree))
+        (mapcan #'bt-node-sizes (bt-children tree))))
+
+(deftest test-solution-47
+  (check (= (floor (+ 1 (log (/ 1000001 2) 100))) 3))
+  (let* ((tree (bt-from-list (iota-list 1000) 2))
+         (sizes (bt-node-sizes tree)))
+    (check (<= (bt-levels tree 2) 9))
+    ;; Most nodes hold the minimum, one key.
+    (check (> (count 1 sizes) (* 9/10 (length sizes))))))
+```
+
+## Chapter 48
+
+**48.1** Four: the empty prefix, "a", "ab", "abc".
+
+**48.2 and 48.3**
+
+```lisp
+;;; [tested] solutions/ch48.lisp
+(in-package :cs)
+
+(defun trie-common-prefix (root)
+  (let ((node root)
+        (chars '()))
+    (loop while (and (not (trie-terminal node))
+                     (= (length (trie-children node)) 1))
+          do (destructuring-bind (ch . child) (first (trie-children node))
+               (push ch chars)
+               (setf node child)))
+    (coerce (nreverse chars) 'string)))
+
+(defun trie-match (node pattern &optional (i 0) (so-far ""))
+  (if (= i (length pattern))
+      (if (trie-terminal node) (list so-far) '())
+      (loop for (ch . child) in (trie-children node)
+            when (member (char pattern i) (list ch #\?))
+              append (trie-match child pattern (1+ i)
+                                 (concatenate 'string so-far (string ch))))))
+
+(deftest test-solutions-48
+  (flet ((build (&rest words)
+           (reduce #'trie-insert words :initial-value (empty-trie))))
+    (check (string= (trie-common-prefix (build "inter" "into" "internal")) "int"))
+    (check (string= (trie-common-prefix (build "ab" "abc")) "ab"))
+    (check (equal (trie-match (build "cat" "cot" "cut" "cab" "ca") "c?t")
+                  '("cat" "cot" "cut")))))
+```

@@ -100,3 +100,11 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Floyd, R. W. "Algorithm 245: Treesort 3." *Communications of the ACM* 7(12), 1964.
 * Hibbard, T. N. "Some combinatorial properties of certain trees with applications to searching and sorting." *Journal of the ACM* 9, 1962.
 * Williams, J. W. J. "Algorithm 232: Heapsort." *Communications of the ACM* 7(6), 1964.
+* Adelson-Velsky, G. M., and Landis, E. M. "An algorithm for the organization of information." *Soviet Mathematics Doklady* 3, 1962.
+* Bayer, R., and McCreight, E. "Organization and maintenance of large ordered indexes." *Acta Informatica* 1, 1972.
+* Comer, D. "The ubiquitous B-tree." *ACM Computing Surveys* 11(2), 1979.
+* Fredkin, E. "Trie memory." *Communications of the ACM* 3(9), 1960.
+* Guibas, L. J., and Sedgewick, R. "A dichromatic framework for balanced trees." *FOCS*, 1978.
+* Kahrs, S. "Red-black trees with types." *Journal of Functional Programming* 11(4), 2001.
+* Morrison, D. R. "PATRICIA: practical algorithm to retrieve information coded in alphanumeric." *Journal of the ACM* 15(4), 1968.
+* Okasaki, C. "Red-black trees in a functional setting." *Journal of Functional Programming* 9(4), 1999.

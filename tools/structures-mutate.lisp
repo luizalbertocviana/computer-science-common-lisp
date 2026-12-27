@@ -6,7 +6,8 @@
        (mine (remove-if-not (lambda (f) (or (search "structures/" f)
                                             (some (lambda (n) (search n f))
                                                   '("solutions/ch37" "solutions/ch38" "solutions/ch39" "solutions/ch40" "solutions/ch41" "solutions/ch42"
-                                                    "solutions/ch43" "solutions/ch44"))))
+                                                    "solutions/ch43" "solutions/ch44" "solutions/ch45" "solutions/ch46"
+                                                    "solutions/ch47" "solutions/ch48"))))
                             manifest)))
   (flet ((quietly (thunk)
            (let ((*standard-output* (make-broadcast-stream))

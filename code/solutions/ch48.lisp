@@ -1,0 +1,27 @@
+(in-package :cs)
+
+(defun trie-common-prefix (root)
+  (let ((node root)
+        (chars '()))
+    (loop while (and (not (trie-terminal node))
+                     (= (length (trie-children node)) 1))
+          do (destructuring-bind (ch . child) (first (trie-children node))
+               (push ch chars)
+               (setf node child)))
+    (coerce (nreverse chars) 'string)))
+
+(defun trie-match (node pattern &optional (i 0) (so-far ""))
+  (if (= i (length pattern))
+      (if (trie-terminal node) (list so-far) '())
+      (loop for (ch . child) in (trie-children node)
+            when (member (char pattern i) (list ch #\?))
+              append (trie-match child pattern (1+ i)
+                                 (concatenate 'string so-far (string ch))))))
+
+(deftest test-solutions-48
+  (flet ((build (&rest words)
+           (reduce #'trie-insert words :initial-value (empty-trie))))
+    (check (string= (trie-common-prefix (build "inter" "into" "internal")) "int"))
+    (check (string= (trie-common-prefix (build "ab" "abc")) "ab"))
+    (check (equal (trie-match (build "cat" "cot" "cut" "cab" "ca") "c?t")
+                  '("cat" "cot" "cut")))))

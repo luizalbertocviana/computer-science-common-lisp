@@ -219,3 +219,8 @@
 **Linear probing.** Open addressing that tries successive slots (Ch. 41).
 **Multiset.** A collection that records how often each element occurs (Ch. 42).
 **Universal hashing.** Choosing the hash function at random from a family with few collisions for every pair of keys (Ch. 41).
+**AVL tree.** A search tree whose subtree heights differ by at most one at every node (Ch. 45).
+**B-tree / B+ tree.** A wide, level search tree / one keeping all keys in linked leaves (Ch. 47).
+**Red-black tree.** A search tree balanced by node colours and equal black height (Ch. 46).
+**Rotation.** A local restructuring that preserves in-order sequence (Ch. 45).
+**Trie.** A tree with character-labelled edges that shares common prefixes (Ch. 48).

@@ -4,7 +4,7 @@
 
 > *A computer scientist studies what can be computed, how cheaply, and how to say it clearly. Lisp is the one language in which the last of those questions can be answered in the language itself.*
 
-**Status:** Installment 30 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 44** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
+**Status:** Installment 31 of the long-term project (Phase 3 begun). Chapters written so far: **1 to 48** and the Part II and III capstones (Parts I to III written; Part IV begun). See [PROGRESS.md](PROGRESS.md) and [TABLE_OF_CONTENTS.md](TABLE_OF_CONTENTS.md).
 
 ---
 
@@ -25312,6 +25312,1118 @@ The invariant is about whole subtrees. Cost is height, and height depends on his
 
 ---
 
+# Chapter 45: AVL Trees
+
+## 45.1 Learning objectives
+
+After this chapter you can: state the AVL balance condition; restore it with rotations; and prove that the height is logarithmic.
+
+## 45.2 Motivation
+
+A binary search tree built from sorted input is a list (Chapter 44). We want O(log n) whatever the order of operations.
+
+## 45.3 Intuition
+
+A mobile hanging from a ceiling: whenever one side grows too heavy (here, too tall), rehang it from a different point. The left-to-right order of the ornaments does not change.
+
+## 45.4 Formal definitions
+
+An **AVL tree** is a binary search tree in which, at **every** node, the heights of the two subtrees differ by at most 1. A **rotation** changes which of two adjacent nodes is the parent while preserving the in-order sequence.
+
+## 45.5 Mathematical foundations: height
+
+Let N(h) be the fewest nodes in an AVL tree of height h. A smallest such tree has a root, one subtree of height h−1 and one of height h−2:
+
+N(0) = 0, N(1) = 1, N(h) = N(h−1) + N(h−2) + 1.
+
+By induction N(h) = F(h+2) − 1, with F the Fibonacci numbers. F grows as φ^h with φ ≈ 1.618, so h is O(log n): about 1.44·log₂n at most.
+
+## 45.6 How it works
+
+After an insertion or deletion, rebuild the path to the root. Where one side is two taller: if the heavy child leans outward or is even, **one** rotation suffices; if it leans inward, rotate the child first (**double** rotation).
+
+## 45.7 Pseudocode
+
+```text
+balance(k, L, R):              { heights differ by at most 2 }
+  if h(L) > h(R)+1:
+    if h(L.left) ≥ h(L.right): single right rotation
+    else: double rotation
+  elif h(R) > h(L)+1: mirror image
+  else: node(k, L, R)
+```
+
+## 45.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch45-avl.lisp
+(in-package :cs)
+
+(defstruct (avl (:constructor %avl (key left right height)))
+  (key 0 :read-only t)
+  (left nil :read-only t)
+  (right nil :read-only t)
+  (height 1 :read-only t))
+
+(defun avl-depth (tree)
+  (if tree (avl-height tree) 0))
+
+(defun avl-node (key left right)
+  (%avl key left right (1+ (max (avl-depth left) (avl-depth right)))))
+
+(defun avl-balance (key left right)
+  "A balanced node, given subtrees whose heights differ by at most 2."
+  (let ((hl (avl-depth left))
+        (hr (avl-depth right)))
+    (cond ((> hl (1+ hr))
+           (let ((ll (avl-left left))
+                 (lr (avl-right left)))
+             (if (>= (avl-depth ll) (avl-depth lr))
+                 (avl-node (avl-key left) ll (avl-node key lr right))
+                 (avl-node (avl-key lr)
+                           (avl-node (avl-key left) ll (avl-left lr))
+                           (avl-node key (avl-right lr) right)))))
+          ((> hr (1+ hl))
+           (let ((rl (avl-left right))
+                 (rr (avl-right right)))
+             (if (>= (avl-depth rr) (avl-depth rl))
+                 (avl-node (avl-key right) (avl-node key left rl) rr)
+                 (avl-node (avl-key rl)
+                           (avl-node key left (avl-left rl))
+                           (avl-node (avl-key right) (avl-right rl) rr)))))
+          (t (avl-node key left right)))))
+
+(defun avl-insert (tree key)
+  (cond ((null tree) (avl-node key nil nil))
+        ((< key (avl-key tree))
+         (avl-balance (avl-key tree) (avl-insert (avl-left tree) key) (avl-right tree)))
+        ((> key (avl-key tree))
+         (avl-balance (avl-key tree) (avl-left tree) (avl-insert (avl-right tree) key)))
+        (t tree)))
+
+(defun avl-min (tree)
+  (if (avl-left tree)
+      (avl-min (avl-left tree))
+      (avl-key tree)))
+
+(defun avl-delete (tree key)
+  (if (null tree)
+      nil
+      (let ((k (avl-key tree))
+            (l (avl-left tree))
+            (r (avl-right tree)))
+        (cond ((< key k) (avl-balance k (avl-delete l key) r))
+              ((> key k) (avl-balance k l (avl-delete r key)))
+              ((null l) r)
+              ((null r) l)
+              (t (let ((successor (avl-min r)))
+                   (avl-balance successor l (avl-delete r successor))))))))
+
+(defun avl-keys (tree)
+  (if tree
+      (append (avl-keys (avl-left tree))
+              (list (avl-key tree))
+              (avl-keys (avl-right tree)))
+      '()))
+
+(defun avl-valid-p (tree &optional low high)
+  "Order, stored heights and balance, at every node."
+  (or (null tree)
+      (let ((k (avl-key tree))
+            (l (avl-left tree))
+            (r (avl-right tree)))
+        (and (or (null low) (< low k))
+             (or (null high) (< k high))
+             (= (avl-height tree) (1+ (max (avl-depth l) (avl-depth r))))
+             (<= (abs (- (avl-depth l) (avl-depth r))) 1)
+             (avl-valid-p l low k)
+             (avl-valid-p r k high)))))
+
+(defun avl-fewest-nodes (h)
+  (let ((a 0) (b 1))                       ; N(0), N(1)
+    (if (zerop h)
+        0
+        (loop repeat (1- h)
+              do (psetf a b b (+ a b 1))
+              finally (return b)))))
+
+(defun avl-from-list (keys)
+  (reduce #'avl-insert keys :initial-value nil))
+```
+
+### Tests
+
+```lisp
+;;; [tested] structures/ch45-avl.lisp
+(deftest test-avl-validator-rejects
+  (let ((leaf (avl-node 3 nil nil)))
+    (check (avl-valid-p (avl-node 2 (avl-node 1 nil nil) leaf)))
+    (check (not (avl-valid-p (avl-node 1 nil (avl-node 2 nil leaf)))))   ; unbalanced
+    (check (not (avl-valid-p (%avl 3 nil nil 7))))                       ; wrong height
+    (check (not (avl-valid-p (avl-node 1 leaf nil))))                    ; 3 left of 1
+    (check (not (avl-valid-p (avl-node 5 nil leaf))))))                  ; 3 right of 5
+
+(deftest test-avl-exhaustive
+  (loop for n from 0 to 7
+        do (dolist (order (all-orderings (iota-list n)))
+             (let ((tree (avl-from-list order)))
+               (check (and (avl-valid-p tree)
+                           (equal (avl-keys tree) (iota-list n))
+                           (<= (avl-fewest-nodes (avl-depth tree)) n)))
+               (dolist (k (iota-list n))
+                 (let ((smaller (avl-delete tree k)))
+                   (check (and (avl-valid-p smaller)
+                               (equal (avl-keys smaller) (remove k (iota-list n)))))))))))
+
+(defun make-avl-subject ()
+  (let ((tree nil))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:insert (setf tree (avl-insert tree x)) nil)
+                 (:delete (setf tree (avl-delete tree x)) nil)
+                 (:member nil)
+                 (:keys (avl-keys tree)))
+          (assert (avl-valid-p tree)))))))
+
+(defun ordered-set-model-step (keys operation)
+  "Like BST-MODEL-STEP, but :MEMBER observes nothing."
+  (if (eq (first operation) :member)
+      (values keys nil)
+      (bst-model-step keys operation)))
+
+(deftest test-avl-random
+  (let ((rng (make-rng 45)))
+    (dotimes (trial 100)
+      (check (not (first-disagreement
+                   (random-operations rng 200 '(:insert :insert :delete :keys) 60)
+                   #'make-avl-subject #'ordered-set-model-step '()))))))
+
+(deftest test-avl-height
+  (check (equal (loop for h to 7 collect (avl-fewest-nodes h)) '(0 1 2 4 7 12 20 33)))
+  (check (= (avl-depth (avl-from-list (iota-list 1023))) 10)))
+```
+
+## 45.9 Correctness
+
+A rotation preserves the in-order sequence: both sides of each rule list the same subtrees and keys in the same order. For balance, take the left-heavy case with h(R) = h and h(L) = h+2. 
+* If h(LL) = h+1, then h(LR) is h or h+1. After a single rotation the new right child, built from LR and R, has height h+1 or h+2 and its subtrees differ by at most 1. It also differs from LL by at most 1.
+* If h(LL) = h, then h(LR) = h+1, and the subtrees of LR have height h or h−1. After the double rotation both new children have height h+1, and each pairs subtrees differing by at most 1. ∎
+
+## 45.10 Complexity analysis
+
+Search, insert and delete are O(log n). Insertion needs at most one single or double rotation; deletion may rotate at every level. `avl-keys` above uses `append` and costs O(n log n) on a balanced tree; `bst-keys` shows the linear way.
+
+## 45.11 Practical applications
+
+Ordered maps and indexes where lookups outnumber updates.
+
+## 45.12 Alternatives and comparisons
+
+AVL trees are more strictly balanced than red-black trees (Chapter 46), so they are shallower, at the price of possibly more restructuring on deletion.
+
+## 45.13 Common mistakes
+
+* Handling only the single rotation.
+* Using `>` instead of `>=` to choose it: deletion can produce an even heavy child, which needs the single rotation.
+* Stale stored heights. Here `avl-node` computes them, so they cannot drift.
+
+## 45.14 Macro Verdict
+
+**No macro.** The mirror-image cases invite one, but written out they can be read and tested; a macro that generates both directions hides which is which.
+
+## 45.15 Exercises
+
+1. *(Beginner)* Which rotation does inserting 3, 1, 2 need?
+2. *(Intermediate)* Build an AVL tree of height h with the fewest nodes and check its size.
+3. *(Advanced)* Why does one rotation restore the old height after an insertion, but not always after a deletion?
+
+## 45.16 Further reading
+
+Adelson-Velsky and Landis, "An algorithm for the organization of information" (1962). Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.3.
+
+## 45.17 Chapter summary
+
+A local height condition, restored by rotations, forces logarithmic height.
+
+---
+
+# Chapter 46: Red-Black Trees
+
+## 46.1 Learning objectives
+
+After this chapter you can: state the red-black invariants; derive the height bound; insert by rebalancing on the way up; and delete without breaking black height.
+
+## 46.2 Motivation
+
+Red-black trees keep a looser balance than AVL trees with one bit of information per node, and are a common choice for ordered maps in libraries.
+
+## 46.3 Intuition
+
+Count only black nodes and every path is the same length. Red nodes are padding, and padding may never be doubled, so no path is more than twice another.
+
+## 46.4 Formal definitions
+
+A **red-black tree** is a binary search tree with coloured nodes where: the root is black; a red node has no red child; and every path from the root to an empty tree contains the same number of black nodes, the **black height**.
+
+## 46.5 Mathematical foundations
+
+A tree of black height b has at least 2^b − 1 nodes (by induction), and height h ≤ 2b since reds cannot be adjacent. So h ≤ 2·log₂(n+1).
+
+These trees correspond to **2-3-4 trees**: a black node with its red children is one wide node of up to three keys (compare Chapter 47).
+
+## 46.6 How it works
+
+**Insert** a red leaf, which keeps black height but may create two reds in a row. Every such case is repaired by the same shape: a red node with two black children, which may push the problem upwards. Finally blacken the root.
+
+**Delete** is harder: removing a black node leaves one path short. We follow Kahrs' functional formulation: join the two subtrees of the removed node, then repair a short left or right side on the way up.
+
+## 46.7 Pseudocode
+
+```text
+balance a black node with a red child that has a red child
+   → red(black(a, x, b), y, black(c, z, d))
+```
+
+## 46.8 Common Lisp implementation
+
+```lisp
+;;; [tested] structures/ch46-red-black.lisp
+(in-package :cs)
+
+(defstruct (rbn (:constructor rbn (color key left right)))
+  (color :black :read-only t)
+  (key 0 :read-only t)
+  (left nil :read-only t)
+  (right nil :read-only t))
+
+(defun rb-red-p (node) (and node (eq (rbn-color node) :red)))
+(defun rb-black-node-p (node) (and node (eq (rbn-color node) :black)))
+
+(defun rb-paint (color node)
+  (and node (rbn color (rbn-key node) (rbn-left node) (rbn-right node))))
+
+(defun rb-balance (l k r)
+  "A node meant to be black, repairing any red-red pair just below it."
+  (cond ((and (rb-red-p l) (rb-red-p r))
+         (rbn :red k (rb-paint :black l) (rb-paint :black r)))
+        ((and (rb-red-p l) (rb-red-p (rbn-left l)))
+         (rbn :red (rbn-key l)
+              (rb-paint :black (rbn-left l))
+              (rbn :black k (rbn-right l) r)))
+        ((and (rb-red-p l) (rb-red-p (rbn-right l)))
+         (let ((m (rbn-right l)))
+           (rbn :red (rbn-key m)
+                (rbn :black (rbn-key l) (rbn-left l) (rbn-left m))
+                (rbn :black k (rbn-right m) r))))
+        ((and (rb-red-p r) (rb-red-p (rbn-right r)))
+         (rbn :red (rbn-key r)
+              (rbn :black k l (rbn-left r))
+              (rb-paint :black (rbn-right r))))
+        ((and (rb-red-p r) (rb-red-p (rbn-left r)))
+         (let ((m (rbn-left r)))
+           (rbn :red (rbn-key m)
+                (rbn :black k l (rbn-left m))
+                (rbn :black (rbn-key r) (rbn-right m) (rbn-right r)))))
+        (t (rbn :black k l r))))
+
+(defun rb-contains-p (tree key)
+  (loop while tree
+        do (cond ((< key (rbn-key tree)) (setf tree (rbn-left tree)))
+                 ((> key (rbn-key tree)) (setf tree (rbn-right tree)))
+                 (t (return t)))))
+
+(defun rb-insert (tree key)
+  (labels ((ins (node)
+             (if (null node)
+                 (rbn :red key nil nil)
+                 (let ((k (rbn-key node))
+                       (l (rbn-left node))
+                       (r (rbn-right node)))
+                   (flet ((build (left right)
+                            (if (rb-red-p node)
+                                (rbn :red k left right)
+                                (rb-balance left k right))))
+                     (if (< key k)
+                         (build (ins l) r)
+                         (build l (ins r))))))))
+    (if (rb-contains-p tree key)
+        tree
+        (rb-paint :black (ins tree)))))
+```
+
+### Deletion
+
+```lisp
+;;; [tested] structures/ch46-red-black.lisp
+(defun rb-short-left (l k r)
+  "L has black height one less than R; repair."
+  (cond ((rb-red-p l) (rbn :red k (rb-paint :black l) r))
+        ((rb-black-node-p r) (rb-balance l k (rb-paint :red r)))
+        (t (let ((m (rbn-left r)))               ; R is red, M is black
+             (rbn :red (rbn-key m)
+                  (rbn :black k l (rbn-left m))
+                  (rb-balance (rbn-right m) (rbn-key r)
+                              (rb-paint :red (rbn-right r))))))))
+
+(defun rb-short-right (l k r)
+  "R has black height one less than L; repair."
+  (cond ((rb-red-p r) (rbn :red k l (rb-paint :black r)))
+        ((rb-black-node-p l) (rb-balance (rb-paint :red l) k r))
+        (t (let ((m (rbn-right l)))              ; L is red, M is black
+             (rbn :red (rbn-key m)
+                  (rb-balance (rb-paint :red (rbn-left l)) (rbn-key l) (rbn-left m))
+                  (rbn :black k (rbn-right m) r))))))
+
+(defun rb-join (a b)
+  "Join two trees of equal black height, all keys of A below all keys of B."
+  (cond ((null a) b)
+        ((null b) a)
+        ((and (rb-red-p b) (not (rb-red-p a)))
+         (rbn :red (rbn-key b) (rb-join a (rbn-left b)) (rbn-right b)))
+        ((and (rb-red-p a) (not (rb-red-p b)))
+         (rbn :red (rbn-key a) (rbn-left a) (rb-join (rbn-right a) b)))
+        (t (let ((m (rb-join (rbn-right a) (rbn-left b)))
+                 (color (rbn-color a)))
+             (cond ((rb-red-p m)
+                    (rbn :red (rbn-key m)
+                         (rbn color (rbn-key a) (rbn-left a) (rbn-left m))
+                         (rbn color (rbn-key b) (rbn-right m) (rbn-right b))))
+                   ((eq color :red)
+                    (rbn :red (rbn-key a) (rbn-left a)
+                         (rbn :red (rbn-key b) m (rbn-right b))))
+                   (t (rb-short-left (rbn-left a) (rbn-key a)
+                                     (rbn :black (rbn-key b) m (rbn-right b)))))))))
+
+(defun rb-delete (tree key)
+  (labels ((del (node)
+             (let ((k (rbn-key node))
+                   (l (rbn-left node))
+                   (r (rbn-right node)))
+               (cond ((< key k)
+                      (if (rb-black-node-p l)
+                          (rb-short-left (del l) k r)
+                          (rbn :red k (del l) r)))
+                     ((> key k)
+                      (if (rb-black-node-p r)
+                          (rb-short-right l k (del r))
+                          (rbn :red k l (del r))))
+                     (t (rb-join l r))))))
+    ;; The repairs assume something is really removed.
+    (if (rb-contains-p tree key)
+        (rb-paint :black (del tree))
+        tree)))
+```
+
+### Validation and tests
+
+```lisp
+;;; [tested] structures/ch46-red-black.lisp
+(defun rb-black-height (tree &optional low high)
+  "The black height, or NIL if order, colour or balance is violated."
+  (if (null tree)
+      0
+      (let ((k (rbn-key tree))
+            (l (rbn-left tree))
+            (r (rbn-right tree)))
+        (when (and (or (null low) (< low k))
+                   (or (null high) (< k high))
+                   (not (and (rb-red-p tree) (or (rb-red-p l) (rb-red-p r)))))
+          (let ((hl (rb-black-height l low k))
+                (hr (rb-black-height r k high)))
+            (when (and hl hr (= hl hr))
+              (if (rb-red-p tree) hl (1+ hl))))))))
+
+(defun rb-valid-p (tree)
+  (and (not (rb-red-p tree)) (rb-black-height tree) t))
+
+(defun rb-keys (tree)
+  (let ((out '()))
+    (labels ((walk (node)
+               (when node
+                 (walk (rbn-right node))
+                 (push (rbn-key node) out)
+                 (walk (rbn-left node)))))
+      (walk tree))
+    out))
+
+(defun rb-height (tree)
+  (if tree
+      (1+ (max (rb-height (rbn-left tree)) (rb-height (rbn-right tree))))
+      0))
+
+(deftest test-rb-validator-rejects
+  (check (rb-valid-p (rbn :black 2 (rbn :red 1 nil nil) nil)))
+  (check (not (rb-valid-p (rbn :red 1 nil nil))))                             ; red root
+  (check (not (rb-valid-p (rbn :black 3 (rbn :red 2 (rbn :red 1 nil nil) nil) nil))))
+  (check (not (rb-valid-p (rbn :black 2 (rbn :black 1 nil nil) nil))))        ; heights
+  (check (not (rb-valid-p (rbn :black 1 (rbn :red 2 nil nil) nil))))          ; order
+  (check (not (rb-valid-p (rbn :black 3 nil (rbn :red 2 nil nil))))))
+
+(deftest test-rb-exhaustive
+  (loop for n from 0 to 7
+        do (dolist (order (all-orderings (iota-list n)))
+             (let ((tree (reduce #'rb-insert order :initial-value nil)))
+               (check (and (rb-valid-p tree) (equal (rb-keys tree) (iota-list n))))
+               (dolist (k (iota-list n))
+                 (let ((smaller (rb-delete tree k)))
+                   (check (and (rb-valid-p smaller)
+                               (equal (rb-keys smaller) (remove k (iota-list n))))))))))
+  (let ((tree (reduce #'rb-insert '(2 1 3) :initial-value nil)))
+    (check (eq (rb-delete tree 9) tree))))
+
+(defun make-rb-subject ()
+  (let ((tree nil))
+    (lambda (operation)
+      (destructuring-bind (name x) operation
+        (prog1 (ecase name
+                 (:insert (setf tree (rb-insert tree x)) nil)
+                 (:delete (setf tree (rb-delete tree x)) nil)
+                 (:member (rb-contains-p tree x))
+                 (:keys (rb-keys tree)))
+          (assert (rb-valid-p tree)))))))
+
+(deftest test-rb-random
+  (let ((rng (make-rng 46)))
+    (dotimes (trial 200)
+      (check (not (first-disagreement
+                   (random-operations rng 200 '(:insert :insert :delete :member :keys) 60)
+                   #'make-rb-subject #'bst-model-step '())))))
+  (let ((tree (reduce #'rb-insert (iota-list 1023) :initial-value nil)))
+    (check (<= (rb-height tree) 20))))
+```
+
+## 46.9 Correctness
+
+**Insertion:** black height is unchanged by adding a red leaf and by each `rb-balance` case, which keeps one black node on every path through the rebuilt shape; a red-red pair can survive only at the top, where blackening removes it. **Deletion** rests on the preconditions in the docstrings of the two repair functions and `rb-join`. We do not give the full case proof; see Kahrs. What we offer instead is evidence: every insertion order up to seven keys, every deletion from each, and random sequences on larger trees, all validated.
+
+## 46.10 Complexity analysis
+
+All operations are O(log n); `rb-contains-p` before a deletion or insertion adds a second descent.
+
+## 46.11 Practical applications
+
+Ordered maps in many standard libraries; schedulers and memory managers.
+
+## 46.12 Alternatives and comparisons
+
+AVL: shallower. B-trees: better locality. Skip lists and treaps: simpler, with probabilistic guarantees.
+
+## 46.13 Common mistakes
+
+* Running deletion repairs for a key that is absent.
+* Forgetting to blacken the root.
+* A validator that checks colours but not black height or order.
+
+## 46.14 Macro Verdict
+
+**No macro here, though this is the strongest case yet.** The five balance cases are patterns, and a pattern-matching macro could state them far more compactly. This project does not have one, and explicit accessors keep every case checkable with ordinary tools.
+
+## 46.15 Exercises
+
+1. *(Beginner)* What are the colours after inserting 1, 2, 3?
+2. *(Intermediate)* Find the largest height among red-black trees built from each order of 1…7.
+3. *(Advanced)* Prove that a tree of black height b has at least 2^b − 1 nodes.
+
+## 46.16 Further reading
+
+Okasaki, "Red-black trees in a functional setting" (1999). Kahrs, "Red-black trees with types" (2001). Guibas and Sedgewick, "A dichromatic framework for balanced trees" (1978).
+
+## 46.17 Chapter summary
+
+Equal black height and no adjacent reds bound the height by twice the logarithm. Insertion is one repair shape; deletion needs care and heavy testing.
+
+---
+
+# Chapter 47: B-Trees and B+ Trees
+
+## 47.1 Learning objectives
+
+After this chapter you can: explain why wide nodes suit block storage; search, insert and delete in a B-tree; bound its height; and describe how a B+ tree supports range scans.
+
+## 47.2 Motivation
+
+When reading a node means reading a disk or flash page, what counts is the **number of pages**, not the number of comparisons (compare the cache model of Chapter 36). A binary tree wastes a page on one key.
+
+## 47.3 Intuition
+
+A library catalogue drawer holds hundreds of cards. Open the right drawer and you have narrowed the search enormously with one motion.
+
+## 47.4 Formal definitions
+
+A **B-tree of minimum degree d ≥ 2**: each node holds keys in increasing order; a non-root node holds between d−1 and 2d−1 keys; the root holds at most 2d−1; an internal node with k keys has k+1 children, whose keys fall in the gaps; and **all leaves have the same depth**.
+
+A **B+ tree** keeps every key in the leaves, uses internal keys only to steer, and links each leaf to the next. (Definitions of "order" vary between books; check which is meant.)
+
+## 47.5 Mathematical foundations: height
+
+With h levels, the root has at least one key and every other node at least d−1 keys and d children. So n ≥ 2d^{h−1} − 1, giving h ≤ 1 + log_d((n+1)/2).
+
+## 47.6 How it works
+
+**Insert** into a leaf. A node with 2d keys splits, sending its median up. The tree grows **at the root**, so all leaves stay level.
+
+**Delete** from a leaf (an internal key is first replaced by its predecessor). A node left with d−2 keys borrows from a neighbouring sibling through the parent, or, if neither can spare one, merges with a sibling and the separating key.
+
+## 47.7 Pseudocode
+
+```text
+fix(parent, i):                          { child i has d−2 keys }
+  if left sibling has ≥ d keys:  rotate one key right through the parent
+  elif right sibling has ≥ d:    rotate one key left
+  else: merge child, separator, sibling
+```
+
+## 47.8 Common Lisp implementation
+
+Nodes hold Lisp lists so the algorithm stays visible; a storage engine would use fixed arrays and page numbers. Updates are persistent. The empty tree is a node with no keys.
+
+```lisp
+;;; [tested] structures/ch47-btrees.lisp
+(in-package :cs)
+
+(defstruct (bt (:constructor bt (keys children)))
+  (keys '() :read-only t)
+  (children '() :read-only t))             ; empty in a leaf
+
+(defun bt-splice (list start count &rest new)
+  "A copy of LIST with COUNT elements at START replaced by NEW."
+  (append (subseq list 0 start) new (nthcdr (+ start count) list)))
+
+(defun bt-rank (keys key)
+  (count-if (lambda (k) (< k key)) keys))
+
+(defun bt-search (tree key)
+  "(values found-p nodes-visited)."
+  (loop for visited from 1
+        do (let ((i (bt-rank (bt-keys tree) key)))
+             (cond ((eql (nth i (bt-keys tree)) key) (return (values t visited)))
+                   ((null (bt-children tree)) (return (values nil visited)))
+                   (t (setf tree (nth i (bt-children tree))))))))
+
+(defun bt-insert-into (node key d)
+  "Return (list node), or (list left median right) if the node had to split."
+  (let* ((keys (bt-keys node))
+         (children (bt-children node))
+         (i (bt-rank keys key)))
+    (cond ((eql (nth i keys) key) (return-from bt-insert-into (list node)))
+          ((null children) (setf keys (bt-splice keys i 0 key)))
+          (t (let ((result (bt-insert-into (nth i children) key d)))
+               (if (rest result)
+                   (destructuring-bind (left median right) result
+                     (setf keys (bt-splice keys i 0 median)
+                           children (bt-splice children i 1 left right)))
+                   (setf children (bt-splice children i 1 (first result)))))))
+    (if (< (length keys) (* 2 d))
+        (list (bt keys children))
+        (let ((m (1- d)))
+          (list (bt (subseq keys 0 m) (and children (subseq children 0 (1+ m))))
+                (nth m keys)
+                (bt (nthcdr (1+ m) keys) (nthcdr (1+ m) children)))))))
+
+(defun bt-insert (tree key d)
+  (let ((result (bt-insert-into tree key d)))
+    (if (rest result)
+        (destructuring-bind (left median right) result
+          (bt (list median) (list left right)))
+        (first result))))
+```
+
+### Deletion
+
+```lisp
+;;; [tested] structures/ch47-btrees.lisp
+(defun bt-max (node)
+  (if (bt-children node)
+      (bt-max (car (last (bt-children node))))
+      (car (last (bt-keys node)))))
+
+(defun bt-fix (keys children i d)
+  "A node from KEYS and CHILDREN, after child I may have dropped below d-1 keys."
+  (let ((child (nth i children))
+        (left (and (plusp i) (nth (1- i) children)))
+        (right (nth (1+ i) children)))
+    (cond
+      ((>= (length (bt-keys child)) (1- d)) (bt keys children))
+      ((and left (>= (length (bt-keys left)) d))
+       (bt (bt-splice keys (1- i) 1 (car (last (bt-keys left))))
+           (bt-splice children (1- i) 2
+                      (bt (butlast (bt-keys left)) (butlast (bt-children left)))
+                      (bt (cons (nth (1- i) keys) (bt-keys child))
+                          (append (last (bt-children left)) (bt-children child))))))
+      ((and right (>= (length (bt-keys right)) d))
+       (bt (bt-splice keys i 1 (first (bt-keys right)))
+           (bt-splice children i 2
+                      (bt (append (bt-keys child) (list (nth i keys)))
+                          (append (bt-children child)
+                                  (and (bt-children right)
+                                       (list (first (bt-children right))))))
+                      (bt (rest (bt-keys right)) (rest (bt-children right))))))
+      (t (let* ((j (if left (1- i) i))
+                (a (nth j children))
+                (b (nth (1+ j) children)))
+           (bt (bt-splice keys j 1)
+               (bt-splice children j 2
+                          (bt (append (bt-keys a) (list (nth j keys)) (bt-keys b))
+                              (append (bt-children a) (bt-children b))))))))))
+
+(defun bt-delete-from (node key d)
+  (let* ((keys (bt-keys node))
+         (children (bt-children node))
+         (i (bt-rank keys key))
+         (here (eql (nth i keys) key)))
+    (cond ((null children)
+           (if here (bt (bt-splice keys i 1) '()) node))
+          (here
+           (let ((predecessor (bt-max (nth i children))))
+             (bt-fix (bt-splice keys i 1 predecessor)
+                     (bt-splice children i 1
+                                (bt-delete-from (nth i children) predecessor d))
+                     i d)))
+          (t (bt-fix keys
+                     (bt-splice children i 1 (bt-delete-from (nth i children) key d))
+                     i d)))))
+
+(defun bt-delete (tree key d)
+  (let ((root (bt-delete-from tree key d)))
+    (if (and (null (bt-keys root)) (bt-children root))
+        (first (bt-children root))             ; the tree shrinks at the root
+        root)))
+```
+
+### Validation and tests
+
+```lisp
+;;; [tested] structures/ch47-btrees.lisp
+(defun bt-levels (tree d &optional low high (rootp t))
+  "The number of levels, or NIL if any B-tree rule is broken."
+  (let ((keys (bt-keys tree))
+        (children (bt-children tree)))
+    (when (and (<= (length keys) (1- (* 2 d)))
+               (or rootp (>= (length keys) (1- d)))
+               (loop for (a b) on keys always (or (null b) (< a b)))
+               (every (lambda (k) (and (or (null low) (< low k))
+                                       (or (null high) (< k high))))
+                      keys))
+      (cond ((null children) 1)
+            ((and keys (= (length children) (1+ (length keys))))
+             (let ((levels (loop for child in children
+                                 for lo in (cons low keys)
+                                 for hi in (append keys (list high))
+                                 collect (bt-levels child d lo hi nil))))
+               (when (and (first levels) (every (lambda (x) (eql x (first levels))) levels))
+                 (1+ (first levels)))))))))
+
+(defun bt-all-keys (tree)
+  (if (null (bt-children tree))
+      (copy-list (bt-keys tree))
+      (loop for child in (bt-children tree)
+            for tail = (bt-keys tree) then (rest tail)
+            nconc (bt-all-keys child)
+            when tail collect (first tail))))
+
+(defun bt-from-list (keys d)
+  (let ((tree (bt '() '())))
+    (dolist (k keys tree)
+      (setf tree (bt-insert tree k d)))))
+
+(deftest test-bt-validator-rejects
+  (flet ((leaf (&rest keys) (bt keys '())))
+    (check (bt-levels (bt '(5) (list (leaf 1) (leaf 9))) 2))
+    (check (not (bt-levels (leaf 1 2 3 4) 2)))                          ; overfull
+    (check (not (bt-levels (bt '(5) (list (leaf 1) (leaf))) 2)))        ; underfull
+    (check (not (bt-levels (leaf 2 1) 2)))                              ; order
+    (check (not (bt-levels (bt '(5) (list (leaf 7) (leaf 9))) 2)))      ; separator
+    (check (not (bt-levels (bt '(5) (list (leaf 1))) 2)))               ; child count
+    (check (not (bt-levels (bt '(5) (list (leaf 1)
+                                          (bt '(8) (list (leaf 7) (leaf 9)))))
+                           2)))))                                       ; leaf depths
+
+(deftest test-bt-exhaustive
+  (dolist (order (all-orderings (iota-list 7)))
+    (let ((tree (bt-from-list order 2)))
+      (check (and (bt-levels tree 2) (equal (bt-all-keys tree) (iota-list 7))))
+      (dolist (k (iota-list 7))
+        (let ((smaller (bt-delete tree k 2)))
+          (check (and (bt-levels smaller 2)
+                      (equal (bt-all-keys smaller) (remove k (iota-list 7))))))))))
+
+(deftest test-bt-drain
+  ;; Delete everything, so that the root disappears several times over.
+  (dolist (d '(2 3))
+    (dolist (order (list (iota-list 60)
+                         (reverse (iota-list 60))
+                         (loop for i below 60 collect (1+ (mod (* 37 i) 60)))))
+      (let ((tree (bt-from-list (iota-list 60) d))
+            (left (iota-list 60)))
+        (dolist (k order)
+          (setf tree (bt-delete tree k d)
+                left (remove k left))
+          (check (and (bt-levels tree d) (equal (bt-all-keys tree) left))))
+        (check (and (null (bt-keys tree)) (null (bt-children tree))))))))
+
+(defun bt-subject (d)
+  (lambda ()
+    (let ((tree (bt '() '())))
+      (lambda (operation)
+        (destructuring-bind (name x) operation
+          (prog1 (ecase name
+                   (:insert (setf tree (bt-insert tree x d)) nil)
+                   (:delete (setf tree (bt-delete tree x d)) nil)
+                   (:member (values (bt-search tree x)))
+                   (:keys (bt-all-keys tree)))
+            (assert (bt-levels tree d))))))))
+
+(deftest test-bt-random
+  (let ((rng (make-rng 47)))
+    (dolist (d '(2 3 5))
+      (dotimes (trial 60)
+        (check (not (first-disagreement
+                     (random-operations rng 300 '(:insert :insert :delete :member :keys) 80)
+                     (bt-subject d) #'bst-model-step '())))))))
+
+(deftest test-bt-pages
+  (let* ((d 16)
+         (tree (bt-from-list (iota-list 5000) d))
+         (levels (bt-levels tree d)))
+    (check (<= (* 2 (expt d (1- levels))) 5001))
+    (loop for k from 1 to 5000 by 37
+          do (multiple-value-bind (found visited) (bt-search tree k)
+               (check found)
+               (check (<= visited levels))))))
+```
+
+### A read-only B+ tree
+
+Built once from sorted keys. Each internal entry pairs a child with the smallest key beneath it, and leaves are chained.
+
+```lisp
+;;; [tested] structures/ch47-btrees.lisp
+(defstruct bpage
+  low                                      ; smallest key under this page
+  items                                    ; keys in a leaf, pages otherwise
+  next                                     ; next leaf
+  leafp)
+
+(defun chunks (list size)
+  (loop while list
+        collect (loop repeat size while list collect (pop list))))
+
+(defun bplus-build (sorted-keys size)
+  "Bulk-load a non-empty sorted list into pages of at most SIZE >= 2 entries."
+  (let ((pages (mapcar (lambda (keys) (make-bpage :low (first keys) :items keys :leafp t))
+                       (chunks (copy-list sorted-keys) size))))
+    (loop for (a b) on pages do (setf (bpage-next a) b))
+    (loop while (rest pages)
+          do (setf pages (mapcar (lambda (group)
+                                   (make-bpage :low (bpage-low (first group)) :items group))
+                                 (chunks pages size))))
+    (first pages)))
+
+(defun bplus-range (root low high)
+  "(values keys-in-[low,high] pages-read)."
+  (let ((page root)
+        (reads 1)
+        (out '()))
+    (loop until (bpage-leafp page)
+          do (let ((chosen (first (bpage-items page))))
+               (dolist (child (rest (bpage-items page)))
+                 (when (<= (bpage-low child) low)
+                   (setf chosen child)))
+               (setf page chosen)
+               (incf reads)))
+    (loop
+      (dolist (k (bpage-items page))
+        (when (<= low k high) (push k out)))
+      (let ((next (bpage-next page)))
+        (if (and next (<= (bpage-low next) high))
+            (progn (setf page next) (incf reads))
+            (return (values (nreverse out) reads)))))))
+
+(deftest test-bplus-range
+  (let* ((keys (loop for i from 0 below 200 by 2 collect i))
+         (root (bplus-build keys 5)))
+    (loop for low from -3 to 203 by 7
+          do (loop for high from low to 205 by 11
+                   do (check (equal (bplus-range root low high)
+                                    (remove-if-not (lambda (k) (<= low k high)) keys)))))
+    ;; 100 keys, 5 per page: 20 leaves, 4 index pages, 1 root: three levels.
+    (check (= (nth-value 1 (bplus-range root 50 50)) 3))
+    ;; The whole range walks the leaf chain.
+    (check (= (nth-value 1 (bplus-range root 0 198)) 22))))
+```
+
+## 47.9 Correctness
+
+A split turns 2d keys into d−1, a median and d: both halves are legal. A merge joins d−2 keys, a separator and d−1 keys into 2d−2, also legal. Splits push a key up and merges pull one down, so only root operations change the depth, and they change it for every leaf at once. ∎
+
+## 47.10 Complexity analysis
+
+Search, insert and delete visit O(log_d n) nodes. Our list-based nodes add O(d) work per node. A B+ range query reads one page per level plus one per further leaf in the range.
+
+## 47.11 Practical applications
+
+Database indexes and filesystems commonly use B-tree variants.
+
+## 47.12 Alternatives and comparisons
+
+Hash indexes answer equality only. Log-structured merge trees favour write-heavy loads. B+ trees are preferred over plain B-trees where range scans matter.
+
+## 47.13 Common mistakes
+
+* Confusing the two common meanings of "order".
+* Splitting without moving the children with the keys.
+* Forgetting to drop an empty root.
+* Assuming bulk-loaded pages are all full enough: our last page on a level may hold a single entry, which is acceptable only because this structure is never updated.
+
+## 47.14 Macro Verdict
+
+**No macro.** `bt-splice` removes the repetition.
+
+## 47.15 Exercises
+
+1. *(Beginner)* With d = 100, how many levels suffice at worst for 10⁶ keys?
+2. *(Intermediate)* Find the number of levels after inserting 1…n in order with d = 2, and observe how full the nodes are.
+3. *(Advanced)* Why are sorted insertions a poor case for space?
+
+## 47.16 Further reading
+
+Bayer and McCreight, "Organization and maintenance of large ordered indexes" (1972). Comer, "The ubiquitous B-tree" (1979).
+
+## 47.17 Chapter summary
+
+Wide, level trees minimize pages read. Splits and merges keep nodes at least about half full.
+
+---
+
+# Chapter 48: Tries and Prefix Trees
+
+## 48.1 Learning objectives
+
+After this chapter you can: store strings so that common prefixes are shared; answer prefix queries; delete and prune; and weigh a trie against a hash table.
+
+## 48.2 Motivation
+
+Autocomplete asks for every word beginning with "comp". A hash table would have to examine every word.
+
+## 48.3 Intuition
+
+A dictionary's thumb index taken to the extreme: choose by the first letter, then the second, and so on.
+
+## 48.4 Formal definitions
+
+A **trie** over an alphabet is a rooted tree whose edges are labelled by characters, with distinct labels below each node. Each node stands for the string spelled on the way to it, and is marked **terminal** if that string is in the set.
+
+## 48.5 Mathematical foundations
+
+The number of nodes equals the number of **distinct prefixes** of the stored words (including the empty one). It is at most 1 + the total length.
+
+## 48.6 How it works
+
+Follow one edge per character. We also store in each node the number of words beneath it, so that counting a prefix needs no traversal.
+
+## 48.7 Pseudocode
+
+```text
+insert(node, w, i):
+  if i = |w|: mark terminal
+  else: insert(child(node, w[i]), w, i+1)
+```
+
+## 48.8 Common Lisp implementation
+
+Children are an alist sorted by character, so words come out in lexicographic order. Nodes are immutable.
+
+```lisp
+;;; [tested] structures/ch48-tries.lisp
+(in-package :cs)
+
+(defstruct (trie (:constructor trie (terminal count children)))
+  (terminal nil :read-only t)
+  (count 0 :read-only t)                   ; words at or below this node
+  (children '() :read-only t))             ; (char . trie), characters increasing
+
+(defun empty-trie () (trie nil 0 '()))
+
+(defun trie-find (node string)
+  "The node reached by spelling STRING, or NIL."
+  (loop for ch across string
+        while node
+        do (setf node (cdr (assoc ch (trie-children node)))))
+  node)
+
+(defun trie-member-p (root word)
+  (let ((node (trie-find root word)))
+    (and node (trie-terminal node))))
+
+(defun trie-with-child (children ch child)
+  "CHILDREN with CH bound to CHILD, or removed if CHILD is empty; order kept."
+  (let ((others (remove ch children :key #'car)))
+    (if (zerop (trie-count child))
+        others
+        (merge 'list (list (cons ch child)) (copy-list others) #'char< :key #'car))))
+
+(defun trie-change (node word i delta)
+  "Add (DELTA = 1) or remove (DELTA = -1) WORD, known to be absent or present."
+  (if (= i (length word))
+      (trie (= delta 1) (+ (trie-count node) delta) (trie-children node))
+      (let* ((ch (char word i))
+             (child (or (cdr (assoc ch (trie-children node))) (empty-trie))))
+        (trie (trie-terminal node)
+              (+ (trie-count node) delta)
+              (trie-with-child (trie-children node) ch
+                               (trie-change child word (1+ i) delta))))))
+
+(defun trie-insert (root word)
+  (if (trie-member-p root word) root (trie-change root word 0 1)))
+
+(defun trie-delete (root word)
+  (if (trie-member-p root word) (trie-change root word 0 -1) root))
+
+(defun trie-words (root &optional (prefix ""))
+  "All words beginning with PREFIX, in lexicographic order."
+  (let ((out '()))
+    (labels ((walk (node so-far)
+               (when (trie-terminal node) (push so-far out))
+               (loop for (ch . child) in (trie-children node)
+                     do (walk child (concatenate 'string so-far (string ch))))))
+      (let ((node (trie-find root prefix)))
+        (when node (walk node prefix))))
+    (nreverse out)))
+
+(defun trie-count-prefix (root prefix)
+  (let ((node (trie-find root prefix)))
+    (if node (trie-count node) 0)))
+
+(defun trie-longest-prefix (root string)
+  "The longest stored word that is a prefix of STRING, or NIL."
+  (let ((node root)
+        (best (and (trie-terminal root) 0)))
+    (loop for ch across string
+          for i from 1
+          do (setf node (cdr (assoc ch (trie-children node))))
+          while node
+          when (trie-terminal node) do (setf best i))
+    (and best (subseq string 0 best))))
+
+(defun trie-node-count (node)
+  (1+ (loop for (nil . child) in (trie-children node)
+            sum (trie-node-count child))))
+
+(defun trie-valid-p (node &optional (rootp t))
+  (and (= (trie-count node)
+          (+ (if (trie-terminal node) 1 0)
+             (loop for (nil . child) in (trie-children node) sum (trie-count child))))
+       (or rootp (plusp (trie-count node)))           ; no dead branches
+       (loop for (a b) on (mapcar #'car (trie-children node))
+             always (or (null b) (char< a b)))
+       (every (lambda (pair) (trie-valid-p (cdr pair) nil)) (trie-children node))))
+```
+
+### Tests
+
+```lisp
+;;; [tested] structures/ch48-tries.lisp
+(defun words-over (alphabet max-length)
+  (mapcar (lambda (chars) (coerce chars 'string))
+          (all-lists (coerce alphabet 'list) max-length)))
+
+(defun make-trie-subject (words)
+  (lambda ()
+    (let ((root (empty-trie)))
+      (lambda (operation)
+        (destructuring-bind (name x) operation
+          (let ((w (nth x words)))
+            (prog1 (ecase name
+                     (:add (setf root (trie-insert root w)) nil)
+                     (:remove (setf root (trie-delete root w)) nil)
+                     (:starting (trie-words root w))
+                     (:counting (trie-count-prefix root w))
+                     (:longest (trie-longest-prefix root w)))
+              (assert (trie-valid-p root)))))))))
+
+(defun trie-model-step (words)
+  (lambda (stored operation)
+    (destructuring-bind (name x) operation
+      (let* ((w (nth x words))
+             (starting (remove-if-not (lambda (s) (eql (search w s) 0)) stored))
+             (prefixes (remove-if-not (lambda (s) (eql (search s w) 0)) stored)))
+        (ecase name
+          (:add (values (adjoin w stored :test #'string=) nil))
+          (:remove (values (remove w stored :test #'string=) nil))
+          (:starting (values stored (sort (copy-list starting) #'string<)))
+          (:counting (values stored (length starting)))
+          (:longest (values stored
+                            (first (sort (copy-list prefixes) #'> :key #'length)))))))))
+
+(deftest test-trie
+  (let ((words (words-over "ab" 3))
+        (rng (make-rng 48)))
+    (dotimes (trial 300)
+      (check (not (first-disagreement
+                   (random-operations rng 60 '(:add :add :remove :starting :counting :longest)
+                                      (length words))
+                   (make-trie-subject words) (trie-model-step words) '()))))))
+
+(deftest test-trie-validator-rejects
+  (let ((leaf (trie t 1 '())))
+    (check (trie-valid-p (trie nil 1 (list (cons #\a leaf)))))
+    (check (not (trie-valid-p (trie nil 2 (list (cons #\a leaf))))))           ; count
+    (check (not (trie-valid-p (trie nil 1 (list (cons #\a leaf)
+                                                (cons #\b (empty-trie)))))))  ; dead branch
+    (check (not (trie-valid-p (trie nil 2 (list (cons #\b leaf)
+                                                (cons #\a leaf))))))))        ; order
+
+(deftest test-trie-shares-prefixes
+  (let ((root (reduce #'trie-insert '("car" "cart" "cat" "dog")
+                      :initial-value (empty-trie))))
+    ;; "", c, ca, car, cart, cat, d, do, dog
+    (check (= (trie-node-count root) 9))
+    (check (= (trie-node-count (trie-delete root "dog")) 6))))
+```
+
+## 48.9 Correctness
+
+The count equation holds at each node, by induction: insertion of an absent word adds 1 along exactly one path, deletion of a present one subtracts 1. A child is dropped exactly when its count reaches 0, so there are no dead branches. Lexicographic output: a node's own word is a prefix of all words below it and is emitted first, and children are visited in character order. ∎
+
+## 48.10 Complexity analysis
+
+For a word of length L and alphabet size σ, lookup costs O(L·σ) with alists (O(L) with direct-indexed children, at more space). Updates copy the path. `trie-words` costs more than the output size because `concatenate` copies each partial string.
+
+## 48.11 Practical applications
+
+Autocomplete, routing tables (longest-prefix match), dictionaries in text tools.
+
+## 48.12 Alternatives and comparisons
+
+A hash table is simpler for exact lookup. A sorted vector also answers prefix queries by binary search. **Radix trees** merge single-child chains to save nodes; the string chapters later build on related ideas.
+
+## 48.13 Common mistakes
+
+* Treating "node exists" as "word stored".
+* Leaving dead branches after deletion.
+* Using `char<` order and expecting dictionary collation for natural languages.
+
+## 48.14 Macro Verdict
+
+**No macro.**
+
+## 48.15 Exercises
+
+1. *(Beginner)* How many nodes does a trie of "a", "ab", "abc" have?
+2. *(Intermediate)* Return the longest common prefix of all stored words.
+3. *(Advanced)* Find all stored words matching a pattern where `?` stands for any one character.
+
+## 48.16 Further reading
+
+Fredkin, "Trie memory" (1960). Morrison, "PATRICIA" (1968).
+
+## 48.17 Chapter summary
+
+A trie spends one node per distinct prefix and answers prefix questions in time proportional to the prefix.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -25500,4 +26612,9 @@ Notes, for honesty:
   3. One wrong chapter number (inverted indexes) was corrected before release.
   4. **Not established.** Proofs are by hand; citations are from memory; Knuth's linear-probing estimates are quoted, not derived or measured.
 
-*End of installment 30. Next: Chapter 45 (see PROGRESS.md).*
+* **Installment 31 (chapters 45-48).** Environment: SBCL 2.2.9.debian. All three modes: 546 tests, 237248 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed. A re-read found a garbled step in the AVL rotation proof (rewritten) and a reference in 46.14 to a pattern matcher this project does not have (removed).
+  2. **Mutation testing:** 30 new mutants; 1 survived the first run, showing that no test had ever made a B-tree's root disappear. A test that empties whole trees was added; all 30 are then detected and the no-op control survives.
+  3. **Not established.** Red-black deletion is supported by exhaustive tests to 7 keys and random tests, not by the full case proof. Proofs are by hand and citations from memory.
+
+*End of installment 31. Next: Chapter 49 (see PROGRESS.md).*
