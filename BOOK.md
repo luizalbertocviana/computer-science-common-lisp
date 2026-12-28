@@ -20665,15 +20665,25 @@ Part II taught the language. Part III asks the three questions that apply to any
 
 ## 27.1 Learning objectives
 
-After this chapter you can: separate a **problem**, an **instance**, an **algorithm** and a **program**; write a specification as a precondition and a postcondition, and test an implementation against it; state a cost model and say what it hides; and explain why some functions have no algorithm at all.
+After this chapter you can:
+
+* separate a **problem**, an **instance**, an **algorithm** and a **program**, and say which of the four a given sentence is about;
+* write a specification as a precondition and a postcondition, and test an implementation against it until you find the smallest counterexample;
+* define a small machine model, count its steps **exactly**, and prove a loop on it;
+* state a cost model and say what it hides;
+* explain why some functions have no algorithm at all, and what that argument does *not* show.
 
 ## 27.2 Motivation
 
 "Multiply two numbers" is not an algorithm, and `(* a b)` does not tell you how it is done. To compare two methods, or to prove that no method exists, we need to say what a method *is* and what one step of it costs.
 
+The questions of Part III all depend on this. "Is it correct?" has no meaning until there is a statement of what correct is. "Is it fast?" has no meaning until there is a unit of work. "Can it be done at all?" has no meaning until we know what "it" and "done" are. Programmers usually leave all three implicit and get away with it, because the specification is obvious, the numbers are small and the problem is solvable. The interesting failures happen exactly when one of those stops being true: a sort that silently drops duplicates satisfies a careless specification; a "constant time" multiplication stops being constant on a 10,000-bit number; a request to "detect all infinite loops" turns out to ask for something that does not exist.
+
 ## 27.3 Intuition
 
 A recipe that a patient clerk can follow with no insight: finitely many instructions, each unambiguous, applied to some input, stopping with an answer. The clerk may need unlimited scratch paper, but never a clever idea.
+
+It helps to keep three layers apart. The **problem** says *what* is wanted: "given a and a natural number b, return their product." An **algorithm** says *how*, in steps a clerk could follow: "add a to a running total b times", or "halve b and double a". A **program** says it in a language with all its details: this Lisp function, with these variable names, on this implementation. One problem has many algorithms, and one algorithm has many programs. Claims live on different layers too. "Multiplication is commutative" is about the problem. "Halving takes about log₂b passes" is about the algorithm. "This version allocates no memory for fixnums" is about a program.
 
 ## 27.4 Formal definitions
 
@@ -20686,9 +20696,33 @@ Several outputs may be acceptable: "return *a* position of the key" is a relatio
 
 The definition above is informal. The formal ones (Turing machines, the lambda calculus of Chapter 14, register machines) were shown to compute the same class of functions. The **Church–Turing thesis** says this class is exactly what is intuitively computable. It is a thesis, not a theorem: "intuitively computable" is not a mathematical object.
 
+Each of the five properties in the definition of an algorithm excludes something tempting.
+
+* **Finiteness of the description** excludes "a table of all the answers" when there are infinitely many inputs.
+* **Definiteness** excludes "choose a good pivot": which one? A randomized algorithm (Chapter 33) is still definite, because "read a random number" is an unambiguous step.
+* **Effectiveness** excludes "if this program halts, return 1": the condition is perfectly precise and no basic operation decides it.
+* **Termination** excludes a loop that searches forever for a counterexample that may not exist.
+* **Inputs and outputs** tie the method to a specification; a process with no output can be useful (an operating system) but is not an algorithm in this sense.
+
+A **decision problem** is the special case where the output is yes or no. Much of the theory of computation is phrased with decision problems because they are easy to compare (Part X).
+
 ## 27.5 Mathematical foundations: more problems than programs
 
 A program is a finite string over a finite alphabet, so there are countably many. Functions from the naturals to {0, 1} are uncountable: given any list f₀, f₁, f₂, …, the function d(i) = 1 − fᵢ(i) differs from every fᵢ at i. So **some functions are computed by no program**. This argument exhibits no interesting example; the halting problem (Part X) does.
+
+The counting argument is worth doing concretely. The test `test-diagonal` below takes four functions and builds a fifth that disagrees with each of them somewhere:
+
+```text
+          n=0  n=1  n=2  n=3
+   f0      0    0    0    0        constantly 0
+   f1      1    1    1    1        constantly 1
+   f2      0    1    0    1        n mod 2
+   f3      1    1    0    0        1 if n < 2
+           ─────────────────
+   d       1    0    1    1        the diagonal 0,1,0,0 flipped
+```
+
+Row i and row d differ in column i, so d is not row i, for any i. Nothing in the argument depends on there being only four rows: with an infinite list f₀, f₁, f₂, … the same d differs from all of them. So no list of 0/1 functions is complete, and in particular no list of *programs* covers all functions. Cantor used the same construction in 1891 to show that the infinite binary sequences cannot be listed.
 
 ## 27.6 How it works: a machine we can count
 
@@ -20707,6 +20741,12 @@ To talk about steps we fix a machine. Ours is a small **random access machine**:
 
 Here x is a register name or a natural number, and a bare symbol in the program is a label.
 
+The machine is deliberately poor. It has no multiplication, because multiplication is what we want to analyze. `:sub` stops at zero so that registers stay natural numbers. There is no indirect addressing (no "the register whose number is in r"), which a full random access machine needs in order to handle arrays; we do not need it here. Three decisions matter for the step counts:
+
+* **Labels cost nothing.** They are names for places, not instructions.
+* **Every executed instruction costs 1**, including a jump that is not taken and the final `:halt`.
+* **A run can be cut off.** The `fuel` argument bounds the number of steps, so that running a looping program returns a status instead of hanging the image.
+
 ## 27.7 Algorithms and pseudocode
 
 Two ways to multiply a by a natural number b:
@@ -20719,6 +20759,22 @@ repeated-addition(a, b):            halving(a, b):
       b ← b − 1                           a ← a + a ; b ← ⌊b/2⌋
   return r                            return r
 ```
+
+Both loops maintain the same quantity. Watch r + a·b while halving multiplies a = 7 by b = 13:
+
+```text
+ at `top`      r      a     b     r + a·b
+ ───────────────────────────────────────
+     1         0      7    13       91      b odd: add a to r
+     2         7     14     6       91      b even
+     3         7     28     3       91      b odd
+     4        35     56     1       91      b odd
+     5        91    112     0       91      stop: r is the answer
+```
+
+Repeated addition would pass through `top` fourteen times for the same inputs, halving passes five times. The table is also a preview of the proof in §27.9: one column never changes, and another strictly decreases.
+
+Halving is very old. It is essentially the method of doubling described in the Rhind papyrus, and it is often called *Russian peasant multiplication*.
 
 ## 27.8 Common Lisp implementation
 
@@ -20815,7 +20871,17 @@ Returns (values register-reader steps status); STATUS is :HALTED or :OUT-OF-FUEL
            (error () t))))
 ```
 
-The step counts are **exact**, and the tests assert them: 4b + 3 against 6L + 3, where L = `(integer-length b)` is the number of bits of b.
+Three design decisions deserve a sentence each.
+
+**The program is a list, and the program counter is a tail of that list.** A jump is `(member label program)`, which returns the rest of the program from the label onward. No array of addresses is needed, and "fell off the end" is simply `pc` being `nil`. Jumping costs time linear in the program's length on the *host*, but it is one step on the *machine*, and we count machine steps.
+
+**`ram-run` returns a function for reading registers**, not the hash table. The caller can ask for any register and cannot change one. It is the closure-as-accessor pattern of Chapter 14.
+
+**`done` is a local function that performs `return-from`.** Three different places end a run (the end of the program, `:halt`, and exhausted fuel), and each returns the same three values. A local function says that once.
+
+The step counts are **exact**, and the tests assert them: 4b + 3 against 6L + 3, where L = `(integer-length b)` is the number of bits of b. For a = 7 and b = 13 that is 55 steps against 27. For b = 1,000,000 the formulas give 4,000,003 against 123.
+
+Where do they come from? Repeated addition executes four instructions per pass (test, add, subtract, jump), b times. Halving executes six per pass whether b is odd or even, one pass per bit. Both add three for the initial `:set`, the final test and `:halt`.
 
 ### Specifications you can run
 
@@ -20896,9 +20962,17 @@ returns an output rejected by POSTCONDITION. Returns (values instance found-p)."
           do (check (/= (funcall d i) (funcall f i))))))
 ```
 
+`find-counterexample` returns two values, the witness and a flag, because the witness can legitimately be `nil`: the empty list is often the input that breaks a program, and a single `nil` result could not be told apart from "nothing found". It also counts a *crash* as a failure, since an algorithm that signals an error on a legal input has not met its postcondition.
+
+The test then plays through the classic specification bug. The function that always returns the empty list is a perfectly good "sorting algorithm" if all we demand is that the output be ordered. Adding the permutation condition rejects it. The subtler mutant, which removes duplicates while sorting, passes on every list without repeats and fails first at `(0 0)`. A random test drawing numbers from a large range might run for a long time before repeating one; the exhaustive search over a *tiny* alphabet cannot miss it.
+
 ## 27.9 Correctness
 
 **Halving multiplication.** Claim: at every arrival at `top`, r + a·b equals the product A·B of the inputs. Initially r = 0, a = A, b = B. One pass with b = 2q + s (s ∈ {0,1}) produces r′ = r + s·a, a′ = 2a, b′ = q, and r′ + a′b′ = r + s·a + 2aq = r + a·b. The loop ends because b strictly decreases while positive; then b = 0, so r = A·B. ∎ Chapter 28 turns this pattern into a method.
+
+The proof has the three parts that every loop proof in this book will have: the claim holds on entry, one pass preserves it, and at exit it gives what we wanted. Termination is argued separately. Notice what the proof did *not* use: the size of a or b, the machine's instruction set, or any test run. The exhaustive test over a < 20 and b < 40 is a check that the *program* matches the *pseudocode*; the proof is about all inputs.
+
+Repeated addition has an even simpler invariant, r + a·b = A·B again, with the step r′ = r + a, b′ = b − 1: (r + a) + a(b − 1) = r + a·b. Two different algorithms, one invariant. The invariant belongs to the problem; how fast b shrinks belongs to the algorithm.
 
 ## 27.10 Complexity: what does a step cost?
 
@@ -20916,9 +20990,21 @@ The **unit-cost model** charges 1 per instruction whatever the size of the numbe
 
 So repeated addition is **linear in the value** of b and therefore **exponential in the number of bits** of b; halving is linear in the number of bits. Input *size* means bits, unless a chapter says otherwise.
 
+The gap between unit cost and bit cost is easy to underestimate. Starting from 2 and squaring k times produces 2^(2^k). After only ten squarings the result has 1,025 bits; after thirty, about a billion, which is more than a hundred megabytes, produced by a loop the unit-cost model prices at thirty steps.
+
+| b | value of b | bits of b | steps by repeated addition | steps by halving |
+|---|---|---|---|---|
+| 15 | 15 | 4 | 63 | 27 |
+| 1,023 | about 10³ | 10 | 4,095 | 63 |
+| 2³² − 1 | about 4·10⁹ | 32 | about 1.7·10¹⁰ | 195 |
+
+Each extra bit of input doubles the worst case of the first algorithm and adds six steps to the second. That is what "exponential in the input size" means.
+
 ## 27.11 Practical applications
 
 Halving multiplication is the same scheme as fast exponentiation (`mod-expt`, Chapter 7) with addition in place of multiplication. Fuel-limited interpreters are used wherever untrusted programs must be stopped.
+
+The idea of running a specification is used in production under the name **property-based testing** (Chapter 21): state what must be true of every output, generate many inputs, and report a small failing one. The idea of a machine with a step budget appears in smart-contract platforms, which charge "gas" per instruction, in sandboxes for user-submitted code, and in the interpreters of this book, where a bounded run turns a possible hang into a value a test can check.
 
 ## 27.12 Alternatives and comparisons
 
@@ -20929,6 +21015,8 @@ Halving multiplication is the same scheme as fast exponentiation (`mod-expt`, Ch
 | Turing machine | impossibility and complexity classes | practical efficiency |
 | Measurement (Chapter 21) | this program on this machine | behaviour on other inputs |
 
+The models are not rivals; each answers a different question and abstracts away what that question does not need. The Turing machine is nearly useless for saying which of two sorting programs to ship, and the unit-cost RAM is nearly useless for proving that no program can exist. A good habit is to name the model in the same sentence as the claim: "Θ(n log n) *comparisons*", "O(n) *word operations*", "so many *bit operations*".
+
 ## 27.13 Common mistakes
 
 * Calling an algorithm correct without saying correct *for which specification*.
@@ -20936,9 +21024,18 @@ Halving multiplication is the same scheme as fast exponentiation (`mod-expt`, Ch
 * Using unit cost on bignums.
 * Treating a fuel limit running out as proof that a program loops. It shows only that it had not stopped yet.
 
+* Confusing the problem with one algorithm for it. "Multiplication is quadratic" is false as a statement about the problem: it describes the schoolbook method, and faster ones exist (Karatsuba's method, for example).
+* Testing only inputs that satisfy an unstated precondition. If the specification says "b is a natural number", say so; repeated addition never terminates for b = −1.
+* Believing that a counterexample search that found nothing proved something. It proved the claim for the instances it tried.
+
 ## 27.14 Macro Verdict
 
-**No macro.** A RAM program is data, read and validated at run time, and specifications are ordinary functions passed as values. A `define-specification` form would only rename `defun`.
+| Construct | Verdict |
+|---|---|
+| `ram-run`, `ram-check-program` | **Functions.** A RAM program is data, read and validated at run time; programs can be built, stored and inspected like any list. |
+| specifications and `find-counterexample` | **Functions.** Predicates are ordinary functions passed as values. |
+| a `define-specification` form | **Considered and rejected.** It would only rename `defun`. |
+| a macro that compiles a RAM program into a `tagbody` | **Not here.** It would run faster, but the point of this machine is to count its steps, and speed is not a goal. |
 
 ## 27.15 Exercises
 
@@ -20950,11 +21047,17 @@ Halving multiplication is the same scheme as fast exponentiation (`mod-expt`, Ch
 
 ## 27.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 1, section 1.1. Turing, "On computable numbers" (1936). Cormen et al., *Introduction to Algorithms*, chapters on the RAM model.
+* Knuth, *The Art of Computer Programming*, Volume 1, section 1.1, for the five properties of an algorithm.
+* Turing, "On computable numbers, with an application to the Entscheidungsproblem," *Proceedings of the London Mathematical Society*, 1936.
+* Cormen, Leiserson, Rivest and Stein, *Introduction to Algorithms*, the chapters on the RAM model.
+* Sipser, *Introduction to the Theory of Computation*, on the Church–Turing thesis and diagonalization.
 
 ## 27.17 Chapter summary
 
-A problem is a relation given by a precondition and a postcondition; an algorithm is a finite, definite, effective method that always terminates and satisfies it. Cost means nothing without a model. There are countably many programs and uncountably many functions, so most functions have no algorithm.
+* A **problem** is a relation given by a precondition and a postcondition; an **algorithm** is a finite, definite, effective method that always terminates and satisfies it; a **program** writes it in a language.
+* A specification that can be run finds its own counterexamples. A postcondition with a missing half accepts wrong programs.
+* Cost means nothing without a model. Halving and repeated addition solve one problem in 6L + 3 and 4b + 3 steps, and the difference is exponential in the number of bits.
+* There are countably many programs and uncountably many functions, so most functions have no algorithm. The argument shows that they exist without naming one.
 
 ---
 
@@ -20962,15 +21065,24 @@ A problem is a relation given by a precondition and a postcondition; an algorith
 
 ## 28.1 Learning objectives
 
-After this chapter you can: distinguish partial from total correctness; prove a loop with an invariant and a variant; make both executable; and tell a **true** invariant from an **inductive** one.
+After this chapter you can:
+
+* distinguish **partial** from **total** correctness, and say which one a given argument establishes;
+* prove a loop with an **invariant** and a **variant**, and find both for searching, sorting and partitioning loops;
+* make both executable, and say what a passing run does and does not show;
+* tell a **true** invariant from an **inductive** one, and strengthen the first into the second.
 
 ## 28.2 Motivation
 
 A test says what happened on the inputs you tried. A loop proof says what happens on all of them. The same three-part argument underlies the correctness of searching, sorting, graph algorithms and protocols.
 
+It is also the cheapest design tool there is. Most off-by-one errors are invariant errors: the programmer had two different ideas of what `high` means, "the last index still possible" on one line and "one past it" on another. Writing the invariant down first, "if the key is present, it is in `v[low..high)`", fixes the meaning of both variables, and then there is only one correct way to write each update. Dijkstra's advice was to develop the proof and the program together, the proof leading.
+
 ## 28.3 Intuition
 
 An **invariant** is a promise the loop keeps every time round: whatever else changes, this stays true. A **variant** is a countdown: a quantity that falls on every pass and cannot fall forever. The invariant gives the right answer *if* the loop stops; the variant shows that it stops.
+
+Think of a chessboard with two opposite corners removed. Can 31 dominoes cover the remaining 62 squares? Trying placements is hopeless. But every domino covers one black and one white square, so "black covered = white covered" stays true however many dominoes are down, and the two removed corners have the same color. The invariant answers the question without a single placement. A loop proof is the same move: find something the steps cannot change, and read the conclusion from it.
 
 ## 28.4 Formal definitions
 
@@ -20984,15 +21096,39 @@ For `while G do S`, an invariant I proves partial correctness through three obli
 
 A **variant** is a function V from states into a **well-founded order** (one with no infinite descending chain) that strictly decreases on every pass. The naturals are well founded; the integers are not. Tuples of k naturals ordered lexicographically are well founded too.
 
+Two points about these definitions are easy to miss.
+
+First, **partial correctness promises nothing if the loop does not stop.** `while true do skip` is partially correct with respect to *every* specification, including "return the factorization of n". That is why the second half, termination, is not a formality.
+
+Second, obligation 2 quantifies over *states*, not over *runs*. It does not say "if the program reaches a state with I and G"; it says *any* such state. This makes the obligation checkable by looking at one pass of the body in isolation, which is what makes invariant proofs short. It also means that a property which happens to hold on every run can still fail obligation 2, as the last example of this chapter shows.
+
 ## 28.5 Mathematical foundations
 
 **Soundness.** By induction on the number of completed passes, I holds at every test of G (initiation is the base case, preservation the step). If the loop exits, I ∧ ¬G holds, so Q holds. If V decreases on each pass in a well-founded order, infinitely many passes would give an infinite descending chain, which does not exist. ∎
 
 **Why lexicographic order is well founded** (pairs): in an infinite descending chain the first components never increase, so from some point they are constant (naturals). From there the second components strictly decrease forever, which is impossible. Induction on k gives tuples.
 
+The restriction to well-founded orders is essential. Over the positive rationals, 1, ½, ¼, ⅛, … decreases forever, so a "variant" that halves a rational proves nothing. Over the integers, 0, −1, −2, … does the same. A variant must be something that *runs out*.
+
+Lexicographic order runs out even though between two tuples there can be infinitely many others: below (1, 0) lie (0, 0), (0, 1), (0, 2), and so on without end. Any single descending chain from (1, 0) is still finite, because its first step lands on some particular (0, k) and from there only k more steps are possible. There is no bound on the length of a chain from (1, 0) that is known before the first step, and no need for one.
+
 ## 28.6 How it works
 
 Checking invariants at run time tests preservation on the states your inputs reach. Checking a variant turns many infinite loops into an immediate, named error. Neither is a proof.
+
+Here is binary search on `#(1 3 5 7 9 11 13)` looking for 4, a key that is absent. The variant is the width of the interval:
+
+```text
+ low  high  V = high − low   mid  v[mid]   decision
+   0     7        7           3      7     7 > 4, so high ← 3
+   0     3        3           1      3     3 < 4, so low ← 2
+   2     3        1           2      5     5 > 4, so high ← 2
+   2     2        0           —      —     guard false: return NIL
+```
+
+The invariant, "if 4 is in the vector, it is in `v[low..high)`", holds on every line. On the last line the interval is empty, so the invariant says that 4 is not in the vector at all. Returning `nil` is not a guess; it is the invariant and the failed guard put together.
+
+For the key 11 the same table has two lines: `mid` = 3 sends `low` to 4, and then `mid` = 5 finds it. The `return` leaves the loop from the middle of a pass, so that pass never reaches the variant check, which is harmless: a pass that leaves the loop cannot be part of an infinite run.
 
 ## 28.7 Algorithms and pseudocode
 
@@ -21005,6 +21141,8 @@ binary-search(v, key):                       { v is sorted }
       if v[mid] < key: low ← mid + 1 else high ← mid
   return none
 ```
+
+The annotation `[low, high)` is a **half-open** range: it includes `low` and excludes `high`. With this convention the width is `high − low`, the empty range is `low = high`, and the two halves after a probe are `[low, mid)` and `[mid+1, high)`, with no ±1 to remember except the one that skips the probed element. Note that both updates exclude `mid`. That single detail is what makes the variant decrease, and the "stuck" version below is what happens when one of them does not.
 
 ## 28.8 Common Lisp implementation
 
@@ -21064,6 +21202,12 @@ pass that runs to the end of BODY. Passes left with RETURN are not checked."
            (,stop))))))
 ```
 
+Reading the expansion from the inside out: `while-invariant` checks the invariant each time the test is reached; around the body it now has two calls, `start`, which records the variant, and `stop`, which evaluates it again and compares. The two are local functions, so their code appears once however the body is written.
+
+`copy-tree` is there because a variant can be a list such as `(list a b)`, and in general it can be an expression that returns a structure the body mutates. A recorded value that changes under our feet would make the comparison meaningless. `variant-decreases-p` accepts only naturals and lists of naturals and answers false for everything else, so a variant that goes negative is reported as a violation rather than silently accepted.
+
+When `variant` is omitted the `stop` function has an empty body, decided at **expansion time** by the `,(when variant ...)`, so a loop without a variant pays nothing for the feature.
+
 Every name the expansion introduces is a gensym, so the body, the variant and the label cannot be captured (Chapter 17).
 
 ### Binary search, right and wrong
@@ -21108,6 +21252,10 @@ Every name the expansion introduces is a gensym, so the body, the variant and th
     (check (handler-case (progn (binary-search-stuck (vector 1 3) 5) nil)
              (variant-violation () t)))))
 ```
+
+The two functions differ in one token, `(1+ mid)` against `mid`. The wrong one still returns correct answers for many inputs, which is what makes the bug dangerous: it loops only when the interval has width 1 and the key is larger than the element at `low`. In a test suite that never searches for a too-large key, it would pass, and in production it would hang. With the variant it fails at once and says why: the width was 1 before the pass and 1 after.
+
+The test builds its inputs from `all-lists` filtered by `ordered-p`: every sorted list over {1, 3, 5} up to length five, searched for every key from 0 to 6. The keys 0, 2, 4 and 6 are never present, so the "absent" branch is exercised at both ends and in every gap.
 
 ### Insertion sort and the Dutch national flag
 
@@ -21158,6 +21306,19 @@ Every name the expansion introduces is a gensym, so the body, the variant and th
         (check (equal (coerce (dutch-flag list) 'list) expected))))))
 ```
 
+Insertion sort has a loop inside a loop, and each has its own variant: `n − i` for the outer one and `j` for the inner. The outer invariant says that the prefix of length `i` is sorted; the inner loop temporarily breaks that picture by opening a gap, and restores it before the pass ends. An invariant has to hold **at the test**, not at every instruction.
+
+The Dutch national flag problem is Dijkstra's: sort a sequence of three colors in one pass, swapping in place. It is the partitioning step of a three-way quicksort (Chapter 58). Trace it on `#(2 0 1 0)`, writing `|` at `low`, `mid` and `high`:
+
+```text
+ zeros | ones | unknown | twos
+       |      | 2 0 1 0 |          v[mid] = 2: high−1, swap with position 3
+       |      | 0 0 1   | 2        v[mid] = 0: swap with low, both advance
+  0    |      | 0 1     | 2        v[mid] = 0: again
+  0 0  |      | 1       | 2        v[mid] = 1: mid advances
+  0 0  |  1   |         | 2        mid = high: done
+```
+
 ### A lexicographic variant
 
 This loop counts b down to zero, then spends one unit of a and refills b with a large value. Neither a, b, nor any fixed weighting a·K + b with constant K works for every refill size, but the pair (a, b) does.
@@ -21184,6 +21345,8 @@ This loop counts b down to zero, then spends one unit of a and refills b with a 
   (check (not (variant-decreases-p '(1 0) '(1 0))))
   (check (not (variant-decreases-p 0 -1))))
 ```
+
+The refill is a *function* passed by the caller, so no analysis of the loop alone can know how large `b` will become. The proof does not care: a pass either keeps `a` and lowers `b`, or lowers `a`, and in the second case `b` is allowed to be anything at all.
 
 ### True is not the same as inductive
 
@@ -21251,6 +21414,10 @@ or (values :EXIT state) for the first failure."
       (check (eq (verdict (constantly t)) :exit)))))
 ```
 
+Look at the first example. From 0, adding 2 modulo 10 visits 0, 2, 4, 6, 8 and nothing else, so "x ≠ 7" is certainly true of every run. But the checker is asked about the state 5: it satisfies "x ≠ 7", and one step leads to 7. That the program never *reaches* 5 is exactly the information the invariant failed to record. "x is even" records it: it excludes 5, it is preserved, and it implies the property we wanted. **To prove a claim, one often has to prove a stronger one.** This is the same phenomenon as strengthening an induction hypothesis (Chapter 3).
+
+The summing example shows the other two verdicts. The closed form 2s = i(i+1) is inductive and gives the postcondition; the invariant `t` is trivially inductive and gives nothing, so it fails at the exit obligation.
+
 ## 28.9 Correctness of the examples
 
 **Binary search.** Initiation: the interval is the whole vector. Preservation: if v[mid] < key, sortedness puts every index ≤ mid below key, so an occurrence must be in [mid+1, high); the other case is symmetric. Exit: the interval is empty, so key is absent. Variant: low ≤ mid < high, so both `mid + 1` and `mid` shrink high − low by at least 1.
@@ -21259,13 +21426,25 @@ or (values :EXIT state) for the first failure."
 
 **Insertion sort** also needs "v is a permutation of the input", which the sortedness invariant above does not say; the tests check it against `sort`. This is the lesson of Chapter 27 again.
 
+**Termination of insertion sort** needs both variants: the inner loop ends because `j` decreases and is bounded below by zero, so each pass of the outer body finishes, and therefore `n − i` really does decrease once per pass. A variant for an outer loop is worthless if the body might not return.
+
 ## 28.10 Complexity analysis
 
 Checking costs extra: the binary-search invariant scans the vector, turning an O(log n) search into O(n log n) while `*check-invariants*` is true. That is why checking is off by default. A variant also gives a **bound**: a natural-number variant that starts at V₀ allows at most V₀ passes. It is often far from tight (binary search does about log₂ n passes, not n).
 
+| Loop | Invariant check | Loop without checks | Loop with checks |
+|---|---|---|---|
+| binary search | Θ(n) scan | O(log n) | O(n log n) |
+| insertion sort | Θ(i) on the prefix | O(n²) | still O(n²) for the outer loop's checks |
+| Dutch flag | Θ(n) over three regions | Θ(n) | Θ(n²) |
+
+A check can be asymptotically more expensive than the code it watches. That is acceptable in tests, on small inputs, and it is the reason the switch exists. It also means that timings taken with checking on say nothing about the algorithm.
+
 ## 28.11 Practical applications
 
 Contracts and assertions in production systems; model checkers, which explore finite state spaces as `check-inductive` does on a small scale; and verifiers that ask you for exactly an invariant and a variant.
+
+The same ideas appear at larger scale. A database **integrity constraint** is an invariant that every transaction must preserve, and the reasoning is the same: valid initial state, each transaction keeps it valid, so it always is. A **representation invariant** (Chapter 37) is an invariant of a data structure preserved by each operation, with "operation" in place of "pass". Every validator in Part IV, `bheap-valid-p`, `avl-valid-p` and the rest, is one of these.
 
 ## 28.12 Alternatives and comparisons
 
@@ -21277,6 +21456,8 @@ Contracts and assertions in production systems; model checkers, which explore fi
 | Proof by hand | all inputs, if the proof is right | thought |
 | Machine-checked proof (Chapter 167) | all inputs, checker trusted | much effort |
 
+Choose by what failure costs. For a script, tests suffice. For a library data structure, run-time invariants in the test suite catch far more than output checks, because they fail at the first damaged state rather than at the first wrong answer, which may come much later. For a protocol between machines, where the number of interleavings defeats testing, exhaustive exploration of a small model pays for itself. Full machine-checked proof is for the code whose failure is unaffordable.
+
 ## 28.13 Common mistakes
 
 * An invariant that is true but useless (`t`): it fails the exit obligation.
@@ -21284,9 +21465,18 @@ Contracts and assertions in production systems; model checkers, which explore fi
 * A variant that can decrease forever, such as a positive rational or a negative integer.
 * Stating partial correctness and claiming total correctness. No general procedure decides termination (Part X). Whether the Collatz loop always stops was still an open problem as of this writing.
 
+* Writing the invariant after the code and making it describe whatever the code does. An invariant derived from the specification can disagree with the program, which is its entire value.
+* Forgetting the case of zero passes. Initiation must make the invariant true before the body has ever run, often by being vacuously true of an empty range.
+* Checking the variant only in one branch of the body. Every pass that returns to the test must decrease it.
+
 ## 28.14 Macro Verdict
 
-**A macro is justified, narrowly.** `verified-while` must evaluate the variant before and after a body written at the call site, and skip it entirely when checking is off. A function would need the test, body, invariant and variant all wrapped in lambdas. The logic that decides whether a variant decreased is an ordinary function, `variant-decreases-p`, tested on its own.
+| Construct | Verdict |
+|---|---|
+| `variant-decreases-p` | **Function.** The whole decision about what "decreased" means, testable on its own with no loop in sight. |
+| `verified-while` | **Macro, justified narrowly.** It must evaluate the variant *before and after* a body written at the call site, and *not evaluate it at all* when checking is off. A function would need the test, body, invariant and variant each wrapped in a lambda. |
+| `check-inductive` | **Function.** Its states, guard and step are data and closures, which is what lets one checker serve every example. |
+| a macro that extracts the step function from a loop body | **Rejected.** It would have to understand arbitrary Lisp (`setf`, `return-from`, nested loops). Writing the transition system by hand keeps the model explicit. |
 
 ## 28.15 Exercises
 
@@ -21298,11 +21488,17 @@ Contracts and assertions in production systems; model checkers, which explore fi
 
 ## 28.16 Further reading
 
-Floyd, "Assigning meanings to programs" (1967). Hoare, "An axiomatic basis for computer programming" (1969). Dijkstra, *A Discipline of Programming* (1976). Gries, *The Science of Programming* (1981).
+* Floyd, "Assigning meanings to programs," *Proceedings of Symposia in Applied Mathematics* 19, 1967.
+* Hoare, "An axiomatic basis for computer programming," *Communications of the ACM* 12, 1969.
+* Dijkstra, *A Discipline of Programming*, 1976, including the Dutch national flag.
+* Gries, *The Science of Programming*, 1981, a patient textbook on developing loops from invariants.
 
 ## 28.17 Chapter summary
 
-Invariant plus exit condition gives partial correctness; a well-founded variant gives termination. A proof needs an *inductive* invariant, which may have to be stronger than the property you care about.
+* **Partial correctness** follows from an invariant through initiation, preservation and exit. **Termination** follows from a variant in a well-founded order. Total correctness needs both.
+* Checks at run time test these obligations on the states your inputs reach: useful for finding bugs, not a proof.
+* A proof needs an **inductive** invariant, which may have to be stronger than the property you care about.
+* A variant turns a hang into a named error at the first pass that makes no progress.
 
 ---
 
@@ -21310,15 +21506,24 @@ Invariant plus exit condition gives partial correctness; a well-founded variant 
 
 ## 29.1 Learning objectives
 
-After this chapter you can: count the operations of a program as a function of input size; use O, Ω and Θ with explicit witnesses; prove bounds for polynomials; order common growth rates; and say what experiments can and cannot show.
+After this chapter you can:
+
+* count the operations of a program as a function of its input size;
+* use **O, Ω, Θ and o** with explicit witnesses, and prove bounds for polynomials and simple sums;
+* order the common growth rates, and recognize pairs that cannot be ordered at all;
+* say precisely what an experiment can refute and what it cannot show.
 
 ## 29.2 Motivation
 
 Seconds depend on the machine, the compiler and the day. The way the number of operations **grows** with the input does not, and it decides which programs remain usable when data grows.
 
+Constant factors matter a great deal in engineering, and growth matters more. A program that does 100·n operations loses to one that does n² for n < 100 and wins for every n after that, by a margin that increases without limit: at n = 10⁶ it is ten thousand times faster. No compiler flag, faster machine or clever rewrite of the quadratic program closes a gap like that, because each of those buys a constant factor.
+
 ## 29.3 Intuition
 
 Double the input. A linear program does twice the work, a quadratic one four times, a cubic one eight times, and an exponential one *squares* its work (for 2ⁿ). Asymptotic notation keeps that behaviour and discards constant factors.
+
+Another way to feel the difference is to ask what a machine ten times faster buys. In the same time budget, a linear program handles inputs ten times larger. A quadratic one handles inputs about three times larger (√10). An exponential one, 2ⁿ, handles inputs larger by about 3 (log₂10), not three *times*: three more elements. For exponential algorithms, hardware is not the answer.
 
 ## 29.4 Formal definitions
 
@@ -21333,6 +21538,16 @@ O(g) is a **set**; "f = O(g)" is a customary abuse of "∈". The pair (c, n₀) 
 
 **Running time** T(n) is usually the *worst case* number of basic operations over all inputs of size n (Chapter 30 covers the others). O is an upper bound on a function, *not* a synonym for "worst case": the best case also has O, Ω and Θ bounds.
 
+The order of the quantifiers is the whole definition. In **O**, there *exists* one constant c that works for all large n. In **o**, *every* constant c works, eventually; so 3n ∈ O(n) but 3n ∉ o(n), while n ∈ o(n²). Ω is O read backwards: f ∈ Ω(g) exactly when g ∈ O(f).
+
+A few rules follow directly from the definitions, and they are used constantly:
+
+* **Constants vanish:** a·f ∈ Θ(f) for any a > 0.
+* **Sums are dominated by the larger term:** f + g ∈ Θ(max(f, g)).
+* **Products multiply:** if f₁ ∈ O(g₁) and f₂ ∈ O(g₂), then f₁·f₂ ∈ O(g₁·g₂).
+* **Transitivity:** f ∈ O(g) and g ∈ O(h) give f ∈ O(h).
+* **Log bases do not matter:** log_a n = log_b n / log_b a, a constant factor apart. This is why we write O(log n) with no base.
+
 ## 29.5 Mathematical foundations: polynomials
 
 **Theorem.** If p(n) = a_d n^d + … + a₀ with a_d > 0, then p ∈ Θ(n^d). Let S = Σ_{i<d} |a_i|. For n ≥ 1:
@@ -21342,9 +21557,25 @@ O(g) is a **set**; "f = O(g)" is a customary abuse of "∈". The pair (c, n₀) 
 
 So c₁ = a_d/2, c₂ = S + a_d, n₀ = max(1, ⌈2S/a_d⌉). ∎
 
+For a concrete case take p(n) = 3n² − 5n − 7. The theorem gives S = 12, so c₁ = 3/2, c₂ = 15 and n₀ = 8, which is what `(polynomial-theta-witness '(-7 -5 3))` returns:
+
+(3/2)·n² ≤ 3n² − 5n − 7 ≤ 15·n² for every n ≥ 8.
+
+These constants are not the best possible: a smaller c₂ and a smaller n₀ also work. A witness only has to be *valid*. Spending effort to tighten it changes nothing about the class.
+
 ## 29.6 How it works: refuting and proving
 
 A program can check f(n) ≤ c·g(n) for finitely many n. A violation **refutes that witness**. It does not refute f ∈ O(g), since another witness may work. No violation up to a limit proves nothing about larger n. Proof needs an argument such as the one above.
+
+The asymmetry between the two directions is worth a table.
+
+| Claim | A finite computation can |
+|---|---|
+| f(n) ≤ c·g(n) for this c and all n ≥ n₀ | **refute** it, by exhibiting one n |
+| the same claim | never confirm it |
+| f ∈ O(g), that is, *some* c and n₀ exist | neither refute nor confirm it |
+
+The third row surprises people. However large the violations observed for one c, a larger c might still work. Refuting f ∈ O(g) needs an argument that defeats *every* c at once, such as the one given for the incomparable pair below.
 
 ## 29.7 Algorithms and pseudocode
 
@@ -21357,6 +21588,8 @@ count-triples(n):                 pairs-by-multiples(n):
         t ← t + 1                   return t
   return t
 ```
+
+Read the loop bounds as a description of a set, and count the set. `count-triples` visits each triple i < j < k < n exactly once, so it counts the 3-element subsets of an n-element set: C(n, 3). The second loop visits each pair (i, j) with j a multiple of i and j ≤ n, so it can be counted two ways: by i, giving Σ ⌊n/i⌋, or by j, giving the total number of divisors of the numbers 1 … n. Counting one set in two ways is a standard move of Chapter 8, and here it says that a number up to n has about ln n divisors on average.
 
 ## 29.8 Common Lisp implementation
 
@@ -21407,7 +21640,9 @@ All arithmetic on witnesses uses exact rationals, so a comparison is never wrong
   (check (= (witness-violation (lambda (n) (* n n)) #'identity 1000 1 2000) 1001)))
 ```
 
-The last two checks are the warning: a bound that is false passed a thousand consecutive tests.
+`polynomial-theta-witness` is the theorem of §29.5 transcribed: the proof computes its constants, so the program can too. The test then draws 300 random polynomials with negative as well as positive lower coefficients and checks both inequalities for 200 values beyond n₀. Had the formula for n₀ been too small, a polynomial with large negative coefficients would have exposed it.
+
+The second test is about the limits of testing, and its last two checks are the warning: a bound that is false passed a thousand consecutive tests.
 
 ### Counting operations
 
@@ -21438,7 +21673,9 @@ The last two checks are the warning: a bound that is false passed a thousand con
            (check (<= count (* n harmonic)))))
 ```
 
-`count-triples` performs C(n, 3) = n(n−1)(n−2)/6 increments, so Θ(n³). The second loop runs ⌊n/i⌋ times for each i. Since n/i − 1 < ⌊n/i⌋ ≤ n/i, the total lies between n(Hₙ − 1) and n·Hₙ, and Hₙ grows like ln n: **Θ(n log n)**, although the code is "a loop inside a loop". Nesting depth is not a complexity analysis.
+`count-triples` performs C(n, 3) = n(n−1)(n−2)/6 increments, so Θ(n³); for n = 3, 4, 5, 6 that is 1, 4, 10, 20. The second loop runs ⌊n/i⌋ times for each i. Since n/i − 1 < ⌊n/i⌋ ≤ n/i, the total lies between n(Hₙ − 1) and n·Hₙ, and Hₙ grows like ln n: **Θ(n log n)**, although the code is "a loop inside a loop". For n = 1000 the count is 7,069, against a million for a loop that really did n iterations inside each of n. Nesting depth is not a complexity analysis.
+
+The test asserts the exact identity with the sum of floors and both harmonic bounds, using the exact rational `harmonic-number` from Chapter 9's toolbox, so no floating-point tolerance is needed.
 
 ### Comparing growth rates
 
@@ -21497,6 +21734,8 @@ Returns :SMALLER when f is in o(g), :LARGER when g is in o(f), else :SAME."
     (check (plusp (log-growth-ratio exponential polynomial 200000)))))
 ```
 
+`growth-compare` never evaluates any of the functions it compares. It reasons about their *descriptions*, which is why it can answer about 2ⁿ against n¹⁰⁰⁰ instantly. The companion `log-growth-ratio` does evaluate, in floating point and in logarithms so that nothing overflows, and the last test uses it to show how late "eventually" can be. 1.001ⁿ is exponential and n¹⁰ is polynomial, so the exponential wins; yet at n = 100,000 the polynomial is still larger by a factor of more than three million, and the crossover comes only between n = 116,000 and n = 117,000.
+
 ### Not every pair is comparable
 
 ```lisp
@@ -21511,13 +21750,21 @@ Returns :SMALLER when f is in o(g), :LARGER when g is in o(f), else :SAME."
 
 The test only refutes c = 1000. The proof: for any c, every even n > c violates f ≤ c·g, and every odd n > c violates g ≤ c·f, and both kinds occur beyond any n₀.
 
+So asymptotic order is only a **partial** order on functions. The example looks artificial, but oscillating costs are real: an algorithm whose running time depends on whether n is a power of two, or prime, behaves like this, and then one quotes a separate upper bound and lower bound instead of a single Θ.
+
 ## 29.9 Correctness
 
 `polynomial-theta-witness` is correct by 29.5. `growth-compare` is correct because n grows faster than ln n, which grows faster than ln ln n, so the sign of the first non-zero coefficient eventually fixes the sign of ln(f/g), and its magnitude tends to infinity.
 
+The exhaustive test of `growth-compare` takes ten growth classes listed from slowest to fastest and checks all 45 ordered pairs both ways, plus each class against itself. A comparison function with its sign reversed on one coordinate, or with the coordinates examined in the wrong order, fails on at least one of them: (1 1/2 0) against (1 0 1), for instance, distinguishes "power beats log" from "log beats power".
+
 ## 29.10 Complexity analysis
 
 Horner's rule uses d multiplications for degree d; evaluating each term by repeated multiplication uses about d²/2. `count-triples` is Θ(n³) while the closed form C(n, 3) needs a constant number of arithmetic operations (on numbers of O(log n) bits, Chapter 27's caveat).
+
+Horner's rule is worth seeing on a small case. To evaluate 3n² − 5n − 7 it computes (3·n − 5)·n − 7: two multiplications and two additions. The naive form 3·n·n − 5·n − 7 uses three multiplications. The `reduce` with `:from-end t` walks the coefficient list from the leading term inwards, which is why the list is stored constant term first.
+
+For `count-multiple-pairs`, the running time is Θ(n log n) for the same reason as its result: the only work is the increments, plus n for stepping the outer loop, and n is dominated.
 
 ## 29.11 Practical applications
 
@@ -21530,9 +21777,13 @@ Rough capacity estimates. Suppose a machine does 10⁹ simple operations per sec
 | n² | 10¹² | about 17 minutes |
 | n³ | 10¹⁸ | about 32 years |
 
+Such a table is used in reverse as often as forwards. An interactive request must answer in perhaps 100 ms, about 10⁸ simple operations under the same assumption. That permits n around 10⁸ for a linear method, a few million for n log n, about 10⁴ for a quadratic one and under 500 for a cubic one. If the data is larger than that, the algorithm has to change, and it is better to learn this before writing it.
+
 ## 29.12 Alternatives and comparisons
 
 Asymptotic analysis, measurement (Chapter 21) and exact counting answer different questions. To test a hypothesis experimentally, time n and 2n: a ratio near 2^k suggests Θ(n^k). Logarithmic factors are nearly invisible to this method, and caches and garbage collection distort it.
+
+Exact counting is the most informative and the most brittle: it answers "how many comparisons?" for this algorithm, with all its lower-order terms, and it must be redone if the code changes. Asymptotic analysis survives such changes. Measurement includes everything the models leave out, caches, allocation and compiler, and applies only to the machine measured. A careful performance claim often uses all three: the analysis predicts the shape, counting confirms that the program does what was analyzed, and timing sets the constant (Chapter 35).
 
 ## 29.13 Common mistakes
 
@@ -21542,9 +21793,18 @@ Asymptotic analysis, measurement (Chapter 21) and exact counting answer differen
 * Counting a call to `length`, `nth`, `member` or `append` as one step. On lists they are linear.
 * Forgetting which variable n measures: elements, bits, vertices or edges.
 
+* Writing Θ when only an upper bound is known. "`member` is Θ(n)" is true of its worst case, not of every call.
+* Adding up bounds with a variable number of terms carelessly: O(1) + O(2) + … + O(n) is not "n times O(1)".
+* Treating n log n as "basically linear" when n is large and the constant is not small, or as "much worse than linear" when it rarely matters.
+
 ## 29.14 Macro Verdict
 
-**No macro.** Witnesses, polynomials and growth classes are data and functions. An operation-counting macro could inject counters, but writing `(incf count)` where the operation you care about happens is clearer and says *what* is counted.
+| Construct | Verdict |
+|---|---|
+| witnesses, polynomials, growth classes | **Data and functions.** A growth class is a list of three numbers; comparing two is a short loop. |
+| `witness-violation` | **Function** taking the two cost functions as values. |
+| an operation-counting macro that injects counters into a body | **Rejected.** It would have to decide what counts as an operation. Writing `(incf count)` where the operation you care about happens is clearer and says *what* is counted. |
+| a symbolic notation such as `(o (* n (log n)))` | **Rejected.** A second expression language to parse and maintain, to save writing `(1 1 1)`. |
 
 ## 29.15 Exercises
 
@@ -21556,11 +21816,17 @@ Asymptotic analysis, measurement (Chapter 21) and exact counting answer differen
 
 ## 29.16 Further reading
 
-Cormen et al., *Introduction to Algorithms*, "Growth of Functions". Knuth, "Big omicron and big omega and big theta," *SIGACT News* (1976). Graham, Knuth and Patashnik, *Concrete Mathematics*, chapter 9.
+* Cormen et al., *Introduction to Algorithms*, "Growth of Functions".
+* Knuth, "Big omicron and big omega and big theta," *SIGACT News*, 1976, the note that settled the modern usage in computer science.
+* Graham, Knuth and Patashnik, *Concrete Mathematics*, chapter 9 (asymptotics).
+* Sedgewick and Flajolet, *An Introduction to the Analysis of Algorithms*, for analysis beyond orders of growth.
 
 ## 29.17 Chapter summary
 
-Count basic operations as a function of input size; state bounds with witnesses; prove them, and use finite checks only to refute. Asymptotic order is about *eventual* behaviour, and not all pairs of functions are comparable.
+* Count basic operations as a function of input size, and say which operations.
+* **O** is an upper bound, **Ω** a lower bound, **Θ** both, **o** strictly smaller. A pair (c, n₀) is a witness, and polynomials have Θ(n^d) witnesses that can be computed.
+* A finite computation can refute a witness and can never prove a bound. A false bound can pass a thousand tests in a row.
+* Asymptotic order is about *eventual* behavior, which may begin very late, and some pairs of functions are not ordered at all.
 
 ---
 
@@ -21568,15 +21834,24 @@ Count basic operations as a function of input size; state bounds with witnesses;
 
 ## 30.1 Learning objectives
 
-After this chapter you can: define best-, worst- and average-case cost; state the input distribution behind an average; compute exact averages with linearity of expectation; and keep the *case* separate from the *bound*.
+After this chapter you can:
+
+* define best-, worst- and average-case cost as three different functions of n;
+* state the input distribution behind an average, and see how the answer changes when it changes;
+* compute exact averages with **indicator variables** and linearity of expectation, and check them by enumerating every input;
+* keep the *case* (which inputs) separate from the *bound* (O, Ω or Θ).
 
 ## 30.2 Motivation
 
 One program has many costs, one for each input. A single number per size n must say which inputs it is about.
 
+The choice is not academic. Quicksort with a naive pivot is excellent on average and quadratic on already sorted data, which is one of the most common inputs there is. A system sized by its average can fall over on the day the data arrives in order. A system sized by its worst case may pay for capacity that is never used. Neither number is "the" cost.
+
 ## 30.3 Intuition
 
 Looking for a name in an unsorted list: you may find it first (best), last or never (worst), and "usually about halfway" (average), but only if every position really is equally likely.
+
+The "about halfway" intuition is fragile in an instructive way. Suppose half of all searches are for names that are not on the list. Each of those reads the whole list, and the average moves from about n/2 to about 3n/4. Suppose instead that one name is requested far more than any other and happens to be first: the average can be close to 1. The list did not change and neither did the program; only the question *who is asking for what* changed.
 
 ## 30.4 Formal definitions
 
@@ -21588,13 +21863,31 @@ Let I_n be a finite set of inputs of size n and t(x) the cost on x.
 
 These are three **functions of n**. O, Ω and Θ (Chapter 29) can be applied to any of them. "The worst case is Θ(n²)" and "the best case is O(n)" are both meaningful sentences. Always B(n) ≤ A(n) ≤ W(n).
 
+It helps to see all three on one small set of inputs. These are the six orders of three distinct values, with the number of element comparisons made by the two sorts analyzed in this chapter:
+
+| input | insertion sort | first-pivot quicksort |
+|---|---|---|
+| (1 2 3) | 2 | 3 |
+| (1 3 2) | 3 | 3 |
+| (2 1 3) | 2 | 2 |
+| (2 3 1) | 3 | 2 |
+| (3 1 2) | 3 | 3 |
+| (3 2 1) | 3 | 3 |
+| **best / average / worst** | **2 / 8⁄3 / 3** | **2 / 8⁄3 / 3** |
+
+The two algorithms have identical B, A and W at n = 3, yet they do not agree input by input. The sorted list is a *best* case for insertion sort and a *worst* case for quicksort. "Worst case" is a property of an algorithm, not of an input.
+
 ## 30.5 Mathematical foundations: indicators
 
 To average a count, write it as a sum of **indicator variables** (1 if an event happens, else 0). The expectation of a sum is the sum of the expectations (Chapter 9), whether or not the events are independent.
 
+Linearity is what makes averages tractable. To find the expected number of inversions in a random order, we do not need the distribution of the total, which is complicated. For each of the C(n,2) pairs let Xᵢⱼ be 1 if that pair is out of order and 0 otherwise. By symmetry E[Xᵢⱼ] = ½. The number of inversions is ΣXᵢⱼ, so its expectation is C(n,2)/2 = n(n−1)/4. The indicators are far from independent (if a is after b, and b after c, then a must be after c), and it does not matter.
+
 ## 30.6 How it works
 
 For small n we can enumerate every input and compute B, A and W **exactly**. That checks a derived formula on those sizes; the derivation is what covers all n.
+
+Enumeration and derivation check each other. A formula derived with a slip, say an off-by-one in a summation limit, almost always disagrees with the enumeration already at n = 2 or 3. An implementation that counts the wrong thing disagrees with a correct formula just as quickly. The price is that there are n! orders: the test below goes to n = 7, which is 5,040 inputs, and n = 12 would already be about 479 million.
 
 ## 30.7 Algorithms and pseudocode
 
@@ -21608,6 +21901,8 @@ insertion-sort(v):                    quicksort(list):
 ```
 
 We count **comparisons between elements**.
+
+We count comparisons between *elements* and nothing else: not the loop test `j > 0`, not the moves, not the list splitting. That is a choice of cost model (Chapter 27). It is the natural one when comparing is expensive (long strings, records with a custom order), and it is the model of the lower bound of Chapter 34. Note also that the quicksort pseudocode splits the rest "in order": the elements on each side keep their relative positions. The average-case proof uses that.
 
 ## 30.8 Common Lisp implementation
 
@@ -21690,6 +21985,14 @@ all inputs weighted equally. The average is an exact rational if the costs are."
            (check (= (quicksort-comparisons (iota-list n)) (binomial n 2)))))
 ```
 
+`cost-summary` is the whole method of the chapter in seven lines: a cost function, a finite list of inputs, three numbers. It works for any algorithm whose cost can be counted, because the cost function arrives as an argument. The average is computed with exact rational arithmetic, so the tests can compare it to a closed form with `=`, with no tolerance to tune and nothing for a small error to hide behind.
+
+The counting functions are written to count exactly what the analysis counts. In `insertion-sort-comparisons` the counter is incremented *inside* the loop condition, after `(> j 0)` has succeeded, so a comparison is charged only when two elements are actually compared. Moving the `incf` to the body would miss the final, failing comparison of each insertion and give a different (and wrong) formula.
+
+`quicksort-comparisons` does not sort anything. It only walks the recursion, partitioning as quicksort would, and adds up the sizes: each non-pivot element is compared with the pivot once. The two `remove-if` calls here examine each element twice on the host, but the *model* charges one comparison per element, as an in-place partition would.
+
+The tests assert four closed forms at once. Linear search: 1, (n+1)/2, n, and a miss costs n. Insertion sort: n − 1, n(n−1)/4 + n − Hₙ, C(n,2). Quicksort: worst C(n,2), average 2(n+1)Hₙ − 4n.
+
 ### The distribution is part of the claim
 
 If key i is requested with probability pᵢ and sits at position i, linear search costs Σ i·pᵢ on a successful search.
@@ -21715,6 +22018,10 @@ If key i is requested with probability pᵢ and sits at position i, linear searc
            (error () t))))
 ```
 
+With the five probabilities of the test, a uniform distribution would cost exactly 3. The test computes the cost of all 120 arrangements and confirms that placing the items in decreasing order of probability attains the minimum, below 3, while the worst arrangement is above it. The same program, on the same five items, is faster or slower purely by how the list is ordered relative to the requests.
+
+The `assert` that the weights sum to 1 is not decoration. With exact rationals it is an exact test; with floating-point weights such as ten copies of 0.1 the sum need not be exactly 1, and the function would have to decide what tolerance to accept.
+
 ## 30.9 Correctness of the formulas
 
 **Insertion sort.** Inserting the element at index i compares once for each larger predecessor, plus once more to stop, unless it is smaller than all of them (then j reaches 0 first). So the total is *inversions* + (n − 1) − (number of i ≥ 1 where v[i] is a new minimum). Each of the C(n,2) pairs is inverted with probability ½, and v[i] is the minimum of the first i+1 elements with probability 1/(i+1). Hence A(n) = n(n−1)/4 + (n−1) − (Hₙ − 1) = n(n−1)/4 + n − Hₙ. ∎
@@ -21722,6 +22029,8 @@ If key i is requested with probability pᵢ and sits at position i, linear searc
 **Quicksort.** Let z₁ < … < zₙ be the values. zᵢ and zⱼ are compared (at most once) exactly when the first of zᵢ…zⱼ to be chosen as pivot is zᵢ or zⱼ. In a uniformly random order each of those j−i+1 values is equally likely to come first, and the stable split preserves relative order, so the probability is 2/(j−i+1). Summing over pairs with d = j−i+1 gives Σ_{d=2}^{n} (n−d+1)·2/d = 2(n+1)(Hₙ − 1) − 2(n−1) = 2(n+1)Hₙ − 4n. ∎
 
 **Ordering by probability.** If an element with smaller probability q sits just before one with larger probability p, swapping them changes the expected cost by q − p < 0. So an optimal order is non-increasing. ∎
+
+The quicksort argument deserves a second look because it is the model for many others. It does not follow the recursion at all. Instead it asks a question about one pair of values: *are these two ever compared?* They are separated, without being compared, the first time a pivot falls strictly between them. The sum over pairs then does the work that a recurrence would otherwise do. For n = 3 the three pairs have probabilities 1 (z₁, z₂), 1 (z₂, z₃) and 2/3 (z₁, z₃), summing to 8/3, which matches the table in §30.4.
 
 ## 30.10 Complexity analysis
 
@@ -21733,13 +22042,28 @@ If key i is requested with probability pᵢ and sits at position i, linear searc
 
 The best-case entry for quicksort is stated without proof here; Chapter 58 treats the algorithm in full.
 
+The growth rates hide how close or far the constants are. Since Hₙ ≈ ln n + 0.577, quicksort's average is about 2n ln n ≈ 1.39·n log₂n comparisons for large n, within 39% of the information-theoretic minimum of Chapter 34. Insertion sort's average, about n²/4, is half its worst case and still quadratic: averaging over inputs does not change its class.
+
+Enumeration itself costs n!·(cost per input), which is why `all-orderings` is a testing tool and never part of an algorithm.
+
 ## 30.11 Practical applications
 
 Deadlines need the worst case. Throughput planning uses averages, if the real inputs match the model. Services exposed to strangers must assume an **adversary** who picks the worst input on purpose.
 
+Practice often combines the two ideas. Standard library sorts typically use a quicksort or merge sort for large inputs and switch to insertion sort for short ones, where its small constant wins, and *introsort* watches the recursion depth and falls back to heapsort if quicksort is heading for its worst case: average-case speed with a worst-case guarantee. Hash tables exposed to untrusted keys are a famous instance of the adversary problem: an attacker who can choose colliding keys turns expected constant time into linear time per operation (Chapter 41).
+
 ## 30.12 Alternatives and comparisons
 
 *Average-case* analysis randomizes the **input**. *Randomized* analysis (Chapter 33) randomizes the **algorithm**, so no fixed input is bad every time. *Amortized* analysis (Chapter 32) involves no probability at all.
+
+| Kind of analysis | What is random | What it promises |
+|---|---|---|
+| worst case | nothing | every input, every run |
+| average case | the input, by assumption | the mean over inputs, if the assumption is right |
+| randomized | the algorithm's choices | the mean over choices, for every input |
+| amortized | nothing | the total of any sequence of operations |
+
+A **smoothed analysis** sits between the first two: take the worst input, perturb it slightly at random, and average over the perturbation. It was introduced by Spielman and Teng to explain why the simplex method, exponential in the worst case, behaves well in practice.
 
 ## 30.13 Common mistakes
 
@@ -21748,9 +22072,17 @@ Deadlines need the worst case. Throughput planning uses averages, if the real in
 * Assuming uniform random order when real data is often nearly sorted, which is good for insertion sort and terrible for first-element quicksort.
 * Computing A(n) as (B(n) + W(n))/2.
 
+* Reporting the worst case of one operation as the cost of n of them. A sequence may never be able to hit the worst case every time (Chapter 32).
+* Averaging over inputs that the program will never see, such as uniform random strings for a program that reads English.
+* Assuming that a filtered or partitioned random input is still random. It is here (the stable split preserves uniformity), but that is something to prove, not to assume.
+
 ## 30.14 Macro Verdict
 
-**No macro.** A cost is a function from an input to a number, and `cost-summary` takes it as one. Counting is written at the comparison being counted.
+| Construct | Verdict |
+|---|---|
+| `cost-summary` | **Function.** A cost is a function from an input to a number, and it is passed as one. |
+| the comparison counters | **Plain functions**, with the `incf` written at the comparison being counted. |
+| a macro that wraps `<` and `>` to count automatically | **Rejected.** It would count comparisons that are not between elements (loop bounds, index tests) unless the author marked which ones matter, and the explicit `incf` already does that. |
 
 ## 30.15 Exercises
 
@@ -21761,11 +22093,17 @@ Deadlines need the worst case. Throughput planning uses averages, if the real in
 
 ## 30.16 Further reading
 
-Cormen et al., *Introduction to Algorithms*, on probabilistic analysis and quicksort. Knuth, *The Art of Computer Programming*, Volume 3, on sorting by insertion and by partitioning.
+* Cormen et al., *Introduction to Algorithms*, on probabilistic analysis, indicator variables and quicksort.
+* Knuth, *The Art of Computer Programming*, Volume 3, on sorting by insertion and by partitioning.
+* Hoare, "Quicksort," *The Computer Journal* 5, 1962.
+* Spielman and Teng, "Smoothed analysis of algorithms," *Journal of the ACM* 51, 2004.
 
 ## 30.17 Chapter summary
 
-Best, worst and average are different functions of n. An average needs a distribution. Indicators turn averages into sums of probabilities, and enumeration checks the results on small sizes.
+* Best, worst and average are three different functions of n; each can be bounded with O, Ω or Θ.
+* An average needs a distribution, and the distribution is part of the claim: reordering a list changes the expected search cost.
+* **Indicator variables** turn an average of a count into a sum of probabilities, with no need for independence.
+* Enumeration checks a formula exactly on small sizes; only the derivation covers all n.
 
 ---
 
@@ -21773,19 +22111,41 @@ Best, worst and average are different functions of n. An average needs a distrib
 
 ## 31.1 Learning objectives
 
-After this chapter you can: read a recurrence off a recursive program; solve it with a recursion tree; apply the Master theorem and recognize when it does not apply; and check a guessed bound by substitution.
+After this chapter you can:
+
+* read a recurrence off a recursive program, including the cost of dividing and combining;
+* solve it with a **recursion tree** and see which part of the tree dominates;
+* apply the **Master theorem**, and recognize when it does not apply;
+* prove a guessed bound by **substitution**, and see why a slightly wrong guess makes the proof fail.
 
 ## 31.2 Motivation
 
 The cost of a recursive program is defined in terms of its cost on smaller inputs. To compare algorithms we need a closed form.
 
+Merge sort splits a list in two, sorts both halves and merges them. Its cost is therefore "twice the cost of sorting n/2 elements, plus about n". That sentence is exact and nearly useless: it does not say whether doubling the data doubles the time or quadruples it. A recurrence is a definition of the cost function that refers to itself, just as the program does, and solving it means replacing the self-reference by a formula. Chapter 3 introduced recurrences as mathematical objects; here they are a tool for reading the cost of programs.
+
 ## 31.3 Intuition
 
 Draw the calls as a tree. Each level does some total work. Either the leaves dominate (work grows going down), the root dominates (work shrinks going down), or every level does about the same and you multiply by the number of levels.
 
+For merge sort on eight elements the tree looks like this, with the merging cost written at each node:
+
+```text
+ level 0                    8                      total 8
+ level 1            4               4              total 8
+ level 2        2       2       2       2          total 8
+ leaves        1   1   1   1   1   1   1   1       T(1) each, total 8
+```
+
+Every level costs 8, there are log₂8 = 3 levels of merging and one level of leaves, so with T(1) = 1 the total is 32. In general it is n·log₂n + n. Now change one number. If each node made **four** recursive calls on halves, the levels would cost 8, 16, 32 and the leaves would number 64: the bottom of the tree would dominate, and the cost would be quadratic. If it made only **one** call, the levels would cost 8, 4, 2: the root would dominate, and the cost would be linear.
+
 ## 31.4 Formal definition
 
 A **divide-and-conquer recurrence** is T(n) = a·T(n/b) + f(n), with a ≥ 1 subproblems of size n/b (b > 1), f(n) the cost of dividing and combining, and T(1) a constant. We first take n = bᵐ, where every division is exact.
+
+The three parameters have concrete meanings in code: **a** is the number of recursive calls, **b** the factor by which the input shrinks in each, and **f(n)** everything else the function does. In merge sort, a = 2, b = 2, f(n) = n. In binary search, a = 1 (only one half is searched, although there are two halves), b = 2, f(n) = 1. A common slip is to set a to the number of pieces the input is cut into rather than the number of pieces actually recursed into.
+
+The leaves of the tree number a^m = a^(log_b n) = n^(log_b a). The exponent log_b a is called the **critical exponent**: it is the cost of the recursion itself, if dividing and combining were free.
 
 ## 31.5 Mathematical foundations: the theorem
 
@@ -21807,9 +22167,31 @@ T(bᵐ) = aᵐ·T(1) + Σ_{i=0}^{m−1} aⁱ·f(b^{m−i}).
 
 For k = 0 and general n, floors and ceilings do not change these three answers for monotone T; see Cormen et al. for the proof, which we do not repeat.
 
+The three cases are one geometric series seen with three ratios. With k = 0, level i of the tree costs aⁱ·(n/bⁱ)^d = n^d·(a/b^d)ⁱ = n^d·rⁱ. So r is the factor by which the level totals grow going down:
+
+| r = a/b^d | level totals going down | who dominates | T(n) |
+|---|---|---|---|
+| r < 1 | shrink geometrically | the root | Θ(n^d) |
+| r = 1 | stay equal | every level alike | Θ(n^d log n) |
+| r > 1 | grow geometrically | the leaves | Θ(n^(log_b a)) |
+
+A geometric series is within a constant factor of its largest term; an arithmetic "series" of equal terms is the term times the count. That one fact is the theorem.
+
 ## 31.6 How it works
 
 Compare **a** with **b^d**. Both are integers, so no floating-point logarithm is needed to choose the case.
+
+Worked through for the familiar algorithms:
+
+| Recurrence | a | b^d | Case | Solution |
+|---|---|---|---|---|
+| merge sort, T(n) = 2T(n/2) + n | 2 | 2 | 2 | Θ(n log n) |
+| binary search, T(n) = T(n/2) + 1 | 1 | 1 | 2 | Θ(log n) |
+| schoolbook matrix multiply by blocks, 8T(n/2) + n² | 8 | 4 | 1 | Θ(n³) |
+| Strassen, 7T(n/2) + n² | 7 | 4 | 1 | Θ(n^(log₂7)) ≈ Θ(n^2.807) |
+| 3T(n/2) + n² | 3 | 4 | 3 | Θ(n²) |
+
+Strassen's algorithm is the most striking use of the theorem: by trading one of eight recursive multiplications for a number of extra additions, it lowers the *exponent*. The additions go into f(n), where in case 1 they do not matter asymptotically.
 
 ## 31.7 Pseudocode
 
@@ -21819,6 +22201,8 @@ master(a, b, d, k):
   if a = b^d: return n^d (log n)^(k+1)
   return n^d (log n)^k
 ```
+
+The pseudocode returns a description rather than a number, and the Lisp version keeps that. For case 1 the exponent log_b a is usually irrational, so instead of a floating-point approximation the function returns the list `(:log b a)`: exact, readable, and impossible to mistake for a rounded value.
 
 ## 31.8 Common Lisp implementation
 
@@ -21870,6 +22254,10 @@ the exponent is D, or the list (:LOG B A) standing for log base B of A."
                  do (check (<= 1/8 (master-ratio a b d k m) 8)))))
 ```
 
+`master-solve` checks its arguments with `check-type`, because the theorem has preconditions (a ≥ 1, b ≥ 2, natural d and k) and an answer computed outside them would look just as convincing as a valid one. `recurrence-on-powers` computes T(b^m) by iterating upward from T(1), which is the unrolled sum of §31.5 evaluated from the inside out; it needs m steps and exact integer arithmetic.
+
+`master-ratio` turns a Θ claim into something a program can look at. If T ∈ Θ(g), then T(n)/g(n) stays between two positive constants. The test computes the ratio for nine parameter sets and m from 4 to 60, that is for n as large as b⁶⁰, and checks that it stays within [1/8, 8]. A wrong exponent of the logarithm would make the ratio drift like m or 1/m and leave that window; a wrong power of n would leave it exponentially fast. As always (Chapter 29), this can expose a mistake and cannot prove the theorem.
+
 ### Where the theorem is silent
 
 For T(n) = 2T(n/2) + n/log₂ n, f is not of the theorem's form (k would be −1). Unroll it: each level i contributes 2ⁱ·2^{m−i}/(m−i) = 2ᵐ/(m−i), so T(2ᵐ) = 2ᵐ·(T(1) + Hₘ), which is Θ(n log log n).
@@ -21881,6 +22269,8 @@ For T(n) = 2T(n/2) + n/log₂ n, f is not of the theorem's form (k would be −1
         do (check (= (recurrence-on-powers 2 2 m (lambda (n j) (/ n j)))
                      (* (expt 2 m) (+ 1 (harmonic-number m)))))))
 ```
+
+The test asserts the *exact* identity, not an asymptotic one, so it pins down the unrolling completely. It is a useful reminder that the answer to a recurrence outside the theorem can be something none of the three cases would have suggested.
 
 ### Floors and ceilings, and unequal parts
 
@@ -21916,6 +22306,10 @@ For T(n) = 2T(n/2) + n/log₂ n, f is not of the theorem's form (k would be −1
              (check (<= n (aref select n) (* 10 n))))))
 ```
 
+`tabulate-recurrence` handles what the closed formula cannot: real inputs are not powers of two, and real algorithms split unevenly. It fills a table from 1 upward, so every smaller value is available when needed, and the recurrence is supplied as a function of the table and n. This is dynamic programming in miniature (Chapter 69).
+
+The merge-sort table begins 0, 1, 3, 5, 8, 11, 14, 17 for n = 1 … 8, and the test compares all 3,000 entries with the closed form. The second recurrence is the shape of the deterministic selection algorithm (Chapter 62): two recursive calls on *different* fractions of the input.
+
 ## 31.9 Correctness
 
 **Substitution** proves a guessed bound by strong induction. For the last recurrence, assume T(m) ≤ 10m below n. Then T(n) ≤ 10n/5 + 10·7n/10 + n = 10n. ∎ It works because 1/5 + 7/10 < 1: each level of the tree does at most 9/10 of the work of the level above.
@@ -21924,13 +22318,27 @@ A failed substitution can mislead. For T(n) = 2T(n/2) + n, guessing T(n) ≤ cn 
 
 **The merge-sort closed form** n⌈log₂n⌉ − 2^{⌈log₂n⌉} + 1 is *checked* above for n ≤ 3000; proving it for all n is Exercise 4.
 
+Why did the second substitution fail although its conclusion was "O(n)"? Because an induction must reproduce the hypothesis **with the same constant**. Each level of the recursion would add another n to the bound: cn, then (c+1)n, then (c+2)n, and after log n levels the "constant" has become c + log n. That growing constant is precisely the missing logarithm.
+
+A related technique rescues proofs that are true but stall on lower-order terms: **strengthen** the hypothesis. For T(n) = 2T(n/2) + 1, guessing T(n) ≤ cn gives cn + 1 and fails, while guessing T(n) ≤ cn − 1 gives 2(cn/2 − 1) + 1 = cn − 1 and succeeds. As with invariants (Chapter 28), the stronger claim is the easier one to prove.
+
 ## 31.10 Complexity analysis
 
 `recurrence-on-powers` uses m steps. `tabulate-recurrence` uses one step per n and Θ(n) space. Computing the merge recurrence by naive recursion would repeat subproblems (Chapter 69 treats memoization).
 
+| Function | Time | Space |
+|---|---|---|
+| `master-solve` | O(log d) arithmetic operations to compute b^d | O(1) |
+| `recurrence-on-powers` | m steps on numbers that grow with m | O(1) numbers |
+| `tabulate-recurrence` | n calls of the step function | n + 1 table entries |
+
+The recursion tree also answers questions about space. A recursive algorithm that visits its subproblems one after another needs stack for only **one path** from root to leaf: merge sort's time is the sum over the whole tree, but its stack depth is about log₂n (Chapter 36).
+
 ## 31.11 Practical applications
 
 Merge sort (Chapter 57), binary search, Strassen's matrix multiplication, and the selection algorithm with groups of five (Chapter 62), whose recurrence has the unequal shape above.
+
+The habit is useful while designing, before any code exists. Suppose a divide step can be done either in linear time with two recursive calls, or in quadratic time with one. The first gives Θ(n log n), the second Θ(n²) (case 3): the single call does not save enough to pay for the expensive division. Reading the recurrence off a design takes a minute and can remove a week of work.
 
 ## 31.12 Alternatives and comparisons
 
@@ -21941,6 +22349,8 @@ Merge sort (Chapter 57), binary search, Strassen's matrix multiplication, and th
 | Substitution | to prove the guess |
 | Akra–Bazzi | general unequal parts; not covered here |
 
+The **recursion tree** is the method to reach for first, because it works for any recurrence you can draw and shows *why* the answer is what it is. The Master theorem is a shortcut for the most common tree shapes. **Substitution** is how a guess becomes a proof. **Akra–Bazzi** handles recurrences such as the selection one, with different fractions, in a single formula: find the p with Σ aᵢ·bᵢ^(−p) = 1, then integrate f against it. For recurrences that shrink by subtraction, such as T(n) = T(n−1) + T(n−2), the tools are those of linear recurrences (Chapter 3).
+
 ## 31.13 Common mistakes
 
 * Applying case 3 to any large f without checking its form; the general theorem needs a regularity condition.
@@ -21948,9 +22358,18 @@ Merge sort (Chapter 57), binary search, Strassen's matrix multiplication, and th
 * Dropping constants *inside* an induction.
 * Forgetting that copying subarrays adds to f(n).
 
+* Reading log_b a with the arguments swapped. The base is the shrink factor b.
+* Forgetting that the theorem describes *this* recurrence, not the program, if the program also copies, allocates or calls something non-constant that was left out of f.
+* Assuming balanced splits. T(n) = T(n−1) + T(1) + n is what quicksort does with a bad pivot, and it is quadratic.
+
 ## 31.14 Macro Verdict
 
-**No macro.** A recurrence is a function of smaller values, and `tabulate-recurrence` receives that function. A `define-recurrence` form would hide which arguments are smaller, the one thing a reader must see.
+| Construct | Verdict |
+|---|---|
+| `master-solve` | **Function** from four integers to a description of the answer. |
+| `tabulate-recurrence` | **Higher-order function.** The recurrence is a function of the table and n, passed in. |
+| a `define-recurrence` form | **Rejected.** It would hide which arguments are smaller, the one thing a reader must see. |
+| a macro that reads the recurrence off a recursive `defun` | **Rejected.** It would need a code walker and would still miss the cost of `append`, `subseq` and friends. |
 
 ## 31.15 Exercises
 
@@ -21961,11 +22380,17 @@ Merge sort (Chapter 57), binary search, Strassen's matrix multiplication, and th
 
 ## 31.16 Further reading
 
-Bentley, Haken and Saxe, "A general method for solving divide-and-conquer recurrences" (1980). Akra and Bazzi, "On the solution of linear recurrence equations" (1998). Cormen et al., the chapter on divide-and-conquer.
+* Bentley, Haken and Saxe, "A general method for solving divide-and-conquer recurrences," *SIGACT News*, 1980.
+* Akra and Bazzi, "On the solution of linear recurrence equations," *Computational Optimization and Applications* 10, 1998.
+* Strassen, "Gaussian elimination is not optimal," *Numerische Mathematik* 13, 1969.
+* Cormen et al., the chapter on divide-and-conquer, including the proof for floors and ceilings.
 
 ## 31.17 Chapter summary
 
-Compare a with b^d to see whether leaves, levels or root dominate. Outside the theorem's form, unroll or guess and substitute.
+* A divide-and-conquer program gives T(n) = a·T(n/b) + f(n): a calls, inputs b times smaller, f for the rest.
+* Compare **a** with **b^d** to see whether the leaves, every level or the root dominates the tree.
+* Outside the theorem's form, unroll the sum, or guess and substitute; the hypothesis must be reproduced exactly, and sometimes must be strengthened.
+* Tables of values check closed forms on every size, not only powers of b.
 
 ---
 
@@ -21973,15 +22398,24 @@ Compare a with b^d to see whether leaves, levels or root dominate. Outside the t
 
 ## 32.1 Learning objectives
 
-After this chapter you can: bound the total cost of a *sequence* of operations; use the aggregate, accounting and potential methods; and distinguish amortized from average-case cost.
+After this chapter you can:
+
+* bound the total cost of a **sequence** of operations, not only of one;
+* use the **aggregate**, **accounting** and **potential** methods, and see that they are three views of one argument;
+* analyze a doubling array that both grows and shrinks, and say why the thresholds matter;
+* distinguish amortized from average-case cost, and know when an amortized bound is not enough.
 
 ## 32.2 Motivation
 
 Appending to a growable array is usually instant and occasionally copies everything. The worst single operation is Θ(n), yet n appends never cost Θ(n²). We need a way to say so.
 
+The naive analysis is not wrong, only useless. Each append costs at most Θ(n), so n appends cost at most Θ(n²): a true upper bound that is off by a factor of n. It assumes that the expensive case can happen every time, and it cannot, because an expensive append *creates* the room that makes the following ones cheap. What is needed is an analysis that sees this dependence between operations.
+
 ## 32.3 Intuition
 
 Save a little on every cheap operation, and spend the savings on the expensive one.
+
+Think of rent paid yearly out of a monthly salary. No one says that January is "expensive" because the whole year's rent leaves the account that day, if a twelfth has been set aside every month. The *amortized* cost of housing is the monthly share. What makes the bookkeeping honest is that the savings are there when the bill arrives: the balance must never go negative.
 
 ## 32.4 Formal definitions
 
@@ -21991,9 +22425,21 @@ For operations with actual costs c₁ … cₙ, amortized costs ĉᵢ are any nu
 * **Accounting:** charge ĉᵢ, store the surplus as credit, never let credit go negative.
 * **Potential:** choose Φ(state) with Φ(initial) = 0 and Φ ≥ 0, and define ĉᵢ = cᵢ + Φ(Dᵢ) − Φ(Dᵢ₋₁).
 
+The three methods differ in what you have to invent.
+
+| Method | You choose | You must show |
+|---|---|---|
+| aggregate | nothing | a bound on the total of any n operations |
+| accounting | a price per operation type | stored credit never goes negative |
+| potential | a function Φ of the state | Φ ≥ Φ(initial), and compute cᵢ + ΔΦ |
+
+Note that the amortized cost is a **bookkeeping figure**. No operation actually takes "3 steps"; some take 1 and some take a thousand. The statement is about sums.
+
 ## 32.5 Mathematical foundations
 
 The potential terms telescope: Σĉᵢ = Σcᵢ + Φ(Dₙ) − Φ(D₀) ≥ Σcᵢ. ∎ So a constant bound on every ĉᵢ bounds any sequence.
+
+The telescoping is easy to see written out: (c₁ + Φ₁ − Φ₀) + (c₂ + Φ₂ − Φ₁) + … + (cₙ + Φₙ − Φₙ₋₁). Every intermediate Φ appears once with each sign and cancels, leaving Σcᵢ + Φₙ − Φ₀. Nothing is assumed about which operations are performed or in what order, which is why the result holds for every sequence. The art is entirely in choosing Φ: it should be **low just after an expensive operation and high just before one**, so that the drop in potential pays the bill.
 
 ## 32.6 How it works: three examples
 
@@ -22003,6 +22449,21 @@ The potential terms telescope: Σĉᵢ = Σcᵢ + Φ(Dₙ) − Φ(D₀) ≥ Σc�
 
 **Queue from two lists.** Push onto `back`; pop from `front`; when `front` is empty, reverse `back` into it. Each element is consed, reversed once and removed once.
 
+The counter is the clearest of the three. These are the first eight increments, starting from zero:
+
+| increment | counter after | bits flipped | total so far | 2n − (1 bits) |
+|---|---|---|---|---|
+| 1 | 0001 | 1 | 1 | 1 |
+| 2 | 0010 | 2 | 3 | 3 |
+| 3 | 0011 | 1 | 4 | 4 |
+| 4 | 0100 | 3 | 7 | 7 |
+| 5 | 0101 | 1 | 8 | 8 |
+| 6 | 0110 | 2 | 10 | 10 |
+| 7 | 0111 | 1 | 11 | 11 |
+| 8 | 1000 | 4 | 15 | 15 |
+
+The eighth increment flips four bits, and the average over the eight is still below 2. The queue works the same way: an item is charged 3 when added, 1 for the `push` and 2 held in reserve for the one time it is reversed and the one time it is removed.
+
 ## 32.7 Pseudocode
 
 ```text
@@ -22011,6 +22472,8 @@ append(a, x):                        remove-last(a):
     move to capacity max(1, 2·cap)     if size ≤ capacity/4:
   store x                                move to capacity ⌊capacity/2⌋
 ```
+
+Growing doubles the capacity when the table is **full**; shrinking halves it only when the table is **a quarter full**. The gap between the two thresholds is deliberate. Immediately after either kind of resize the table is about half full, so a long run of operations of one kind must happen before the next resize is possible. That run is what pays for the copying.
 
 ## 32.8 Common Lisp implementation
 
@@ -22083,6 +22546,24 @@ Each operation returns its **actual cost**: 1 for the element written or removed
              (check (= total (+ n (1- (expt 2 (integer-length (1- n))))))))))
 ```
 
+Returning the cost is the whole instrumentation. Nothing global is counted, so two tables never disturb each other's figures, and any caller can sum, maximize or ignore the number. `dtable-pop` returns two values, cost first, and it writes `nil` into the vacated slot so that the removed object can be garbage collected.
+
+Pushing 1 to 9 into an empty table shows the pattern, with the potential of §32.9 alongside:
+
+| push | cost | capacity after | Φ after | cost + ΔΦ |
+|---|---|---|---|---|
+| 1 | 1 | 1 | 1 | 2 |
+| 2 | 2 | 2 | 2 | 3 |
+| 3 | 3 | 4 | 2 | 3 |
+| 4 | 1 | 4 | 4 | 3 |
+| 5 | 5 | 8 | 2 | 3 |
+| 6 | 1 | 8 | 4 | 3 |
+| 7 | 1 | 8 | 6 | 3 |
+| 8 | 1 | 8 | 8 | 3 |
+| 9 | 9 | 16 | 2 | 3 |
+
+The actual costs jump between 1 and 9 while the amortized column is flat. That is what a good potential function looks like.
+
 ### Checking a potential function
 
 For each operation we can test the inequality ĉ ≤ bound, and compare the table with a plain list so that a cheap but wrong table cannot pass.
@@ -22128,6 +22609,10 @@ contents-agree-p)."
              (check agree))))
 ```
 
+A test that only measured costs would be satisfied by a table that threw elements away, since doing nothing is very cheap. So `random-table-run` keeps a **model**, an ordinary list used as a stack, and checks every popped element against it. It also alternates between phases that mostly push and phases that mostly pop (`push-bias` flips between 7 and 3 out of 10 every 200 operations). With a fair coin the size would wander near its start and the shrinking code would rarely run.
+
+The four assertions are each there for a reason: the amortized cost never exceeds 3; some actual cost does exceed 30, so the bound was tested against operations that really were expensive; the potential never drops below zero and does reach it; and the contents always agree with the model.
+
 ### Why shrink at a quarter
 
 Halving as soon as the table is half empty (`:shrink-divisor 2`) lets alternate pushes and pops at the boundary resize every time.
@@ -22146,6 +22631,8 @@ Halving as soon as the table is half empty (`:shrink-divisor 2`) lets alternate 
   (check (= (alternating-cost 4) 200))
   (check (> (alternating-cost 2) 100000)))
 ```
+
+With 1,025 elements in 2,048 slots, one pop leaves 1,024, "half empty", so the table halves and moves all of them; the next push finds it full, doubles, and moves them all again. One hundred such pairs cost 205,000, about 1,000 per operation. With the quarter rule the same hundred pairs cost 200, exactly 1 each. The two versions differ in one number, and no test of *contents* could tell them apart: this is a performance bug that only a cost assertion catches.
 
 ### The two-list queue
 
@@ -22187,6 +22674,8 @@ Halving as soon as the table is half empty (`:shrink-divisor 2`) lets alternate 
       (check (<= total (* 3 added))))))
 ```
 
+A queue must remove from one end and add at the other, and a single list is cheap at only one end. Two lists give each operation its own cheap end; the price is an occasional reversal. The `assert` in `batch-queue-remove` documents the precondition: after the refill, `front` is non-empty unless the whole queue was empty. The test checks the aggregate form of the bound directly, total cost at most three times the number of items ever added, after *every* operation and not only at the end.
+
 ## 32.9 Correctness of the bound of 3
 
 Take Φ = 2·size − capacity when the table is at least half full, and capacity/2 − size otherwise. Φ ≥ 0, and the empty table has Φ = 0.
@@ -22206,13 +22695,25 @@ Take Φ = 2·size − capacity when the table is at least half full, and capacit
 
 Spare capacity is the price: the table may use up to about four times the slots it needs.
 
+| Total over n operations | Bound |
+|---|---|
+| n counter increments from zero | < 2n flips |
+| n pushes and pops on the doubling table | ≤ 3n units |
+| queue operations that add m items | ≤ 3m units |
+
+The table of single operations and the table of totals answer different questions. A batch job cares only about the second. An interactive program may care about the first.
+
 ## 32.11 Practical applications
 
 Growable arrays and hash table resizing (Chapter 41); the disjoint-set forest (Chapter 49), whose analysis is amortized and much subtler.
 
+The same analysis explains why growable vectors are the default container in most languages, why garbage collectors can be efficient even though one collection is long (the cost is spread over the allocations that filled the space), and why the union-find of Chapter 49 is almost constant time per operation although individual `find`s can walk a long path: the walk shortens the path for everyone who comes later.
+
 ## 32.12 Alternatives and comparisons
 
 Amortized bounds involve **no probability**: they hold for every sequence. Average-case bounds (Chapter 30) can be violated by an unlucky input. Neither helps a system with a deadline per operation; spread the copying over several operations instead.
+
+When a deadline applies to *each* operation, the cure is **incremental resizing**: keep the old and the new store at once and move a few elements on every operation, finishing before the new store fills. The total work is about the same and the worst single operation becomes constant, at the price of more memory and of every lookup having to consider two places. Real-time collectors and some hash tables do exactly this.
 
 ## 32.13 Common mistakes
 
@@ -22221,9 +22722,17 @@ Amortized bounds involve **no probability**: they hold for every sequence. Avera
 * Reusing an old version of the two-list queue. The bound assumes each state is used once; repeating a removal from a saved state repeats the reversal.
 * `vector-push-extend`: the standard does not fix how much the vector grows, so do not assume doubling.
 
+* Proving the bound for insertions only, then adding a delete operation without redoing the potential. The new operation can destroy the argument.
+* Treating amortized O(1) as "O(1) each time" in a latency budget.
+* Charging credit to an element and then letting a second operation spend the same credit. In the accounting method each unit is spent once.
+
 ## 32.14 Macro Verdict
 
-**No macro.** The structures are a few functions over a `defstruct`. Instrumentation is a returned cost, which any caller can sum.
+| Construct | Verdict |
+|---|---|
+| `dtable`, `batch-queue` and their operations | **Functions over a `defstruct`.** |
+| cost instrumentation | **A returned value**, which any caller can sum. |
+| a `with-cost-counting` macro that rewrites `aref` | **Rejected.** It would count host operations inside whatever forms it happened to see, not the model's units, and would miss the moves done by `replace`. |
 
 ## 32.15 Exercises
 
@@ -22234,11 +22743,16 @@ Amortized bounds involve **no probability**: they hold for every sequence. Avera
 
 ## 32.16 Further reading
 
-Tarjan, "Amortized computational complexity" (1985). Okasaki, *Purely Functional Data Structures* (1998), on amortization with persistent structures. Cormen et al., the chapter on amortized analysis.
+* Tarjan, "Amortized computational complexity," *SIAM Journal on Algebraic and Discrete Methods* 6, 1985, the paper that named the technique.
+* Okasaki, *Purely Functional Data Structures*, 1998, on amortization with persistent structures.
+* Cormen et al., the chapter on amortized analysis, which treats all three methods.
 
 ## 32.17 Chapter summary
 
-Amortized analysis bounds sequences, not single operations. Count in total, save credit, or define a potential that telescopes.
+* Amortized analysis bounds **sequences**: an expensive operation is acceptable if it cannot happen often.
+* Count the total (aggregate), save credit (accounting), or define a **potential** whose changes telescope.
+* A doubling table that shrinks at a quarter costs at most 3 per operation; one that shrinks at a half can be driven to move everything on every operation.
+* The bound involves no probability, and says nothing about the latency of a single operation.
 
 ---
 
@@ -22246,15 +22760,24 @@ Amortized analysis bounds sequences, not single operations. Count in total, save
 
 ## 33.1 Learning objectives
 
-After this chapter you can: distinguish **Las Vegas** from **Monte Carlo** algorithms; analyze expected cost over the algorithm's own random choices; bound the chance of a bad run; and reduce an error probability by repetition.
+After this chapter you can:
+
+* distinguish **Las Vegas** from **Monte Carlo** algorithms;
+* analyze expected cost over the algorithm's **own** random choices, for every input;
+* bound the chance of a bad run with Markov's and Chebyshev's inequalities;
+* reduce an error probability by repetition, and say when repetition does not help.
 
 ## 33.2 Motivation
 
 First-element quicksort is quadratic on sorted input, and sorted input is common. If the algorithm chooses its pivot at random, no particular input is bad: only unlucky choices are, and they can be made very unlikely.
 
+Randomness also buys speed when checking is easier than computing. Is the product of two large matrices equal to a claimed third one? Computing the product costs far more than reading the three matrices. A randomized check can do almost as well as reading them, at the price of a small, controllable probability of being fooled. The same shape appears in primality testing (Chapter 7), where a random base is very likely to expose a composite number.
+
 ## 33.3 Intuition
 
 In Chapter 30 we hoped the input was shuffled. Here the algorithm does the shuffling, so the assumption becomes a fact about our own code.
+
+The difference is who holds the dice. If the input is assumed random, an unlucky or hostile user can simply hand us a bad one, and nothing we proved applies. If the *algorithm* rolls the dice after the input is fixed, the user cannot know where the pivot will fall. A bad run is still possible, but it is bad luck that does not repeat: run the same input again and a different sequence of choices is made.
 
 ## 33.4 Formal definitions
 
@@ -22265,6 +22788,14 @@ A **randomized algorithm** reads random values as it runs.
 
 **Expected cost** on input x is the average over the random choices. The **worst-case expected cost** is the maximum of that over all x of size n.
 
+| | answer | running time | example |
+|---|---|---|---|
+| Las Vegas | always right | random | randomized quicksort |
+| Monte Carlo, one-sided | one verdict is certain | bounded | Freivalds' check, Miller–Rabin |
+| Monte Carlo, two-sided | either verdict may be wrong | bounded | estimating a proportion by sampling |
+
+Keeping apart the two averages that appear in this book matters. **Average case** (Chapter 30): Σ over inputs, weighted by an assumed distribution. **Expected cost**: Σ over random choices, for a *fixed* input. The worst-case expected cost then takes a maximum, not an average, over inputs.
+
 ## 33.5 Mathematical foundations
 
 * **Geometric trials.** If each independent trial succeeds with probability p > 0, the expected number of trials is 1/p.
@@ -22272,11 +22803,17 @@ A **randomized algorithm** reads random values as it runs.
 * **Chebyshev's inequality.** Pr[|X − E[X]| ≥ t] ≤ Var[X]/t².
 * **Amplification.** k independent runs of a one-sided test all err with probability at most eᵏ, where e bounds one run's error.
 
+The two inequalities need different information. Markov's needs only the mean and a non-negative variable, and is correspondingly weak: it says that at most 1 run in 10 can take 10 times the expected time or more. Chebyshev's also needs the variance, and its bound falls with the *square* of the distance. Amplification is stronger still, because independent failures multiply: with one-sided error at most ½, twenty runs fail together with probability below one in a million, and forty below one in 10¹². Independence is essential; twenty runs that reuse the same random choices are one run.
+
 ## 33.6 How it works
 
 *Randomized quicksort:* pick the pivot uniformly. With distinct values, the pivot has each rank with probability 1/n, whatever the input order.
 
 *Freivalds' check:* to test whether A·B = C for n×n matrices, pick a random 0/1 vector r and compare A·(B·r) with C·r. That costs Θ(n²) instead of a full multiplication.
+
+Why does comparing A·(B·r) with C·r cost only Θ(n²)? Matrix multiplication is associative, so (AB)r = A(Br), and the right-hand side is two matrix-by-vector products, n² multiplications each. The expensive product AB is never formed. A third matrix-by-vector product gives Cr.
+
+For a concrete case let A = ((1 2) (3 4)) and B = ((5 6) (7 8)), so AB = ((19 22) (43 50)). Suppose someone claims C = ((20 22) (43 50)), wrong in one entry. The difference AB − C has a single non-zero entry, −1 in the top left. So (AB − C)r is zero exactly when r₁ = 0: two of the four 0/1 vectors expose the error and two hide it.
 
 ## 33.7 Pseudocode
 
@@ -22287,6 +22824,8 @@ freivalds(A, B, C, k):
     if A(Br) ≠ Cr: return "different"          { certainly right }
   return "probably equal"
 ```
+
+The loop returns as soon as a single round finds a difference. That answer carries a **certificate**, the vector r, which anyone can verify without trusting the randomness. Only the answer "probably equal" rests on luck, and each further round halves the luck required.
 
 ## 33.8 Common Lisp implementation
 
@@ -22372,6 +22911,20 @@ Because the cost depends only on the pivot's rank, we can compute the **whole di
               (/ (quicksort-average-formula 60) 10)))))
 ```
 
+`quicksort-distribution` is a dynamic program. For each size it considers every rank of the pivot, each with probability 1/size, and combines the distributions of the two sides, which are independent because they use separate random choices. `distribution-shift-sum` performs that combination: it adds the size − 1 comparisons of the partition and multiplies the probabilities. All arithmetic is in exact rationals.
+
+The results for small n are easy to check by hand:
+
+| n | distribution of comparisons | mean |
+|---|---|---|
+| 2 | 1 with probability 1 | 1 |
+| 3 | 2 with probability 1/3, 3 with 2/3 | 8/3 |
+| 4 | 4 with 1/2, 5 with 1/6, 6 with 1/3 | 29/6 |
+
+For n = 3, the pivot is the middle value one time in three and then two comparisons suffice. The means agree with `quicksort-average-formula`, which was derived for random *inputs* in Chapter 30: the same numbers, now guaranteed for *every* input.
+
+`random-pivot-sort` is the algorithm itself, written for clarity. `(remove pivot items :count 1)` removes only one occurrence. The random source is an argument, so a test with a fixed seed gives the same run every time. For n = 60 the exact mean is about 331 comparisons, against 1,770 in the worst case, and the mean of 400 seeded runs falls within 10% of it.
+
 ### Freivalds' check, with its exact error probability
 
 ```lisp
@@ -22418,19 +22971,33 @@ Because the cost depends only on the pivot's rank, we can compute the **whole di
             (check (not (freivalds a b wrong 40 rng)))))))))
 ```
 
+`freivalds-acceptance` does not sample. It enumerates all 2ⁿ vectors and counts the ones that accept, giving the **exact** probability for a particular triple of matrices. The test corrupts each of the four entries of the correct product in three ways, and in all twelve cases the acceptance probability is exactly 1/2: the bound of the theorem is attained, so it cannot be improved in general. It then runs the randomized procedure with 40 rounds, which would be fooled with probability 2^−40 on a fair source.
+
 ## 33.9 Correctness
 
 **Freivalds.** If AB = C, both sides are equal for every r, so "different" is never wrong. If D = AB − C ≠ 0, choose a row d of D and a position j with dⱼ ≠ 0. Fix all entries of r except rⱼ. The value d·r takes two different values as rⱼ is 0 or 1, so at most one of them is zero. Hence Pr[Dr = 0] ≤ 1/2. ∎
 
 **Quicksort's expectation** is 2(n+1)Hₙ − 4n by the argument of 30.9: among zᵢ…zⱼ, each value is now equally likely to be chosen first *by the algorithm*.
 
+The step "choose a row d of D and a position j with dⱼ ≠ 0, and fix all the other entries of r" is called the **principle of deferred decisions**: imagine the coins tossed one at a time, and look at the situation when only the last relevant one remains. Whatever happened before, at most one of its two outcomes is fatal. Note also what the proof does not assume: nothing about how D arose. A single wrong entry or a completely wrong matrix is caught with probability at least one half.
+
 ## 33.10 Complexity analysis
 
 Randomized quicksort: expected Θ(n log n) comparisons on every input of distinct values; worst case still n(n−1)/2. Duplicated values need a three-way split (Chapter 58), since this analysis assumes distinctness. Freivalds: Θ(kn²) with error at most 2^−k. `quicksort-distribution` itself is for small n only.
 
+| Algorithm | Time | Random bits | Error |
+|---|---|---|---|
+| randomized quicksort | expected Θ(n log n) | O(log n) per pivot | none |
+| Freivalds, k rounds | Θ(kn²) | kn | at most 2^−k, one-sided |
+| `quicksort-distribution` | polynomial in n, on large rationals | none | none |
+
+Expected cost is not the only thing worth knowing. The exact distribution shows that the fully quadratic run at n = 10 has probability 2⁹/10!, about 0.00014, and it becomes astronomically unlikely as n grows.
+
 ## 33.11 Practical applications
 
 Pivot selection, hashing with a randomly chosen function (Chapter 41), primality testing (`miller-rabin-prime-p`, Chapter 7) and load balancing.
+
+Randomness is also used to break symmetry: two network stations that collided wait a **random** time before retrying, because any deterministic rule that both follow would make them collide again. And sampling turns "count the whole population" into "estimate from a few", with error bounds from the inequalities above.
 
 ## 33.12 Alternatives and comparisons
 
@@ -22440,6 +23007,8 @@ Pivot selection, hashing with a randomly chosen function (Chapter 41), primality
 | Randomized | the algorithm | holds for every input |
 | Deterministic worst case (Ch. 62, median of medians) | none | holds, often with larger constants |
 
+A randomized algorithm can sometimes be **derandomized**: replaced by a deterministic one that considers a small set of choices in a clever order, or computes which choice is good. Whether every efficient randomized algorithm can be derandomized without losing efficiency is an open question of complexity theory.
+
 ## 33.13 Common mistakes
 
 * Using a predictable generator against an adversary. `make-rng` is for reproducible tests, **not** security.
@@ -22447,9 +23016,17 @@ Pivot selection, hashing with a randomly chosen function (Chapter 41), primality
 * Repeating a two-sided-error test and returning the first answer. Two-sided error needs a majority vote.
 * Reusing the same random r in every Freivalds round, which amplifies nothing.
 
+* Drawing a pivot with a generator seeded by the input, or by nothing at all. The guarantee holds over choices the adversary cannot predict.
+* Computing `(random-below rng n)` incorrectly so that some ranks are more likely; the analysis needs uniformity.
+* Quoting an error bound per round as the bound for the whole run when the algorithm is called many times. A million calls that each err with probability 10⁻⁶ will probably include an error.
+
 ## 33.14 Macro Verdict
 
-**No macro.** The random source is an argument (`rng`), which keeps runs reproducible and testable. Hiding it in a form would remove that.
+| Construct | Verdict |
+|---|---|
+| the randomized algorithms | **Functions taking the random source as an argument**, which keeps runs reproducible and testable. |
+| exact distributions and acceptance probabilities | **Functions.** Dynamic programming and enumeration. |
+| a `with-random-seed` form that hides `rng` | **Rejected.** It would turn an explicit dependency into an invisible one, and a reader could no longer tell which functions are deterministic. |
 
 ## 33.15 Exercises
 
@@ -22460,11 +23037,17 @@ Pivot selection, hashing with a randomly chosen function (Chapter 41), primality
 
 ## 33.16 Further reading
 
-Motwani and Raghavan, *Randomized Algorithms* (1995). Mitzenmacher and Upfal, *Probability and Computing*. Freivalds, "Probabilistic machines can use less running time" (1977).
+* Motwani and Raghavan, *Randomized Algorithms*, 1995.
+* Mitzenmacher and Upfal, *Probability and Computing*, a more elementary route to the same tools.
+* Freivalds, "Probabilistic machines can use less running time," *Proceedings of IFIP Congress*, 1977.
+* Hoare, "Quicksort," *The Computer Journal* 5, 1962.
 
 ## 33.17 Chapter summary
 
-Randomness moved inside the algorithm gives guarantees for every input. Las Vegas randomizes the time, Monte Carlo the correctness, and repetition shrinks one-sided error geometrically.
+* Moving the randomness **inside** the algorithm gives guarantees for every input, with no assumption about where inputs come from.
+* **Las Vegas** algorithms gamble with time; **Monte Carlo** algorithms gamble with correctness.
+* Independent repetition shrinks a one-sided error geometrically.
+* For small sizes the whole distribution of costs can be computed exactly, and it says more than the mean.
 
 ---
 
@@ -22472,15 +23055,24 @@ Randomness moved inside the algorithm gives guarantees for every input. Las Vega
 
 ## 34.1 Learning objectives
 
-After this chapter you can: state a lower bound for a **problem** in a stated model; use decision trees, counting and adversary arguments; and recognize when an algorithm escapes a bound by leaving the model.
+After this chapter you can:
+
+* state a lower bound for a **problem**, not an algorithm, in a stated model;
+* use **decision trees** and counting to bound comparison sorting;
+* play an **adversary** to obtain exact bounds for selection and search;
+* recognize when an algorithm escapes a bound by leaving the model, and why that is legitimate.
 
 ## 34.2 Motivation
 
 An upper bound says one algorithm is this good. A lower bound says **no algorithm** can be better, so you can stop looking.
 
+The two kinds of bound are proved in completely different ways. For an upper bound we exhibit one algorithm and analyze it. For a lower bound we must say something about *every* algorithm, including ones nobody has thought of. That is impossible without first pinning down what an algorithm is allowed to do, which is the role of the model. When the upper and lower bounds meet, the problem is understood: no one will ever do better in that model.
+
 ## 34.3 Intuition
 
 Twenty questions: each yes/no answer at best halves the possibilities. To single out one of N possibilities you need about log₂N questions.
+
+The game works in the other direction too, as a warning to the person asking the questions. A questioner who asks "is it 17?" may be lucky, but in the worst case learns almost nothing from a "no". The only way to guarantee progress is to ask questions whose *both* answers cut the possibilities down substantially. Balance is the whole art, and it is why binary search probes the middle.
 
 ## 34.4 Formal definitions
 
@@ -22488,13 +23080,39 @@ In the **comparison model** an algorithm learns about its input only by comparin
 
 A function L(n) is a **lower bound** for a problem if every algorithm in the model uses at least L(n) comparisons on some input of size n. It is **tight** if some algorithm achieves it.
 
+This is the decision tree for sorting three distinct values a, b, c:
+
+```text
+                          a < b ?
+                   yes /           \ no
+                b < c ?             a < c ?
+              yes /  \ no         yes /  \ no
+            a b c    a < c ?     b a c    b < c ?
+                    yes / \ no           yes / \ no
+                   a c b  c a b         b c a  c b a
+```
+
+It has 3! = 6 leaves, one for each possible order, and height 3. Two comparisons could distinguish at most 2² = 4 cases, so three are necessary. An actual program need not look like a tree; but running it on every input and recording its comparisons *produces* one, and that is why a statement about trees is a statement about all programs in the model.
+
 ## 34.5 Mathematical foundations
 
 A binary tree of height h has at most 2^h leaves. Sorting distinct values needs a different leaf for each of the n! input orders, so 2^h ≥ n!, hence **h ≥ ⌈log₂ n!⌉**, which is Θ(n log n) (Chapter 29, Exercise 5).
 
+The bound is easy to evaluate for small n, and its growth follows from the fact that the n/2 largest factors of n! are each at least n/2:
+
+| n | n! | ⌈log₂ n!⌉ |
+|---|---|---|
+| 3 | 6 | 3 |
+| 4 | 24 | 5 |
+| 5 | 120 | 7 |
+| 10 | 3,628,800 | 22 |
+| 12 | 479,001,600 | 29 |
+
 ## 34.6 How it works: adversaries
 
 An **adversary** does not fix the input in advance. It answers each question so as to keep as many inputs as possible consistent. If two inputs with different correct answers remain, the algorithm cannot stop.
+
+An adversary is not cheating. It never gives an answer that contradicts an earlier one; it merely postpones deciding what the input is. At the end there is at least one concrete input consistent with everything it said, and the algorithm run on *that* input would have asked the same questions and received the same answers. So the number of questions the adversary forced is a worst-case cost of a real run.
 
 ## 34.7 Pseudocode
 
@@ -22504,6 +23122,8 @@ min-and-max(a):
   send each pair's smaller to the minimum candidates, larger to the maximum candidates
   scan each candidate list once
 ```
+
+The pairing idea saves about a quarter of the obvious work. Finding the minimum and maximum separately costs (n − 1) + (n − 2) = 2n − 3 comparisons. Comparing the elements in pairs first costs one comparison per pair and halves the number of candidates for each of the two scans, for about 3n/2 in all.
 
 ## 34.8 Common Lisp implementation
 
@@ -22551,6 +23171,10 @@ For very small n we can find the **true optimum** by playing the game exhaustive
     (check (= (aref merge 5) 8))))
 ```
 
+With n = 5 there are 120 possible orders, so a state is a 120-bit integer, which Common Lisp handles as a bignum with no extra code. Each of the ten possible comparisons is precomputed as a **mask**, the set of orders in which the answer is yes. Asking the question splits a state with `logand` and `logandc2`. `solve` is then a game-tree search: the algorithm chooses the question (`minimize`), the adversary chooses the answer (`max`). Memoization makes it feasible. A question whose answer is already determined, where one side is empty, is skipped, which also guarantees that the recursion ends.
+
+The result is 0, 1, 3, 5, 7 for n = 1 … 5, matching ⌈log₂ n!⌉ each time. Merge sort matches it up to n = 4 and uses 8 comparisons at n = 5, one more than necessary. Merge sort is asymptotically optimal; it is not exactly optimal.
+
 The counting bound happens to be attained for n ≤ 5. It is not always: the literature reports that sorting 12 elements needs one comparison more than ⌈log₂ 12!⌉.
 
 ### Minimum and maximum together
@@ -22585,6 +23209,8 @@ The counting bound happens to be attained for n ≤ 5. It is not always: the lit
                (check (= high n))
                (check (= count (if (= n 1) 0 (- (ceiling (* 3 n) 2) 2))))))))
 ```
+
+On `(5 2 8 1 9 3)` the pairs are (5, 2), (8, 1) and (9, 3): three comparisons send {2, 1, 3} to the minimum candidates and {5, 8, 9} to the maximum candidates. Each scan of three costs two, for a total of 7 = ⌈18/2⌉ − 2. When n is odd the last element has no partner and joins both candidate lists. The test runs every order of up to seven elements and asserts the *exact* count, not merely an upper bound.
 
 ### An adversary against comparison search
 
@@ -22624,6 +23250,10 @@ right), :HIGH (to the left) or :FOUND, always keeping the larger side possible."
            (check (= (probes-used n (lambda (low high) (declare (ignore high)) low)) n))))
 ```
 
+The adversary is a closure over two integers, the interval of positions where the key can still be. When probed inside the interval it compares the sizes of the two sides and declares the key to be in the larger one. Probes outside the interval are answered truthfully with what is already known and eliminate nothing.
+
+The test lets three searchers play against it. Midpoint probing needs exactly `(integer-length n)` = ⌊log₂n⌋ + 1 probes, 7 for n = 100. Probing a third of the way in needs 10. Always probing the lowest remaining position, which is linear search, needs all n. The adversary does not know which strategy it faces and does not need to.
+
 ## 34.9 Correctness of the bounds
 
 **Maximum needs n − 1 comparisons.** Every element except the maximum must lose at least one comparison, otherwise it could be raised above the maximum without changing any answer. One comparison makes one loser. ∎
@@ -22632,13 +23262,26 @@ right), :HIGH (to the left) or :FOUND, always keeping the larger side possible."
 
 **Search needs ⌊log₂n⌋ + 1 probes.** With m > 1 candidates, a probe among them splits the other m − 1 into two sides, and the adversary keeps the larger, which has at least ⌊m/2⌋. A probe outside them eliminates nothing. The last candidate still costs one probe. ∎ Here a probe is three-way, so this is a ternary decision tree in which one branch ends at once.
 
+The three proofs use three different styles, and it is worth naming them. The maximum bound is a **counting** argument about what the output certifies: an algorithm cannot announce a maximum without evidence against every other candidate. The min-and-max bound is a **potential** argument, the counting of labels, much like Chapter 32 with the adversary controlling how fast the potential may fall. The search bound is a **strategy** for the adversary, and the code above is that strategy made executable, which the other two could be as well.
+
 ## 34.10 Complexity analysis
 
 `optimal-sort-comparisons` explores sets of orders, whose number grows explosively. At n = 5 there are 120 orders; do not try n = 8.
 
+| Problem (comparison model) | Lower bound | Matching algorithm |
+|---|---|---|
+| maximum | n − 1 | one scan |
+| minimum and maximum | ⌈3n/2⌉ − 2 | pairing |
+| search in a sorted array | ⌊log₂n⌋ + 1 | binary search |
+| sorting | ⌈log₂ n!⌉ | asymptotically: merge sort, heapsort |
+
+The first three are exactly tight. The last is tight up to lower-order terms.
+
 ## 34.11 Practical applications
 
 Knowing that comparison sorting needs Θ(n log n) tells you to look for **structure in the keys** instead. Counting sort and radix sort (Chapter 60) index by key value, which is not a comparison, so the bound does not apply to them.
+
+Lower bounds also guide API design. A priority queue offering both constant-time insertion and constant-time removal of the minimum, using only comparisons, would sort n items with O(n) of them, so no such structure can exist. An argument of this kind, a **reduction**, lets one bound serve many problems.
 
 ## 34.12 Alternatives and comparisons
 
@@ -22649,15 +23292,25 @@ Knowing that comparison sorting needs Θ(n log n) tells you to look for **struct
 | Adversary | exact constants | selection, search |
 | Reduction (Chapter 108) | transfers hardness | between problems |
 
+The information-theoretic bound is Chapter 10 in another form: the input order carries log₂ n! bits of uncertainty, and a yes/no comparison yields at most one bit. An adversary argument is sharper when some answers are forced to be less informative than that, as in the min-and-max bound, where counting outputs alone would give only about 2 log₂ n.
+
 ## 34.13 Common mistakes
 
 * "Sorting is Ω(n log n)" without "by comparisons".
 * Treating a lower bound for the worst case as one for every input: insertion sort handles sorted input with n − 1 comparisons.
 * Thinking the information bound is always attainable.
 
+* Proving a lower bound for one algorithm ("this sort makes Θ(n²) comparisons") and presenting it as a bound on the problem.
+* Forgetting that promises about the input change the problem. If only two distinct values occur, there are far fewer than n! cases and sorting takes linear time.
+* Assuming that a randomized algorithm escapes the sorting bound. The expected number of comparisons is still Ω(n log n).
+
 ## 34.14 Macro Verdict
 
-**No macro.** An adversary is a closure with private state, which `make-search-adversary` shows is all it takes.
+| Construct | Verdict |
+|---|---|
+| the game solver | **Function.** States are integers and moves are masks. |
+| `make-search-adversary` | **Closure.** An adversary is a function with private, evolving state, and that is all it takes. |
+| a macro that instruments comparisons in a sort | **Not needed.** A sort that accepts its predicate as an argument can be counted by passing a counting predicate, as `test-build-heap-is-linear` does in Chapter 43. |
 
 ## 34.15 Exercises
 
@@ -22668,11 +23321,17 @@ Knowing that comparison sorting needs Θ(n log n) tells you to look for **struct
 
 ## 34.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 3, section 5.3 on optimum sorting. Ford and Johnson, "A tournament problem" (1959). Cormen et al., chapters on sorting in linear time and order statistics.
+* Knuth, *The Art of Computer Programming*, Volume 3, section 5.3, on optimum sorting.
+* Ford and Johnson, "A tournament problem," *American Mathematical Monthly* 66, 1959.
+* Cormen et al., the chapters on sorting in linear time and on order statistics.
+* Ben-Or, "Lower bounds for algebraic computation trees," *STOC*, 1983, for bounds in a stronger model.
 
 ## 34.17 Chapter summary
 
-Lower bounds belong to problems and models. Count the leaves a decision tree needs, or play an adversary. Leaving the model is the legitimate way round.
+* A lower bound belongs to a **problem** in a **model**, and covers every algorithm in it.
+* In the comparison model an algorithm is a decision tree; sorting needs a leaf per order, hence ⌈log₂ n!⌉ comparisons.
+* An **adversary** postpones choosing the input and keeps as many possibilities alive as it can; it gives exact bounds for maximum, minimum-and-maximum and search.
+* Using more than comparisons is the legitimate way around a comparison bound.
 
 ---
 
@@ -22680,15 +23339,26 @@ Lower bounds belong to problems and models. Count the leaves a decision tree nee
 
 ## 35.1 Learning objectives
 
-After this chapter you can: summarize noisy timings; estimate a growth exponent from measurements; say when two sets of timings really differ; and keep measurement claims honest. Chapter 21 introduced profiling tools; this chapter is about **drawing conclusions** from numbers.
+After this chapter you can:
+
+* summarize noisy timings with statistics that one bad run cannot distort;
+* estimate a growth exponent from measurements, and recognize when the estimate is meaningless;
+* say when two sets of timings give grounds to claim a difference;
+* keep measurement claims honest, with the machine and settings recorded.
+
+Chapter 21 introduced the profiling tools; this chapter is about **drawing conclusions** from numbers.
 
 ## 35.2 Motivation
 
 Analysis predicts growth, not seconds. Whether a change helps on your machine is an experiment, and experiments can mislead.
 
+Intuitions about speed are unreliable in a particular way: they are based on the source code, while the machine runs what the compiler made of it, on a processor with caches and with a garbage collector that runs when it chooses. A change that "obviously" helps may do nothing because the compiler was already doing it. Another may help on one implementation and hurt on the next. Measurement is the only way to find out, and measurement done carelessly gives confident wrong answers.
+
 ## 35.3 Intuition
 
 Noise from other processes, the garbage collector and clock granularity mostly makes runs **slower**, rarely faster. One run tells you little.
+
+Picture timing your walk to work. Traffic lights, a neighbor who wants to chat and rain can each add minutes; almost nothing can make you arrive much sooner than your fastest honest walk. Timing noise is **one-sided** in the same way, so the distribution of running times has a long tail to the right. The mean is pulled toward that tail. The median and the minimum are not.
 
 ## 35.4 Formal definitions
 
@@ -22698,15 +23368,32 @@ For a sample of timings x₁ … x_k:
 * the **median absolute deviation** (MAD) is the median of |xᵢ − median|, a spread measure that one wild run cannot inflate;
 * the **minimum** estimates the least disturbed run.
 
+For the sample 10, 11, 12, 13, 9000, perhaps four ordinary runs and one during which the machine was busy:
+
+| Summary | Value |
+|---|---|
+| mean | 1,809.2 |
+| median | 12 |
+| median absolute deviation | 1 |
+| minimum | 10 |
+
+The mean describes no run at all. The median and the MAD describe the four ordinary ones. None of these summaries is "correct" in general: the mean is the right one for predicting the *total* time of many runs, spikes included.
+
 ## 35.5 Mathematical foundations: fitting an exponent
 
 If T(n) ≈ c·n^k then log T ≈ log c + k·log n: a straight line of slope k. The least-squares slope over points (x, y) = (log n, log T) is
 
 k = Σ(x − x̄)(y − ȳ) / Σ(x − x̄)².
 
+The fitted slope is exact for a pure power. For anything else it is an average slope over the measured range, so it depends on the range. For T(n) = n log n over n from 64 to 4,096 the fit gives about 1.15. For T(n) = 10⁹ + n² over the same sizes it gives about 0.003: the constant drowns the quadratic term completely, and the fit reports, truthfully, that over this range the time barely changes.
+
+The formula is the ordinary least-squares line applied to the logarithms. With only two sizes, n and 2n, it reduces to k = log₂(T(2n)/T(n)), the doubling ratio of Chapter 29. More points do not make the model truer, but they make one disturbed measurement matter less, and they let one look at whether the points lie on a line at all. If the local slope between neighbouring sizes keeps rising, the single fitted number is hiding a curve, and reporting it as "the exponent" would mislead.
+
 ## 35.6 How it works
 
 1. Time enough repetitions that the total dwarfs the clock's resolution. 2. Repeat the whole timing several times. 3. Use the result of the computation so it cannot be removed as dead code. 4. Record the machine, implementation and optimization settings.
+
+Step 3 is the one most often missed. A compiler is entitled to delete a computation whose result is never used, and then the benchmark times an empty loop. The sign is a result that is implausibly fast, or that does not grow with n. Storing each result somewhere, or returning it, keeps the work alive. Calls with constant arguments deserve the same suspicion, since a compiler macro or constant folding may do the work at compile time (Chapter 24).
 
 ## 35.7 Pseudocode
 
@@ -22716,6 +23403,8 @@ time-per-call(f):
   while time(reps calls of f) < minimum-duration: reps ← 2·reps
   return that time / reps
 ```
+
+Doubling the repetition count finds a suitable size in a few steps, whatever the speed of the function, without the caller having to guess. A function taking a microsecond needs tens of thousands of repetitions to fill 50 ms; one taking a second needs one.
 
 ## 35.8 Common Lisp implementation
 
@@ -22796,17 +23485,33 @@ Returns (values seconds-per-call repetitions)."
       (check (= calls (1- (* 2 reps)))))))
 ```
 
+This split is the design point of the chapter. A test that asserts "this takes less than 10 ms" fails on a slow or busy machine and passes on a fast one whatever the code does. So everything that *interprets* numbers is separated from the one function that *produces* them, and only the interpreters are tested for values. `test-seconds-per-call` asserts only what is certain: the time is positive, and the thunk was called the number of times the doubling scheme implies.
+
+`sample-median` copies its input into a vector before sorting, so the caller's list is not destroyed. `ranges-overlap-p` is intentionally crude. If even the slowest run of one version beats the fastest run of the other, the difference is hard to attribute to noise; if the ranges overlap, it declines to conclude anything. It will miss real but small differences, and that is the safer error for a regression alarm.
+
 ## 35.9 Correctness
 
 If fewer than half the values of a sample are replaced by arbitrary ones, the median stays within the range of the untouched values, which is why it resists outliers. The mean has no such property: one value can move it anywhere. `seconds-per-call` calls the thunk 1 + 2 + … + reps = 2·reps − 1 times, as the test asserts. It returns the sink as a third value so the computation has a use.
+
+The claim about the median can be checked on the sample above: replacing 9000 by any other number, however large or small, leaves the median between 10 and 13, the range of the four untouched values. Replace three of the five and the guarantee is gone. A statistic's tolerance to bad data is called its **breakdown point**; for the median it is one half, for the mean it is zero.
 
 ## 35.10 Complexity analysis
 
 The summaries sort: O(k log k). Calibration costs at most about twice the final run.
 
+| Function | Cost |
+|---|---|
+| `sample-median`, `median-absolute-deviation` | O(k log k) for k samples |
+| `fit-exponent` | O(k) for k points |
+| `seconds-per-call` | about twice the final timed run, plus that run |
+
+The clock is the practical limit. `internal-time-units-per-second` states the unit in which time is *reported*, not the precision with which it is measured; the real granularity can be much coarser, which is why the run must be long compared with it.
+
 ## 35.11 Practical applications
 
 Regression checks in a build, comparing two implementations, and checking an analysis: a fitted exponent far from the predicted one means the model or the code is wrong.
+
+A sound procedure for "did my change help?" is short. Decide on the workload before looking at any numbers. Run the old and the new version several times each, alternating them, so that a slow period of the machine does not fall on one version only. Compare medians and ranges. Record the implementation, its version, the hardware and the optimization settings next to the result, because without them the number cannot be reproduced or compared.
 
 ## 35.12 Alternatives and comparisons
 
@@ -22817,6 +23522,8 @@ Regression checks in a build, comparing two implementations, and checking an ana
 | Statistical profiler (Ch. 21) | where the time goes |
 | `time` macro | a single run, with implementation-specific allocation figures |
 
+These tools complement one another. A profiler shows *where* the time goes but perturbs the program it observes. A stopwatch shows *how long* but not why. Operation counts are perfectly repeatable but count only what you chose to count. When they disagree, the disagreement is information: equal operation counts with very different times usually point to memory behavior (Chapter 36).
+
 ## 35.13 Common mistakes
 
 * Reporting one run.
@@ -22825,9 +23532,18 @@ Regression checks in a build, comparing two implementations, and checking an ana
 * Comparing figures from different machines or settings.
 * Treating `ranges-overlap-p` as a significance test. It is a conservative screen.
 
+* Benchmarking with safety checks on and shipping with them off, or the reverse.
+* Running the baseline once, then tuning the new version for an hour with repeated runs. Both deserve the same care.
+* Including set-up work, such as building the input, inside the timed region.
+
 ## 35.14 Macro Verdict
 
-**No macro needed here.** `seconds-per-call` takes a thunk. A `(with-timing ...)` form is a fine convenience, but it is a `lambda` in disguise.
+| Construct | Verdict |
+|---|---|
+| the statistics | **Pure functions**, tested on known data. |
+| `seconds-per-call` | **Function** taking a thunk. |
+| a `(with-timing ...)` form | **Optional convenience.** It is a `lambda` in disguise, and if it is written it should expand into a call to the function, so that one body of logic serves both. |
+| a macro that runs a benchmark at compile time | **Rejected.** It would freeze one machine's measurement into the code. |
 
 ## 35.15 Exercises
 
@@ -22837,11 +23553,16 @@ Regression checks in a build, comparing two implementations, and checking an ana
 
 ## 35.16 Further reading
 
-Mytkowicz, Diwan, Hauswirth and Sweeney, "Producing wrong data without doing anything obviously wrong!" (2009). Kalibera and Jones, "Rigorous benchmarking in reasonable time" (2013).
+* Mytkowicz, Diwan, Hauswirth and Sweeney, "Producing wrong data without doing anything obviously wrong!" *ASPLOS*, 2009, on how incidental details of the setup can bias results.
+* Kalibera and Jones, "Rigorous benchmarking in reasonable time," *ISMM*, 2013.
+* Georges, Buytaert and Eeckhout, "Statistically rigorous Java performance evaluation," *OOPSLA*, 2007; the statistics apply to any language.
 
 ## 35.17 Chapter summary
 
-Repeat, summarize robustly, keep results alive, record the conditions, and claim only what the data can carry.
+* Noise mostly makes runs slower, so prefer the **median** and the **minimum** to a single run or the mean.
+* Keep results alive, use representative and non-constant inputs, and record the conditions.
+* A fitted exponent describes the measured range and nothing beyond it.
+* Test the code that interprets measurements on synthetic data; never assert a timing in a test.
 
 ---
 
@@ -22849,27 +23570,50 @@ Repeat, summarize robustly, keep results alive, record the conditions, and claim
 
 ## 36.1 Learning objectives
 
-After this chapter you can: analyze auxiliary space, including the stack; explain temporal and spatial locality; count cache misses in a simple model; and improve locality by reordering or blocking.
+After this chapter you can:
+
+* analyze **auxiliary space**, including the control stack;
+* explain temporal and spatial **locality**, and count cache misses in a simple model;
+* distinguish capacity misses from conflict misses;
+* improve locality by reordering or **blocking** a loop, and bound a recursion's depth.
 
 ## 36.2 Motivation
 
 The RAM model charges every memory access the same. Real machines do not: data already near the processor is far cheaper than data in main memory. Two programs with identical operation counts can differ widely in speed.
 
+Space is a limit of a different kind from time. A slow program finishes late; a program that runs out of stack or memory does not finish at all. A recursive function that is correct on every test can fail on the first long input, because each pending call occupies a frame. And memory is also the main hidden cost in running time, since every byte allocated must later be collected and every byte touched must travel to the processor.
+
 ## 36.3 Intuition
 
 A desk, a shelf and a warehouse. You fetch a whole box at a time (a **line**), keep recently used boxes on the desk (the **cache**), and it pays to use everything in a box before sending it back.
+
+There are two kinds of locality, and the analogy covers both. **Spatial**: having fetched a box, use the other things in it. **Temporal**: having used a box, use it again soon, before it goes back to the shelf. A loop that sums an array front to back has excellent spatial locality and no temporal reuse. A loop that repeatedly updates a few counters has the opposite.
 
 ## 36.4 Formal definitions
 
 **Auxiliary space** is memory used beyond the input, including the control stack. The **cache model** here has C lines of L elements each. Memory is divided into aligned blocks of L elements; an access **hits** if its block is cached, and otherwise **misses**, loading the block and evicting the least recently used line of its set. With a single set the cache is *fully associative*; with one line per set it is *direct-mapped*.
 
+Misses are often sorted into three kinds. A **cold** (compulsory) miss is the first access to a block; no cache can avoid it without prefetching. A **capacity** miss happens because the data in active use does not fit. A **conflict** miss happens although there is room in total, because too many active blocks map to the same set. The three have different cures: larger lines, a smaller working set, and a different layout.
+
 ## 36.5 Mathematical foundations
 
 Scanning N consecutive, aligned elements costs ⌈N/L⌉ misses. Visiting N elements that lie at least L apart costs up to N. Hence the factor-of-L stake in locality.
 
+With L = 8 and a 64×64 matrix, N = 4,096 and the best possible scan costs 4,096/8 = 512 misses. A traversal that jumps 64 elements at each step lands in a new block every time; if the cache cannot hold the 64 blocks of one column until the next column needs them, it costs all 4,096. The same additions, eight times the traffic with memory.
+
 ## 36.6 How it works
 
 An n×n matrix stored by rows puts element (i, j) at index i·n + j, which is how Common Lisp specifies `row-major-aref` order. Traversing rows walks consecutive memory; traversing columns jumps n elements at a time.
+
+Here is a small picture with a 4×4 matrix and lines of two elements:
+
+```text
+ memory:   | 0  1 | 2  3 | 4  5 | 6  7 | 8  9 |10 11 |12 13 |14 15 |
+ by rows:    0→1    2→3    4→5 …          each line used twice at once
+ by columns: 0 → 4 → 8 → 12 → 1 → 5 …     each access a different line;
+                                          line {0,1} is needed again only
+                                          after four other lines
+```
 
 ## 36.7 Pseudocode: blocked transpose
 
@@ -22879,6 +23623,8 @@ for each L×L tile:
     for j in tile columns:
       B[j][i] ← A[i][j]
 ```
+
+A transpose is the standard example because **no loop order can be good for both matrices**: reading A by rows means writing B by columns. Blocking escapes the dilemma. Inside an L×L tile only L lines of A and L lines of B are in play, few enough to stay cached while every element in them is used.
 
 ## 36.8 Common Lisp implementation
 
@@ -22956,6 +23702,20 @@ A simulator gives exact, repeatable miss counts. A *trace* is a function that ca
             2)))
 ```
 
+The simulator is small because it keeps each set as a list in order of use. A hit moves the block to the front; a miss adds it at the front and, if the set is full, drops the last. That *is* least-recently-used replacement. With the default `ways` equal to `lines` there is one set, so the cache is fully associative.
+
+Separating the trace from the cache is what makes experiments cheap: the traversal is described once and can be replayed against any geometry. The figures the tests assert are these:
+
+| Trace, n = 64, 8 elements per line | Cache | Misses |
+|---|---|---|
+| row scan | 16 lines | 512 |
+| column scan | 16 lines | 4,096 |
+| column scan | 64 lines | 512 |
+| transpose, 8×8 tiles | 16 lines | 1,024 |
+| transpose, one 64×64 tile | 16 lines | 4,608 |
+
+The third row is the instructive one: column order is not bad in itself. It is bad when the working set, one line per row of the matrix, exceeds the cache. The conflict test shows the other failure: two blocks that map to the same set of a direct-mapped cache evict each other on every access, 128 misses, while the same cache organized in two ways takes 16.
+
 ### Stack space
 
 Quicksort that recurses into both sides can use a stack as deep as n. Recursing into the **smaller** side and looping on the larger bounds the depth.
@@ -23001,6 +23761,8 @@ Quicksort that recurses into both sides can use a stack as deep as n. Recursing 
     (check (equal (coerce (sort-with-depth input :smaller-first t) 'list) (iota-list 6)))))
 ```
 
+Both variants perform the same partitions and therefore the same comparisons; only the order in which the two sides are handled differs, and which of them uses a stack frame. On the sorted input of 200 elements the plain version reaches depth 200 and the smaller-first version depth 2, because each split there has one empty side, which returns immediately, while the large side is handled by the loop. The test also checks the general bound `(integer-length n)` for every n up to 200.
+
 ### One measurement
 
 `tools/bench-ch36.lisp` sums a `double-float` array by rows and by columns, best of 5. On SBCL 2.2.9 in a one-CPU sandbox (Intel Xeon at 2.10 GHz; 48 KiB L1 data, 2 MiB L2), run three times:
@@ -23016,6 +23778,8 @@ Both loops do the same additions, so the roughly fourfold gap is consistent with
 
 **Blocked transpose** visits every (i, j) exactly once because the tiles partition the index square. **Misses:** with L-aligned rows, one L×L tile touches L lines of A and L of B; a cache of at least 2L lines keeps them all, and each line belongs to one tile, giving 2n²/L misses when L divides n. **Depth:** each recursive call gets fewer than half the elements of its caller's current range. A caller at depth d−1 ≥ 1 has at least 2 elements and at most n/2^{d−2}, so d ≤ ⌊log₂n⌋ + 1. ∎
 
+The miss count for the blocked transpose depends on the alignment assumption. If a row did not start on a line boundary, a tile would straddle L + 1 lines in one direction or the other, and the count would rise by a bounded factor without changing the order 2n²/L. The test uses n = 64 and tiles of 8, where everything divides evenly: 2·4,096/8 = 1,024.
+
 ## 36.10 Complexity analysis
 
 | | Auxiliary space |
@@ -23027,13 +23791,32 @@ Both loops do the same additions, so the roughly fourfold gap is consistent with
 
 The space bound changes no time bound: sorted input still costs Θ(n²) comparisons with this pivot.
 
+| Traversal of an n×n matrix (line L, cache too small for a column) | Misses |
+|---|---|
+| by rows | n²/L |
+| by columns | n² |
+| transpose, unblocked | about n²/L + n² |
+| transpose, blocked | 2n²/L |
+
+The RAM model gives all of these Θ(n²). The difference between them is a factor of up to L, which is a constant, and in practice it can matter more than many an asymptotic improvement.
+
 ## 36.11 Practical applications
 
 Loop order in numerical code, tiled matrix multiplication, B-trees (Chapter 47), and structure layout.
 
+Databases organize data by pages for the same reason at a larger scale, and columnar storage keeps each column contiguous so that a query touching two columns out of fifty reads only those. In Lisp, a vector of `double-float` declared with that element type can store the numbers themselves side by side on implementations that specialize it, while a general vector stores references to boxed numbers that may be anywhere (Chapter 25).
+
 ## 36.12 Alternatives and comparisons
 
 *Cache-aware* algorithms take L and C as parameters. *Cache-oblivious* ones divide recursively until pieces fit whatever the cache is. The simulator ignores prefetching, several cache levels and address translation.
+
+| Approach | Knows L and C? | Adapts to several levels? |
+|---|---|---|
+| naive loops | no | no |
+| cache-aware blocking | yes, as a tile size | one level per tile size |
+| cache-oblivious recursion | no | all levels at once, in the model |
+
+The oblivious approach rests on a simple observation: a recursion that keeps halving the problem eventually produces pieces that fit in *every* cache, whatever its size.
 
 ## 36.13 Common mistakes
 
@@ -23042,9 +23825,17 @@ Loop order in numerical code, tiled matrix multiplication, B-trees (Chapter 47),
 * Assuming list elements are contiguous. They may be after allocation, but nothing guarantees it.
 * Reading simulator counts as timings.
 
+* Choosing a tile size from the cache's total capacity without allowing for conflicts.
+* Optimizing access order in code whose time is dominated by something else, such as generic arithmetic or allocation. Measure first.
+* Recursing once per list element on lists that can be long.
+
 ## 36.14 Macro Verdict
 
-**No macro.** A trace is a function that takes a visitor, and that composes. A `do-tiles` macro would be reasonable if many tiled loops appeared; one does not justify it.
+| Construct | Verdict |
+|---|---|
+| `cache-misses` and the traces | **Higher-order functions.** A trace is a function that takes a visitor, and traces compose. |
+| `sort-with-depth` | **Function**, with a flag selecting the recursion strategy so that both can be tested by one test. |
+| a `do-tiles` macro | **Not yet.** It would be reasonable if many tiled loops appeared, since it binds caller-named variables over a body. One loop does not justify it. |
 
 ## 36.15 Exercises
 
@@ -23054,11 +23845,17 @@ Loop order in numerical code, tiled matrix multiplication, B-trees (Chapter 47),
 
 ## 36.16 Further reading
 
-Frigo, Leiserson, Prokop and Ramachandran, "Cache-oblivious algorithms" (1999). Drepper, "What every programmer should know about memory" (2007). Bryant and O'Hallaron, *Computer Systems: A Programmer's Perspective*.
+* Frigo, Leiserson, Prokop and Ramachandran, "Cache-oblivious algorithms," *FOCS*, 1999.
+* Drepper, "What every programmer should know about memory," 2007.
+* Bryant and O'Hallaron, *Computer Systems: A Programmer's Perspective*, the chapter on the memory hierarchy.
+* Aggarwal and Vitter, "The input/output complexity of sorting and related problems," *Communications of the ACM* 31, 1988.
 
 ## 36.17 Chapter summary
 
-Space includes the stack. Memory moves in lines, so order of access matters. A small model explains the effect; measurement tells you its size on your machine.
+* Auxiliary space includes the **stack**; recursing into the smaller side bounds it logarithmically.
+* Memory moves in lines, so **order of access** can change the miss count by a factor of the line length.
+* Blocking keeps the working set small; conflicts can defeat a cache that is large enough in total.
+* A small model explains the effect; measurement tells you its size on your machine.
 
 ---
 
@@ -23067,6 +23864,8 @@ Space includes the stack. Memory moves in lines, so order of access matters. A s
 ## A.1 Goal
 
 Put Part III into one declaration. An algorithm records its **name**, **precondition**, **postcondition**, **invariants** and **cost bound**, and gets two functions: a plain one, and a **traced** one that returns the result, the measured cost and the states seen at each checkpoint.
+
+The chapters so far have produced these ingredients one at a time. A specification (Chapter 27) was a pair of predicates held beside the function. Invariants and variants (Chapter 28) were written around loops. Cost bounds (Chapters 29 to 32) lived in prose and in tests, and counting was added by hand with `incf`. Kept apart, they drift apart: the function changes and the claimed bound does not. The capstone puts the claims in the same form as the code, where changing one without looking at the other is harder.
 
 ## A.2 The language
 
@@ -23080,9 +23879,23 @@ Put Part III into one declaration. An algorithm records its **name**, **precondi
 
 Inside the body, `(tick)` charges one unit of cost, and `(checkpoint invariant variable...)` checks an invariant and, when tracing, records the listed variables. These two names are **deliberately captured**: they are the interface.
 
+A complete example is the binary search of §A.5:
+
+```text
+(define-algorithm contract-search (v key)
+  (:requires <v is sorted>)
+  (:ensures (index) <index points at key, or key is absent>)
+  (:cost (integer-length (length v)))
+  ... loop ... (checkpoint <interval invariant> low high) (tick) ...)
+```
+
+It reads as the four things one says about binary search: what it needs, what it returns, how many probes it makes, and why it is right. The cost bound ⌊log₂n⌋ + 1 is precisely the lower bound of Chapter 34, so for this algorithm the declaration states that it is optimal in probes.
+
 ## A.3 Why this needs a macro
 
 The same body must become two programs. In the plain one `(tick)` must cost nothing, and in the traced one it must update a counter that no user variable can collide with. A function cannot compile one body two ways. All the run-time logic that can be an ordinary function is one.
+
+Measured against the justifications for a macro used throughout this book: it **generates definitions** (two functions and a registry entry), it **controls evaluation** (checkpoints are not evaluated in the plain version when checking is off), and it **analyzes its input at expansion time** (it parses the clauses, rejects unknown or repeated ones, and collects the invariants as data).
 
 ## A.4 Implementation
 
@@ -23193,6 +24006,16 @@ search: it does not see checkpoints produced by other macros."
            ',name)))))
 ```
 
+The code falls into three layers, following the discipline of Chapter 17.
+
+**Run-time support.** `contract-violation` carries the algorithm's name, the *kind* of clause that failed and its source form, so a test can ask which contract broke instead of matching an error message. `demand` is the single place that signals it. `snapshot` copies vectors, because a recorded state must not change when the algorithm later writes into the vector.
+
+**Expansion-time analysis.** `parse-algorithm` consumes clauses from the front of the body while they look like clauses, remembers which keys it has seen, and rejects a leftover keyword form such as `(:ensure ...)`. Without that last check a misspelled clause would silently become part of the body: a contract that is never checked and never complained about. `checkpoint-invariants` is a plain tree search over the body. Both live inside `eval-when`, since the macro calls them while it expands (Chapter 24).
+
+**The macro.** It produces two `defun`s that differ only in their `macrolet` definitions of `tick` and `checkpoint`. In the plain function `(tick)` expands to `nil`, which the compiler discards. In the traced one it expands to an `incf` of a gensym, so a user variable called `units` cannot interfere; `careless-maximum` has such a variable on purpose. The body is wrapped in `(block ,name ...)` so that `return-from` with the algorithm's own name works, and so that an early return still passes through the postcondition and cost checks.
+
+The names `tick` and `checkpoint` are intentionally **not** gensyms. They are the anaphoric part of the interface (Chapter 17), bound locally, for the body only.
+
 ## A.5 Using it
 
 ```lisp
@@ -23281,9 +24104,50 @@ search: it does not see checkpoints produced by other macros."
            (error () t))))
 ```
 
+Tracing the search for 9 in `#(1 3 5 7 9)` returns three values:
+
+```text
+index  4
+cost   2
+trace  (((low . 0) (high . 5))
+        ((low . 3) (high . 5)))
+```
+
+Two probes: `mid` = 2 finds 5, so `low` moves to 3; `mid` = 4 finds 9. The trace is the table of §28.6 produced by the program itself.
+
+The other three definitions are there to fail. `zero-first` shows why `snapshot` exists: the vector is modified after the checkpoint, and the recorded state must still show `#(5 6)`. `overclaimed-search` is a linear search that claims a logarithmic bound, and the traced version signals a `:cost` violation on an input that exposes it, while the plain version runs normally. `careless-maximum` starts from zero, so its postcondition fails on a list of negative numbers and nowhere else.
+
 ## A.6 What it does and does not give you
 
 The contracts are **checked on the runs you make**; they are not proofs (Chapter 28). The cost counts only the `tick`s you wrote, so a bound can pass while the real work is larger: here `find` inside a checkpoint is linear and uncharged. The body is compiled twice, so definitions that have side effects at macroexpansion time would see them twice. Only required parameters are supported. A postcondition that reads a parameter sees its value **after** the body; copy inputs you intend to modify.
+
+There is a lesson in what remains outside. The declaration cannot check that the *invariant* implies the *postcondition*, nor that it is inductive (§28.8); `check-inductive` could, but needs a finite transition system that the macro cannot extract from arbitrary Lisp. And the recorded algorithm object holds the source forms as data, which a later tool could use to print documentation or generate tests; nothing here does so yet.
+
+| Clause | Plain version | Traced version |
+|---|---|---|
+| `:requires` | always checked | always checked |
+| `checkpoint` | checked if `*check-invariants*` | always checked, state recorded |
+| `:ensures` | checked if `*check-invariants*` | always checked |
+| `:cost` | ignored | checked |
+| `tick` | nothing | counted |
+
+
+### Alternatives
+
+A plain `defun` with `assert` forms gives preconditions and postconditions with no new language, and is the right choice for most functions. What it cannot give is the second, instrumented version from the same source, or the record of what was claimed. A wrapper function around an existing one can check contracts and time the call, but it cannot see inside the body, so it has no checkpoints and no ticks. A special variable consulted by `tick` would avoid the double compilation and would charge every production call for a test that is almost always false.
+
+### Common mistakes
+
+Forgetting a `(tick)` in one branch makes a cost bound meaningless while every test still passes. Writing a precondition with side effects changes behaviour between runs, since it is evaluated in both versions. And an invariant that mentions a variable bound only later in the body is an error that shows up where the expansion is compiled, not where the clause was written.
+
+### Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `demand`, `snapshot`, the registry | **Functions.** |
+| `parse-algorithm`, `checkpoint-invariants` | **Functions** called at expansion time, hence inside `eval-when`. |
+| `define-algorithm` | **Macro.** One body must be compiled two ways, and names must be generated. |
+| `tick`, `checkpoint` | **Local macros**, so that their meaning differs between the two versions. |
 
 ## A.7 Exercises
 
@@ -23300,15 +24164,24 @@ A data structure is a way of arranging data so that certain operations are cheap
 
 ## 37.1 Learning objectives
 
-After this chapter you can: separate an abstract data type from its representation; state its behaviour as laws; write a representation invariant and an abstraction function; and test an implementation against a model.
+After this chapter you can:
+
+* separate an **abstract data type** from its representation, and write its behaviour as laws;
+* state a **representation invariant** and an **abstraction function**, and use them to argue correctness;
+* test an implementation against a **model** with random operation sequences;
+* shrink a failing sequence to a small counterexample.
 
 ## 37.2 Motivation
 
 Code that depends on *how* a set is stored breaks when the storage changes. Code that depends only on *what a set does* does not.
 
+This is the organizing idea of the whole part. Each of the following chapters takes a few operations, such as add, remove, find, "smallest", "sum of a range", and finds a concrete arrangement of memory that makes them cheap. The arrangements are clever and easy to get wrong. The operations themselves are simple enough to implement *obviously* correctly with a list, if we do not care about speed. That gap is what we exploit: the slow obvious version becomes the judge of the fast clever one.
+
 ## 37.3 Intuition
 
 A vending machine: you know the buttons and what they promise. The arrangement of cans inside is the owner's business.
+
+The separation serves both sides. The customer does not need to learn how the machine works, and the owner may replace the whole mechanism overnight without retraining anyone, provided every button still does what it promised. "Provided" is the difficult word. A promise has to be written down precisely enough that one can tell whether a new mechanism keeps it.
 
 ## 37.4 Formal definitions
 
@@ -23316,13 +24189,31 @@ An **abstract data type (ADT)** is a set of operations together with laws relati
 
 For a stack: `pop(push(x, s))` yields x and leaves s; `size(push(x, s)) = size(s) + 1`; a new stack has size 0.
 
+The laws for a stack determine it completely: from them one can compute the result of any sequence of operations. Notice that they mention no list, array or pointer.
+
+The abstraction function need not be one-to-one. A queue built from two lists (Chapter 32) has many concrete states for the same abstract queue: front (1 2) with an empty back, or front (1) with back (2). Both stand for "1 then 2". It also need not be defined everywhere: a sorted-list set gives no meaning to the list (2 1), which the representation invariant rules out.
+
 ## 37.5 Mathematical foundations
 
 A representation is correct if, for every operation, *doing it concretely and then abstracting* gives the same result as *abstracting and then doing it abstractly*, and the invariant is preserved. By induction on the number of operations, no client can tell the difference.
 
+This is usually drawn as a **commuting square**:
+
+```text
+       abstract value  ──── abstract operation ───►  abstract value
+             ▲                                             ▲
+             │ abstraction function                        │ abstraction function
+             │                                             │
+       concrete state  ──── concrete operation ───►  concrete state
+```
+
+Both paths from the lower left to the upper right must give the same answer. An operation that also returns an observation, such as `:member`, must in addition return the same observation on both paths. The induction step then only ever looks at one operation at a time, which is why the argument stays small even for long histories.
+
 ## 37.6 How it works
 
 Keep a second, obviously correct implementation: the **model**. Run the same operations on both and compare what each reports. When they differ, delete operations while the difference remains, to get a small counterexample.
+
+Why shrink? A random sequence that exposes a bug may contain two hundred operations, of which three matter. Reading all two hundred to find them is the slow part of debugging. Deletion is a cheap search for the relevant ones: each candidate is just another test run. The idea, made systematic, is known as *delta debugging*.
 
 ## 37.7 Pseudocode
 
@@ -23331,6 +24222,8 @@ shrink(ops):
   repeat: if deleting some one operation still fails, delete it
   until no single deletion fails
 ```
+
+The loop restarts after every successful deletion, because removing one operation can make another removable. It ends because the sequence gets strictly shorter each time (a variant, in the sense of Chapter 28). In the worst case it performs on the order of n² runs of the test for a sequence of n operations, which is acceptable for the few hundred operations used here.
 
 ## 37.8 Common Lisp implementation
 
@@ -23370,6 +24263,12 @@ Returns the index of the first operation whose observations differ, or NIL."
         collect (list (nth (random-below rng (length names)) names)
                       (random-below rng limit))))
 ```
+
+The harness has three parts, and the rest of Part IV reuses all of them.
+
+`first-disagreement` takes the **subject** as a factory, a function that returns a fresh object, because a shrinker must run the same operations again and again from a clean state. The object is a closure from an operation to an observation, so the harness does not care whether it wraps a list, a tree or a hash table. The **model** is a pure function from a state and an operation to a new state and an expected observation. Its state is a value, never mutated, which keeps the model easy to read. A signalled error becomes the observation `:signalled`, so a crash is reported as a disagreement at a particular index instead of aborting the test run.
+
+`random-operations` draws from a seeded generator, so a failure can be reproduced.
 
 ### One ADT, two representations, and a broken third
 
@@ -23453,6 +24352,12 @@ The set ADT here has `:add`, `:remove`, `:member` and `:size`.
         (check (= (second (first small)) (second (second small))))))))
 ```
 
+The model is four lines of `adjoin`, `remove`, `member` and `length`. Compare that with the representations. The sorted list checks its invariant with `assert` after every operation, so a damaged state is reported where it arises. The bit vector has no invariant to speak of: every bit pattern stands for some set.
+
+The arguments are drawn below 8, a small universe chosen on purpose. With sixty operations on eight possible elements, adding an element twice, removing one that is absent and querying an emptied set all happen often.
+
+The third subject differs from a correct one in a single word, `push` where `adjoin` or `pushnew` was needed. Membership still works. Removal still works, since `remove` deletes every copy. Only `:size` betrays it, and only after the same element was added twice. The shrinker reduces a failing run of 200 operations to exactly three: add k, add k, ask the size. That is the bug report one would have written by hand.
+
 ### Generic functions as the interface
 
 ```lisp
@@ -23505,11 +24410,17 @@ The set ADT here has `:add`, `:remove`, `:member` and `:size`.
                                           #'stack-model-step '()))))))))
 ```
 
+Here the interface is three generic functions (Chapter 19) and each representation is a class. `stack-subject` adapts any such class to the harness, so adding a third representation costs three methods and one symbol in a list. `stk-pop` returns `:empty` instead of signalling: emptiness is part of the specified behaviour, and both representations must agree on it.
+
 ## 37.9 Correctness
 
 For the sorted-list set the abstraction function is "the set of elements of the list". `sorted-insert` preserves strict increase, by induction on the list, and its element set is the old one plus x. Removing elements preserves strict increase. So the diagram of 37.5 commutes for every operation. ∎
 
 The shrinker's result is **locally** minimal: no single deletion keeps it failing. A shorter failing sequence of a different shape may exist.
+
+The argument for `sorted-insert` follows its three clauses. If the list is empty or x is below the first element, consing x in front keeps the order. If x equals the first element, the list is returned unchanged, which is right because a set ignores duplicates. Otherwise the first element stays and x is inserted into the rest; everything there, including x, is larger than the first element. Each clause is one case of the induction.
+
+The induction behind §37.5 is short enough to give. Let c₀ be the initial concrete state and A the abstraction function, with A(c₀) equal to the initial abstract value. Suppose that after k operations the concrete state c satisfies the invariant and A(c) is the model's state. The next operation produces a concrete state c′ that satisfies the invariant (preservation), returns the observation the abstract operation returns on A(c), and has A(c′) equal to the abstract operation's result (the square commutes). So the hypothesis holds after k+1 operations. Every observation a client ever sees is therefore the model's. The client has no other window onto the state, which is why hiding the representation is a condition of the theorem and not merely good manners.
 
 ## 37.10 Complexity analysis
 
@@ -23520,13 +24431,24 @@ The shrinker's result is **locally** minimal: no single deletion keeps it failin
 
 The ADT fixes behaviour, not cost. Costs belong in each representation's documentation.
 
+The two representations show that neither dominates. The sorted list works for any reals and its size is proportional to the number of elements. The bit vector is far faster but only for integers in a range fixed in advance, and it costs that much space even when empty. An interface that promises only behaviour lets the choice be made, and changed, for each use.
+
 ## 37.11 Practical applications
 
 Library interfaces; swapping a storage engine; model-based testing of anything with state.
 
+Databases are the large-scale example: a query states *what* is wanted, and the engine is free to change indexes and storage underneath. Operating systems do the same with files. In testing, the model-based method of this chapter is used against real systems, with a simple in-memory model standing in for a storage engine, a cache or a network service.
+
 ## 37.12 Alternatives and comparisons
 
 Closures (Chapter 14), generic functions (Chapter 19) and packages all hide representations to different degrees. Common Lisp does not forbid access: `slot-value` and `::` reach inside, so the barrier is a convention.
+
+| Mechanism | What it hides | How strong the barrier is |
+|---|---|---|
+| closure | all captured variables | strong: no portable way in |
+| generic functions | the choice of method | interface only; slots remain reachable |
+| package with exports | unexported names | a convention: `::` reaches them |
+| `defstruct` accessors | nothing by itself | fields are public |
 
 ## 37.13 Common mistakes
 
@@ -23534,9 +24456,17 @@ Closures (Chapter 14), generic functions (Chapter 19) and packages all hide repr
 * A model that shares code with the implementation, and so shares its bugs.
 * Random arguments from a range so wide that collisions never happen.
 
+* Writing laws that only cover the successful cases. What `pop` does on an empty stack is part of the type.
+* Stating the invariant in a comment and never checking it. An invariant worth writing is worth a function.
+* Trusting a passing model test without asking which operations actually occurred. A generator that rarely removes leaves removal untested.
+
 ## 37.14 Macro Verdict
 
-**Not yet.** Generic functions and closures already express an interface. The part's capstone, `define-adt`, will add one thing they do not: generating the law checks from the declaration.
+| Construct | Verdict |
+|---|---|
+| `first-disagreement`, `shrink-operations` | **Higher-order functions.** Subject and model arrive as values. |
+| interfaces for stacks and sets | **Generic functions and closures** already express them. |
+| generating law checks from a declaration | **Macro, later.** The capstone `define-adt` adds exactly that one thing. |
 
 ## 37.15 Exercises
 
@@ -23546,11 +24476,17 @@ Closures (Chapter 14), generic functions (Chapter 19) and packages all hide repr
 
 ## 37.16 Further reading
 
-Liskov and Zilles, "Programming with abstract data types" (1974). Hoare, "Proof of correctness of data representations" (1972). Claessen and Hughes, "QuickCheck" (2000).
+* Liskov and Zilles, "Programming with abstract data types," *SIGPLAN Notices* 9, 1974.
+* Hoare, "Proof of correctness of data representations," *Acta Informatica* 1, 1972, the source of the abstraction function.
+* Claessen and Hughes, "QuickCheck: a lightweight tool for random testing of Haskell programs," *ICFP*, 2000.
+* Zeller and Hildebrandt, "Simplifying and isolating failure-inducing input," *IEEE Transactions on Software Engineering* 28, 2002, on delta debugging.
 
 ## 37.17 Chapter summary
 
-An ADT is operations plus laws. A representation is correct when it preserves its invariant and commutes with the abstraction function. A model and a shrinker find disagreements quickly.
+* An **ADT** is a set of operations plus laws; a **representation** is one way of keeping the promise.
+* A representation is correct when every operation preserves its **invariant** and commutes with the **abstraction function**.
+* A simple model, random operations over a small universe and a shrinker find disagreements and explain them.
+* The type fixes behaviour, not cost; each representation must state its own.
 
 ---
 
@@ -23558,19 +24494,41 @@ An ADT is operations plus laws. A representation is correct when it preserves it
 
 ## 38.1 Learning objectives
 
-After this chapter you can: compute where an element lives; account for the cost of inserting in the middle; rotate in place; and trade preprocessing for constant-time range queries.
+After this chapter you can:
+
+* compute where an element of a multidimensional array lives;
+* account for the cost of inserting and removing in the middle;
+* rotate a vector in place with three reversals, and prove it correct;
+* trade preprocessing for constant-time range queries with **prefix sums**.
 
 ## 38.2 Motivation
 
 Arrays give constant-time access by index, and most other structures are built on them.
 
+The reason is arithmetic. If all elements occupy the same amount of space and lie side by side, the position of element i is the start plus i times the size: one multiplication and one addition, whether the array holds ten elements or ten million. Everything an array is good at follows from that formula, and so does everything it is bad at, since "side by side" must still be true after every insertion.
+
 ## 38.3 Intuition
 
 Numbered lockers in one row. Finding locker 57 takes no searching. Squeezing a new locker into the middle means shifting all the later ones.
 
+Lockers also explain growth. If the row is full and one more is needed, there may be no room next to the last one. Then a longer row is built elsewhere and every content is carried over. An adjustable vector does exactly this behind the scenes, which is why `vector-push-extend` is usually instant and occasionally slow (Chapter 32).
+
 ## 38.4 Formal definitions
 
 An array maps index tuples within fixed bounds to elements. A **vector** is a one-dimensional array. In Common Lisp a vector may have a **fill pointer** (its active length) and may be **adjustable**. A **simple** vector has neither.
+
+The three properties are independent, and it is worth keeping the two "sizes" apart:
+
+```text
+ (make-array 8 :fill-pointer 3 :adjustable t)
+
+   index:   0     1     2  │  3     4     5     6     7
+            a     b     c  │  ·     ·     ·     ·     ·
+          └── length = 3 ──┘
+          └────────── array-total-size = 8 ─────────────┘
+```
+
+`length`, `vector-push` and the sequence functions see only the part below the fill pointer. `aref` may still reach the rest. A **simple** vector, having neither feature, can be represented more directly, and code that knows it has one can be faster (Chapter 25).
 
 ## 38.5 Mathematical foundations
 
@@ -23578,9 +24536,28 @@ For dimensions d₁ … d_r and subscripts i₁ … i_r, the row-major offset is
 
 For a sequence a, let P[k] = a₀ + … + a_{k−1}. Then the sum of a_i … a_{j−1} is P[j] − P[i]. In two dimensions, inclusion–exclusion (Chapter 8) does the same with four table entries.
 
+For a 3×4×5 array, the element (2, 1, 3) is at offset (2·4 + 1)·5 + 3 = 48. Equivalently it is 2·20 + 1·5 + 3: each subscript is multiplied by the product of the dimensions to its right, its **stride**. The last subscript has stride 1, so stepping it moves to the neighbouring element, which is the fact Chapter 36 used about loop order.
+
+The prefix-sum idea is the discrete version of computing an integral as F(b) − F(a). It needs subtraction, so it works for sums and counts, and not for maximum.
+
+The reversal identity used for rotation deserves its one-line proof. Write rev for reversal. For sequences x and y, rev(xy) = rev(y) rev(x): the element at position i of xy moves to position n−1−i, so everything from y, which was last, comes first, and each part is itself reversed. Applying this to AᴿBᴿ gives rev(AᴿBᴿ) = rev(Bᴿ) rev(Aᴿ) = BA, using rev(rev(x)) = x.
+
+For row-major order, induction on the rank r shows that the offsets are exactly 0 … d₁·…·d_r − 1, each once. For r = 1 it is the subscript itself. For more dimensions the offset is q·d_r + i_r, where q is the offset of the first r−1 subscripts and 0 ≤ i_r < d_r. By the division algorithm (Chapter 7) q and i_r are recovered uniquely from that number, so no two subscript tuples collide.
+
 ## 38.6 How it works: rotation by three reversals
 
 To rotate left by k, write the vector as AB with |A| = k. Reversing A, then B, then the whole gives (Aᴿ Bᴿ)ᴿ = BA.
+
+Rotating `(a b c d e)` left by 2, with A = `a b` and B = `c d e`:
+
+```text
+ start               a b │ c d e
+ reverse first 2     b a │ c d e
+ reverse last 3      b a │ e d c
+ reverse all         c d e a b
+```
+
+No element is stored anywhere but in the vector itself, apart from the one temporary that each swap needs. The obvious alternative, copying A aside, shifting B down and copying A back, is just as fast but needs space for |A| elements.
 
 ## 38.7 Pseudocode
 
@@ -23588,6 +24565,8 @@ To rotate left by k, write the vector as AB with |A| = k. Reversing A, then B, t
 rotate-left(v, k):
   reverse v[0..k) ; reverse v[k..n) ; reverse v[0..n)
 ```
+
+The three calls use half-open ranges, so they chain with no ±1: the first ends at k, the second starts at k. A range of length 0 or 1 needs no swaps, which covers rotation by 0 without a special case. Each element is moved at most twice, once in its part and once in the final reversal, for about n swaps in all.
 
 ## 38.8 Common Lisp implementation
 
@@ -23667,7 +24646,13 @@ elements shifted."
     (check (= (nth-value 1 (vector-remove-at v 2)) 1))))
 ```
 
+`row-major-offset` is Horner's rule over the subscripts, with a bounds check on each. Checking only the final offset would not do: in a 3×4 array the subscripts (1, 4) give offset 8, a perfectly legal position that belongs to (2, 0). The test compares every subscript triple with the built-in `array-row-major-index` and confirms that (1 4) is rejected.
+
+`vector-insert-at` pushes first, which lets the vector grow if it must, then shifts the tail one place right and writes the new item into the gap. Both editing functions **return the number of elements shifted**, so tests can assert the cost as well as the contents: inserting at index 1 of four elements shifts three.
+
 `replace` on overlapping regions of the *same* vector is specified to behave as if the source were copied first, so shifting right is safe.
+
+The model for this subject is a list, edited with `subseq` and `append`. It is slow and obviously right. Positions are taken modulo the current length, so every random number is a legal request.
 
 ### Rotation
 
@@ -23701,6 +24686,8 @@ elements shifted."
                                         (let ((s (mod k n)))
                                           (append (nthcdr s list) (subseq list 0 s))))))))))
 ```
+
+`reverse-range` walks two indices towards each other and stops when they meet or cross. `vector-rotate-left` reduces k modulo n first, which makes any integer legal: a negative k rotates to the right. The empty vector is excluded explicitly because `(mod k 0)` is an error. The test covers every length from 0 to 12 and every k from −15 to 15, so rotations by more than the length, in both directions, are included.
 
 ### Prefix sums
 
@@ -23749,9 +24736,22 @@ elements shifted."
                                                sum (aref grid r c))))))))))))
 ```
 
+The prefix table has one more entry than the data, with P[0] = 0, so a range that starts at the beginning needs no special case. For the data 3 1 4 1 5 it is
+
+```text
+ index:    0   1   2   3   4   5
+ prefix:   0   3   4   8   9  14
+```
+
+and the sum of the elements in [1, 4), that is 1 + 4 + 1, is P[4] − P[1] = 9 − 3 = 6.
+
+The two-dimensional version has an extra row and column of zeros for the same reason. The test checks every rectangle of a 6×7 grid, empty ones included, against a double loop.
+
 ## 38.9 Correctness
 
 **Rotation** is the identity of 38.6: reversal of a concatenation reverses the order of the parts, and reversing twice restores each. **Rectangle sum:** `table[b][r]` counts rows above b and columns left of r; subtracting the strip above `top` and the strip left of `left` removes the corner block twice, so it is added back once. ∎
+
+**Insertion** is correct because `replace` moves the block [index, n−1) to [index+1, n) as a whole, after which position `index` is free to be overwritten and everything before it was never touched. The assertion `(<= 0 index (length vector))` includes the upper end: inserting at the length is appending.
 
 ## 38.10 Complexity analysis
 
@@ -23765,13 +24765,27 @@ elements shifted."
 
 `vector-push-extend` does not promise a growth policy, so the amortized bound of Chapter 32 applies to our own doubling table, not necessarily to the built-in one.
 
+The asymmetry between the end and the front is the practical rule to remember. Work at the end of a vector is cheap; work at the front costs the whole length. A program that repeatedly removes the first element of a long vector is quadratic, and wants the deque of Chapter 40.
+
+For range queries the choice depends on the mix. With q queries and no updates, prefix sums cost Θ(n + q) in total against Θ(n·q) for adding up each range afresh.
+
 ## 38.11 Practical applications
 
 Image integral tables, time-series window totals, ring buffers, and nearly every matrix library.
 
+The integral table is the basis of fast box filters and of the Viola–Jones face detector, which evaluates many rectangle sums at every position of an image. Ring buffers carry audio samples and network packets. Matrix libraries live on row-major arithmetic and on the stride idea, which also describes a sub-matrix or a transposed view without copying anything.
+
 ## 38.12 Alternatives and comparisons
 
 Lists insert at a known cell in O(1) but index in Θ(n). Specialized arrays such as `(simple-array double-float (*))` can be far more compact; which element types are specialized is implementation-dependent (`upgraded-array-element-type`).
+
+| Need | Reasonable choice |
+|---|---|
+| index access, mostly static size | simple vector |
+| append at the end | adjustable vector with a fill pointer |
+| work at both ends | deque (Chapter 40) |
+| insert at known positions, rare indexing | list (Chapter 39) |
+| dense numbers in tight loops | specialized array with declarations |
 
 ## 38.13 Common mistakes
 
@@ -23780,9 +24794,17 @@ Lists insert at a known cell in O(1) but index in Θ(n). Specialized arrays such
 * Modifying a literal vector `#(...)`, which is undefined.
 * Off-by-one errors: prefer half-open ranges throughout.
 
+* Assuming `vector-push` extends the vector. It does not; it returns `nil` when the vector is full. `vector-push-extend` extends.
+* Using `subseq` inside a loop without noticing that it copies.
+* Treating `(make-array '(n))` and nested vectors as the same thing: a two-dimensional array is one block, a vector of vectors is many.
+
 ## 38.14 Macro Verdict
 
-**No macro.** `row-major-offset` takes lists because clarity matters here; code that needs speed should use `aref`, which the compiler already optimizes.
+| Construct | Verdict |
+|---|---|
+| offset, insertion, rotation, prefix sums | **Functions.** |
+| a `with-fast-aref` macro | **Rejected.** Declarations and the compiler already do this; a macro would hide which assumptions are being made. |
+| a macro computing strides at expansion time | **Not here.** Worthwhile only when dimensions are compile-time constants and the loop is hot. |
 
 ## 38.15 Exercises
 
@@ -23792,11 +24814,17 @@ Lists insert at a known cell in O(1) but index in Θ(n). Specialized arrays such
 
 ## 38.16 Further reading
 
-The Common Lisp HyperSpec, chapter 15 (Arrays). Bentley, *Programming Pearls*, on rotation and maximum subarray.
+* The Common Lisp HyperSpec, chapter 15 (Arrays).
+* Bentley, *Programming Pearls*, on rotation by reversal and on the maximum-subarray problem.
+* Crow, "Summed-area tables for texture mapping," *SIGGRAPH*, 1984.
+* Viola and Jones, "Rapid object detection using a boosted cascade of simple features," *CVPR*, 2001.
 
 ## 38.17 Chapter summary
 
-Arrays buy constant-time access with expensive insertion. Reversal rotates in place; prefix sums answer static range queries.
+* Contiguity gives **constant-time indexing** and makes insertion in the middle cost the length of the tail.
+* A **fill pointer** separates how much is used from how much is allocated.
+* Three reversals rotate a vector in place; prefix sums answer static range queries in constant time.
+* Test against a list model, and assert the number of elements moved as well as the result.
 
 ---
 
@@ -23804,27 +24832,66 @@ Arrays buy constant-time access with expensive insertion. Reversal rotates in pl
 
 ## 39.1 Learning objectives
 
-After this chapter you can: relink a list in place and prove the loop; append in constant time with a tail pointer; detect a cycle without extra memory; and build a doubly linked list and an LRU cache. Chapter 13 introduced conses; here we treat lists as **mutable structures**.
+After this chapter you can:
+
+* relink a list in place and prove the loop;
+* append and concatenate in constant time with a tail pointer;
+* detect a cycle without extra memory, and measure its tail and length;
+* build a doubly linked list and an LRU cache.
+
+Chapter 13 introduced conses; here we treat lists as **mutable structures**.
 
 ## 39.2 Motivation
 
 When elements must be removed from or moved within the middle of a sequence, and you already hold a reference to the place, links beat shifting.
 
+The phrase "already hold a reference" carries the whole argument. Inserting after a known cell takes two assignments, however long the list is. *Finding* that cell by position takes a walk from the head. A list is therefore the wrong choice for a program that looks things up by index, and a good choice for one that keeps handles to particular elements, as the cache at the end of this chapter does.
+
 ## 39.3 Intuition
 
 A treasure hunt: each clue says where the next one is. Changing the route means rewriting one clue, not moving the treasure.
+
+The analogy also shows the danger. If two hunts share their later clues, rewriting one of those clues changes both. Shared structure was a virtue in Chapter 13, where nothing was modified. As soon as cells are mutated, one must know who else is pointing at them.
 
 ## 39.4 Formal definitions
 
 A **singly linked list** is empty, or a cell holding an element and a link to a list. A **doubly linked** cell also links backwards. A **sentinel** is a dummy cell that removes the special cases at the ends. Following a function f from x gives x, f(x), f(f(x)), …; on a finite set it has a **tail** of length μ and then a **cycle** of length λ.
 
+The sentinel is easiest to see in a picture of the circular doubly linked list used below:
+
+```text
+      ┌──────────────────────────────────────────┐
+      ▼                                          │
+  [sentinel] ⇄ [most recent] ⇄ … ⇄ [oldest] ─────┘
+      │                              ▲
+      └──────────── prev ────────────┘
+```
+
+The empty list is a sentinel pointing to itself both ways. Every real node always has a predecessor and a successor, so insertion and removal need no test for "is this the first?" or "is this the last?".
+
 ## 39.5 Mathematical foundations: Floyd's method
 
 Let x_i be the i-th value. For i ≥ μ, x_i = x_{i+kλ}. So x_i = x_{2i} exactly when i ≥ μ and λ divides i. A slow pointer (one step) and a fast pointer (two) therefore meet at the smallest such i > 0, which is at most μ + λ.
 
+Take f given by 0 → 1 → 2 → 3 → 4 → 2. The values from 0 are 0, 1, 2, 3, 4, 2, 3, 4, …, so the tail is μ = 2 (the values 0 and 1) and the cycle is λ = 3 (the values 2, 3, 4). The theorem says the pointers meet at the smallest positive multiple of 3 that is at least 2, namely i = 3.
+
+A cycle must exist: a sequence in a finite set repeats a value (the pigeonhole principle, Chapter 6), and since each value determines the next, it repeats forever from there.
+
 ## 39.6 How it works
 
 To find μ, restart one pointer at the beginning and move both one step: they meet at x_μ, because the meeting index i is a multiple of λ.
+
+Here is the run on that function, starting at 0:
+
+```text
+ phase 1     slow  fast          phase 2    slow  fast     phase 3   fast
+   i = 1       1     2             start      0     3        start     3
+   i = 2       2     4             μ = 1      1     4        λ = 2     4
+   i = 3       3     3  meet       μ = 2      2     2 meet   λ = 3     2
+                                                             λ = 4?    no: 2 = slow
+```
+
+Phase 3 leaves `slow` at x_μ = 2 and walks `fast` from the next value, 3 → 4 → 2, counting until it returns. It arrives after counting λ = 3.
 
 ## 39.7 Pseudocode
 
@@ -23837,6 +24904,8 @@ floyd(f, x0):
   λ ← 1; fast ← f(slow)
   while slow ≠ fast: fast ← f(fast); λ ← λ+1
 ```
+
+The function f may be anything that maps a finite set into itself: following `cdr` in a possibly circular list, the next state of a pseudorandom generator, or the step of a simulation. The algorithm only ever applies f and compares values, so it uses two or three variables however large the set is. The price is that f is evaluated several times on the same arguments.
 
 ## 39.8 Common Lisp implementation
 
@@ -23869,6 +24938,10 @@ floyd(f, x0):
                ;; The very same conses, in the opposite order: nothing was allocated.
                (check (every #'eq (loop for c on result collect c) (reverse cells)))))))
 ```
+
+`relink-reverse` is the loop behind `nreverse` on a list. Each pass must read `(cdr rest)` **before** overwriting it; that is what the temporary `next` is for, and omitting it is the classic way to lose the remainder of a list. The invariant needs the original contents, which the loop destroys, so a copy is taken only when checking is on.
+
+The test asserts something a comparison of contents could not: the cells of the result are `eq` to the original cells, in reverse order. A version that allocated a fresh list would pass `equal` and fail here.
 
 ### A list with a tail pointer
 
@@ -23915,6 +24988,10 @@ floyd(f, x0):
                (check (null (tlist-head b)))))))
 ```
 
+Keeping the last cell turns `append`, which copies its first argument and walks to its end, into two assignments. The invariant is that `tail` is the last cell reachable from `head` whenever `head` is non-empty; when it is empty, `tail` is meaningless and is never read.
+
+`tlist-join` **empties** its second argument. If both structures went on referring to the same cells, a later append to `b` would silently change `a`. The `assert` excludes joining a list to itself, which would make its last cell point to its first: a circle. The test joins every combination of lengths 0 to 5 and then appends once more, which fails if the tail pointer was not moved.
+
 ### Cycle detection
 
 ```lisp
@@ -23957,6 +25034,8 @@ finite set into itself."
         (check (equal (multiple-value-list (floyd-cycle #'next start))
                       (multiple-value-list (cycle-by-memory #'next start))))))))
 ```
+
+`floyd-cycle` is the pseudocode with two return values. Its oracle, `cycle-by-memory`, records in a hash table the step at which each value was first seen; the first repeated value gives both numbers directly, at the price of memory proportional to μ + λ. The test enumerates *every* function from a five-element set to itself, 3,125 of them, from every starting point. A function is encoded as a base-5 number whose digit x is f(x). All tail and cycle shapes of that size are therefore covered.
 
 ### Doubly linked lists and an LRU cache
 
@@ -24050,6 +25129,12 @@ A **least recently used** cache keeps at most `capacity` entries and, when full,
                                       #'make-lru-subject #'lru-model-step '()))))))
 ```
 
+The two structures answer different questions, "where is key k?" and "which key is oldest?", and share the nodes between them. Each node stores its **key** as well as its value, because eviction starts from the list and must remove the corresponding table entry.
+
+With capacity 2, the order of events `put a`, `put b`, `get a`, `put c` evicts b, not a: reading a made it recent.
+
+`lru-get` returns a second value so that a stored `nil` can be told from a missing key, the same convention as `gethash`. The `print-object` method is a necessity: every node is part of a circle, and printing the default structure syntax of one would not terminate unless `*print-circle*` were true.
+
 ## 39.9 Correctness
 
 **Reversal.** Invariant: the elements of `done`, reversed, followed by `rest` are the original list. One pass moves the first cell of `rest` to the front of `done`, which preserves it. At exit `rest` is empty, so `done` is the reverse. The length of `rest` falls each pass. ∎
@@ -24058,17 +25143,40 @@ A **least recently used** cache keeps at most `capacity` entries and, when full,
 
 **LRU invariant:** the table and the list hold the same keys, the list is ordered by last use, and there are at most `capacity` of them. Every operation preserves all three.
 
+The four assignments in `dnode-insert-after` have an order that matters. The third one reads `(dnode-next anchor)` in order to set the old successor's `prev`, so it has to run before the fourth overwrites `(dnode-next anchor)`. `setf` with several pairs assigns sequentially, which makes the order visible in the source.
+
+Spelled out, the second phase of Floyd's method works as follows. The meeting index i is a multiple of λ. Start one pointer at x₀ and leave one at x_i, and advance both together; after j steps they are at x_j and x_{i+j}. If j ≥ μ, then x_j is on the cycle, and moving i steps further, a whole number of turns, returns to the same value: x_{i+j} = x_j. If j < μ, then x_j is on the tail, a value that occurs only once in the whole sequence, so it cannot equal the later x_{i+j}. The first equality is therefore at j = μ. The third phase then walks once round the cycle from x_μ and counts the steps until it returns, which is λ by definition.
+
 ## 39.10 Complexity analysis
 
 Reversal Θ(n), no allocation. Tail append and join O(1). Floyd O(μ + λ) evaluations of f and O(1) memory. LRU operations O(1) expected, resting on the hash table.
+
+| Operation | Singly linked | With tail pointer | Doubly linked |
+|---|---|---|---|
+| insert at front | O(1) | O(1) | O(1) |
+| append at end | Θ(n) | O(1) | O(1) with a sentinel |
+| remove a given node | Θ(n) to find its predecessor | Θ(n) | O(1) |
+| reach position i | Θ(i) | Θ(i) | Θ(i) |
+
+The extra backward link costs one word per node and buys exactly one row of this table. Note also that the checked version of `relink-reverse` is Θ(n²), because each test of the invariant compares whole lists.
 
 ## 39.11 Practical applications
 
 Caches, free lists in allocators, undo histories, and cycle finding in pseudorandom sequences.
 
+Operating system kernels link process and memory records into doubly linked lists so that a record can be removed from its queue in constant time, given only the record. LRU and its approximations decide which pages, database blocks and web responses stay in memory.
+
 ## 39.12 Alternatives and comparisons
 
 A vector is usually faster to traverse because its elements are contiguous (Chapter 36). Brent's algorithm finds cycles with fewer evaluations of f than Floyd's.
+
+| Structure | Good at | Poor at |
+|---|---|---|
+| vector | indexing, traversal | insertion in the middle |
+| singly linked list | sharing, push and pop at the front | going backwards |
+| doubly linked list | removal by handle | memory per element, persistence |
+
+A doubly linked list cannot share tails between versions, since every node points back into its own list.
 
 ## 39.13 Common mistakes
 
@@ -24077,9 +25185,17 @@ A vector is usually faster to traverse because its elements are contiguous (Chap
 * Printing circular structure without `*print-circle*` or a `print-object` method.
 * Using `nth` or `length` inside a loop over the same list.
 
+* Updating one of the two links of a doubly linked node and not the other. The damage shows only on a backwards walk.
+* Forgetting to remove the evicted key from the hash table, so the cache grows without bound and returns entries that are no longer listed.
+* Comparing values with `equal` on circular structures, which may not terminate.
+
 ## 39.14 Macro Verdict
 
-**No macro.** The pointer operations are small functions, and naming them (`dnode-unlink`) does the work a macro might have pretended to do.
+| Construct | Verdict |
+|---|---|
+| `dnode-unlink`, `dnode-insert-after` | **Small functions.** The names carry the meaning. |
+| `floyd-cycle` | **Higher-order function** of the successor function. |
+| a `with-pointers` macro for chains of accessors | **Rejected.** It would hide which assignments happen in which order, the thing that matters here. |
 
 ## 39.15 Exercises
 
@@ -24089,11 +25205,17 @@ A vector is usually faster to traverse because its elements are contiguous (Chap
 
 ## 39.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 1, section 2.2; Volume 2, exercise 3.1-6 on Floyd's method. Brent, "An improved Monte Carlo factorization algorithm" (1980).
+* Knuth, *The Art of Computer Programming*, Volume 1, section 2.2, on linked allocation.
+* Knuth, Volume 2, exercise 3.1-6, on cycle finding, which he attributes to Floyd.
+* Brent, "An improved Monte Carlo factorization algorithm," *BIT* 20, 1980.
+* Sleator and Tarjan, "Amortized efficiency of list update and paging rules," *Communications of the ACM* 28, 1985, which analyzes how well LRU can do.
 
 ## 39.17 Chapter summary
 
-Links make local changes cheap and random access expensive. Tail pointers and sentinels remove work and special cases; a hash table plus a doubly linked list gives an O(1) cache.
+* Links make local changes cheap and access by position expensive.
+* Destructive operations reuse cells: check who else holds them, and use the returned value.
+* Floyd's two pointers find a cycle's tail and length with constant memory.
+* A hash table plus a doubly linked list with a sentinel gives an LRU cache with expected constant-time operations.
 
 ---
 
@@ -24101,27 +25223,64 @@ Links make local changes cheap and random access expensive. Tail pointers and se
 
 ## 40.1 Learning objectives
 
-After this chapter you can: implement a deque in a circular buffer; choose between LIFO and FIFO order; and use monotonic stacks and deques to replace nested loops with linear passes.
+After this chapter you can:
+
+* implement a **deque** in a circular buffer, with growth;
+* choose between last-in-first-out and first-in-first-out order, and say what follows from the choice;
+* match nested brackets with a stack;
+* use **monotonic** stacks and deques to replace nested loops with linear passes.
 
 ## 40.2 Motivation
 
 Function calls, parsing and undo need the newest item first. Scheduling and breadth-first search need the oldest first.
 
+The choice of order changes what a program does, not only how fast it is. A search that takes the next place to visit from a stack plunges deep along one path before trying another; the same code taking it from a queue explores all nearby places first and therefore finds shortest paths (Chapters 78 and 79). One data structure is swapped and a different algorithm appears.
+
 ## 40.3 Intuition
 
 A stack is a pile of plates. A queue is a line at a counter. A **deque** (double-ended queue) allows both ends.
+
+Plates show why a stack suits nested work: the plate put down last must be taken up first, just as the innermost function call must return before the one that called it. A queue suits fairness: whoever has waited longest is served first, and no one can be overtaken for ever.
 
 ## 40.4 Formal definitions
 
 A **stack** is last-in, first-out; a **queue** first-in, first-out; a **deque** supports insertion and removal at both ends. A **circular buffer** of capacity c stores logical element i at physical index (start + i) mod c.
 
+A circular buffer of capacity 4 holding two elements may look like this, with `start` = 3:
+
+```text
+ physical index:    0     1     2     3
+ contents:          y     ·     ·     x
+                                      ▲ start, logical element 0
+ logical order:     x, y
+```
+
+The second element has wrapped round to the front. Pushing at the front moves `start` backwards, pushing at the back writes after the last element, and neither moves any other element.
+
 ## 40.5 Mathematical foundations
 
 Modular arithmetic (Chapter 7) makes the array a ring. For the monotonic structures, the bound is **aggregate** analysis (Chapter 32): each index is pushed once and popped at most once, so n items cause at most 2n stack operations, however they are spread over the iterations.
 
+`mod` in Common Lisp returns a result with the sign of the divisor, so `(mod -1 4)` is 3: stepping back from position 0 lands on the last slot with no special case. With `rem`, which gives −1, the same code would index outside the vector.
+
+The aggregate argument is worth a second look, because the loop for `next-greater` contains a loop. One pass of the outer loop may pop many elements, up to n−1 of them. But each of them was pushed once and cannot be popped again, so the *total* over all passes is at most n pops.
+
 ## 40.6 How it works
 
 The **next greater element** problem asks, for each position, for the first later position holding a larger value. Keep a stack of positions still waiting; their values never increase from bottom to top. A new value resolves every smaller one on top.
+
+On `#(5 3 4 1 2 6)` the stack holds positions whose answer is still unknown; their values are shown here:
+
+| i | v[i] | resolved by this value | stack of values afterwards (top first) |
+|---|---|---|---|
+| 0 | 5 | none | 5 |
+| 1 | 3 | none | 3 5 |
+| 2 | 4 | position 1 | 4 5 |
+| 3 | 1 | none | 1 4 5 |
+| 4 | 2 | position 3 | 2 4 5 |
+| 5 | 6 | positions 4, 2, 0 | 6 |
+
+Position 5 has no larger value after it, so its answer stays `nil`. There were 6 pushes and 5 pops, 11 operations, within the bound of 12.
 
 ## 40.7 Pseudocode
 
@@ -24132,6 +25291,8 @@ next-greater(v):
     while S not empty and v[top S] < v[i]: answer[pop S] ← i
     push i
 ```
+
+The strict `<` in the loop condition decides what happens to equal values: an equal value does *not* resolve a waiting position, because we asked for a strictly larger one. Changing it to `<=` solves the slightly different problem "next greater or equal". Such details are exactly what a comparison with a brute-force definition catches.
 
 ## 40.8 Common Lisp implementation
 
@@ -24233,6 +25394,14 @@ next-greater(v):
            (error () t))))
 ```
 
+All index arithmetic is concentrated in `deque-slot`. Every other function speaks of logical positions, 0 for the front, and never computes `mod` itself.
+
+`deque-grow` runs before a push and does nothing unless the buffer is full. When it does run it copies the elements in **logical** order into a new vector and resets `start` to 0, which unwraps the ring. Copying the physical vector as it stands would leave a gap in the middle of the logical sequence.
+
+Both pop operations overwrite the vacated slot with `nil`. Forgetting this is invisible to every behavioural test, since the slot is outside the logical range, but the popped object stays reachable and can never be collected. That is why there is a separate test which looks at the buffer itself.
+
+The keeping of a `count` rather than an `end` index settles an old ambiguity: with only `start` and `end`, a full ring and an empty ring both have `start` = `end`.
+
 ### Bracket matching with a stack
 
 ```lisp
@@ -24262,6 +25431,10 @@ next-greater(v):
       (check (eq (balanced-p s) (balanced-by-deletion-p s)))))
   (check (balanced-p "(defun f (x) [x])")))
 ```
+
+Each closing bracket must match the most recent unmatched opening one, which is precisely what the top of a stack is. The two ways to fail are a mismatch and a leftover: `(pop open)` on an empty stack returns `nil`, which matches no opening character, and the final `(null open)` rejects unclosed brackets.
+
+The reference definition is a different algorithm altogether: repeatedly delete an adjacent `()` or `[]` until nothing changes. It is slow and recognizably the *definition* of proper nesting. The test compares the two on all strings of up to six brackets, 5,461 of them.
 
 ### Monotonic stack and monotonic deque
 
@@ -24314,6 +25487,10 @@ larger value, or NIL."
                                                              :end (+ start width))))))))))
 ```
 
+`next-greater` returns its count of stack operations so the test can assert the linear bound directly, not by timing.
+
+`sliding-window-maximum` needs both ends. New indices enter at the back, after discarding every candidate that is no larger than the newcomer. The oldest candidate leaves from the front when it falls out of the window. Values along the deque strictly decrease, so the front is always the answer. On `#(1 3 -1 -3 5 3 6 7)` with width 3 the result is `(3 3 5 5 6 7)`.
+
 ## 40.9 Correctness
 
 **Deque invariant:** 0 ≤ count ≤ capacity, and the logical elements occupy `(deque-slot d 0)` to `(deque-slot d (1- count))`. Growth copies them in logical order and resets `start`.
@@ -24322,17 +25499,35 @@ larger value, or NIL."
 
 **Window maximum.** A candidate with value ≤ that of a newer one can never again be a maximum, since it leaves the window first. So the deque holds exactly the positions that still can, in decreasing order of value, and its front is the maximum. At most one position expires per step. ∎
 
+The window argument rests on **domination**: if i < j and v[i] ≤ v[j], then every window that contains i and ends at or after j also contains j, whose value is at least as large. So i can be forgotten. Discarding dominated candidates is an idea that returns in many optimization algorithms, including several forms of dynamic programming (Chapter 69).
+
+**Bracket matching** maintains this invariant: after reading a prefix, the stack holds its unmatched opening brackets, the most recent on top, and no mismatch has been seen. An opening bracket is pushed. A closing bracket must match the latest unmatched one, since any bracket opened after that one would have to close first; if it does not match, no later characters can repair the prefix. At the end the string is balanced exactly when nothing is left unmatched.
+
+**Deque growth** is paid for as in Chapter 32. The buffer doubles only when full, so a copy of c elements is preceded, since the previous doubling, by at least c/2 pushes, each of which can be charged two units towards it. Pops never copy.
+
 ## 40.10 Complexity analysis
 
 Deque operations are O(1) amortized, the growth argument being that of Chapter 32. `next-greater` and `sliding-window-maximum` are Θ(n), against Θ(n·w) for recomputing each window. This deque never shrinks.
+
+| Structure | push | pop | peek | extra space |
+|---|---|---|---|---|
+| stack as a list | O(1) | O(1) | O(1) | one cons per element |
+| two-list queue | O(1) | O(1) amortized | — | one cons per element |
+| ring deque | O(1) amortized | O(1) | O(1) | spare capacity |
+
+`deque-ref` gives constant-time access by logical position as well, which neither list-based structure offers.
 
 ## 40.11 Practical applications
 
 Call stacks, job queues, breadth-first search (Chapter 78), work stealing, and streaming statistics.
 
+Operating systems and network cards pass data between producers and consumers through rings of fixed size, where a full ring is a signal to slow down. In a work-stealing scheduler, each processor takes its own newest tasks from one end of a deque and idle processors steal the oldest from the other.
+
 ## 40.12 Alternatives and comparisons
 
 A list is the natural stack. For a queue, the two-list `batch-queue` of Chapter 32 is simpler than a ring; the ring allocates nothing per operation once large enough.
+
+A **bounded** ring that refuses or overwrites when full is often the better design for a system under load, because an unbounded queue turns overload into unbounded memory use and unbounded delay.
 
 ## 40.13 Common mistakes
 
@@ -24340,9 +25535,17 @@ A list is the natural stack. For a queue, the two-list `batch-queue` of Chapter 
 * Using `append` to enqueue, which is linear per operation.
 * Forgetting that these structures are not safe for concurrent use.
 
+* Computing a physical index in two places and updating only one of them.
+* Recording values instead of positions on a monotonic stack, and then having no way to say *which* element was resolved.
+* Popping without checking emptiness. Here `deque-ref` asserts, so the error is raised at the cause.
+
 ## 40.14 Macro Verdict
 
-**No macro.** Every operation is a function; `push` and `pop` already exist for lists.
+| Construct | Verdict |
+|---|---|
+| deque operations | **Functions over a `defstruct`.** |
+| stacks as lists | **Built in:** `push` and `pop` are already macros over places (Chapter 23). |
+| a `do-deque` iteration macro | **Not yet.** A loop over `deque-ref` is short; a macro pays off when many clients iterate. |
 
 ## 40.15 Exercises
 
@@ -24352,11 +25555,16 @@ A list is the natural stack. For a queue, the two-list `batch-queue` of Chapter 
 
 ## 40.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 1, section 2.2. Cormen et al., chapter on elementary data structures.
+* Knuth, *The Art of Computer Programming*, Volume 1, section 2.2, which also covers deques.
+* Cormen et al., the chapter on elementary data structures.
+* Blumofe and Leiserson, "Scheduling multithreaded computations by work stealing," *Journal of the ACM* 46, 1999.
 
 ## 40.17 Chapter summary
 
-Order of removal defines the structure. A ring makes both ends cheap, and keeping a stack or deque monotonic turns repeated scanning into one pass.
+* The **order of removal** defines the structure, and can change which algorithm a program implements.
+* A ring buffer with a start and a count makes both ends cheap and keeps full and empty distinct.
+* A stack handles whatever is properly nested.
+* Keeping a stack or deque **monotonic** discards dominated candidates and turns repeated scanning into one pass.
 
 ---
 
@@ -24364,15 +25572,24 @@ Order of removal defines the structure. A ring makes both ends cheap, and keepin
 
 ## 41.1 Learning objectives
 
-After this chapter you can: explain how hashing gives expected constant-time lookup; build chained and open-addressed tables; delete correctly under linear probing; and say what "expected" assumes.
+After this chapter you can:
+
+* explain how hashing gives **expected** constant-time lookup, and what "expected" assumes;
+* build chained and open-addressed tables with resizing;
+* delete correctly under linear probing, and prove it;
+* choose a hash function from a **universal** family.
 
 ## 41.2 Motivation
 
 To find a record by name in a million, scanning costs a million steps and binary search about twenty, but needs sorted data. A hash table usually needs one or two.
 
+The idea is to compute *where* a key belongs from the key itself, and so skip the search. An array does this for keys that are small integers. A hash table extends it to any keys by first turning each into a small integer, at the price of having to cope when two keys get the same one. That cannot be avoided: there are more possible keys than slots, so by the pigeonhole principle some keys must share.
+
 ## 41.3 Intuition
 
 A cloakroom: your ticket number tells the attendant which hook to check. Two coats may share a hook, so the attendant still reads the names on that hook.
+
+The analogy also explains the load factor. With many spare hooks, the first hook checked nearly always has the right coat or nothing. As the room fills up, hooks carry several coats (chaining), or the attendant must walk along looking for a free one (probing), and the service slows. A good cloakroom adds hooks before that happens.
 
 ## 41.4 Formal definitions
 
@@ -24380,15 +25597,49 @@ A **hash function** h maps keys to slots 0 … m−1. A **collision** is two dif
 
 A table is correct only if equal keys hash equally: `(equal a b)` must imply h(a) = h(b).
 
+The two designs differ in where colliding keys go. With eight slots, keys 1, 9 and 2 and h(k) = k mod 8:
+
+```text
+ chaining                         linear probing
+ slot 0: ()                       slot 0: ·
+ slot 1: (9 1)                    slot 1: 1
+ slot 2: (2)                      slot 2: 9    (home 1, taken)
+ slot 3: ()                       slot 3: 2    (home 2, taken by 9)
+```
+
+Note the last line. Under probing, key 2 is displaced by a key that does not even share its home. Runs of occupied slots, **clusters**, grow and merge; this is called **primary clustering**.
+
+The requirement on equality has one direction only. Equal keys must hash equally; unequal keys *may* hash equally.
+
 ## 41.5 Mathematical foundations
 
 If each key's slot is uniform and independent, the expected number of colliding pairs among n keys is C(n,2)/m (indicators, Chapter 30).
 
 A family of functions is **universal** if for any two distinct keys, a random member collides them with probability at most 1/m. For a prime p and keys below p, the family h(k) = ((a·k + b) mod p) mod m with 1 ≤ a < p, 0 ≤ b < p is universal (Carter and Wegman). The randomness is then ours, not an assumption about the keys (Chapter 33).
 
+The collision count shows how early collisions start. C(n,2)/m reaches 1 when n is about √(2m), so with a million slots one expects a collision after roughly 1,400 keys, long before the table is full. Collision handling is not an edge case.
+
+For the universal family, take p = 17 and m = 8 and the keys 3 and 11. Of all 16·17 = 272 choices of (a, b), exactly 20 put the two keys in the same slot, a probability of 5/68, within the bound of 1/8.
+
+Both facts can be proved in a few lines. For **chaining**, assume each key's slot is uniform and independent. An unsuccessful search for a new key examines the bucket it hashes to, whose expected length is the sum over the n stored keys of the probability 1/m of landing there: α. With the step of computing the hash, that is Θ(1 + α).
+
+For the **universal family**, fix x ≠ y below p and let r = (a·x + b) mod p and s = (a·y + b) mod p. Since p is prime and a ≠ 0, r ≠ s, and the pair (a, b) can be recovered from (r, s) by solving two linear equations (Chapter 7). So as (a, b) ranges over its p(p−1) values, (r, s) ranges over all p(p−1) pairs of distinct residues, each once. A collision means r ≡ s (mod m). For a given r, at most ⌈p/m⌉ − 1 ≤ (p−1)/m other values s qualify, so the probability is at most 1/m.
+
 ## 41.6 How it works: deleting under linear probing
 
 A lookup stops at the first empty slot, so simply emptying a slot can cut a later key off from its home. **Backward-shift deletion** walks the cluster after the hole and moves back each entry whose home is not between the hole and its current slot.
+
+Delete key 1 from the probing table above. Emptying slot 1 alone would be wrong: a search for 9 starts at its home, slot 1, finds it empty and reports 9 absent. Backward shifting instead moves the followers up:
+
+```text
+ before     [1]=1   [2]=9   [3]=2
+ hole at 1: 9 has home 1, not in (1, 2]   → move 9 to slot 1, hole is 2
+ hole at 2: 2 has home 2, not in (2, 3]   → move 2 to slot 2, hole is 3
+ slot 4 is empty: stop
+ after      [1]=9   [2]=2   [3]=·
+```
+
+The table is now exactly what inserting 9 and 2 into an empty table would have produced. No marker of the deletion remains.
 
 ## 41.7 Pseudocode
 
@@ -24400,6 +25651,8 @@ delete at hole i:
     k ← home of slot j
     if k is not in the cyclic range (i, j]: move slot j to i ; i ← j
 ```
+
+The test "is k in the cyclic range (i, j]" has to work when the cluster wraps from the last slot to the first. With m = 8, i = 6 and j = 1, the range is {7, 0, 1}. An ordinary comparison i < k ≤ j would call that empty. This three-argument test is small, subtle and therefore tested on its own against all 512 combinations.
 
 ## 41.8 Common Lisp implementation
 
@@ -24449,6 +25702,8 @@ Both tables take the hash function as an argument, so tests can supply a terribl
       (decf (chain-table-count table))
       t)))
 ```
+
+`chain-get` returns two values, as `gethash` does, so that a stored `nil` is not confused with absence. `chain-put` first looks for an existing entry and overwrites its value; only a genuinely new key increases the count. When the count exceeds the number of buckets the table doubles. The entries must then be **rehashed**, since a key's slot depends on the table's length. The same conses are reused; only the bucket lists are new.
 
 ### Linear probing
 
@@ -24512,6 +25767,10 @@ Both tables take the hash function as an argument, so tests can supply a terribl
       t)))
 ```
 
+`probe-find` is the heart of this table: it returns the slot where the key is, or the empty slot where it belongs, and so serves lookup, insertion and deletion. It loops until it finds one or the other, which is safe only because **an empty slot always exists**. `probe-put` guarantees that by keeping the load at or below one half: with 8 slots, the fifth key triggers growth to 16. Without the guarantee, searching a full table for an absent key would never end.
+
+In `probe-remove`, the variable `hole` moves along as entries are shifted back, and the single `(setf (svref slots hole) nil)` at the end empties whatever slot the hole finally reached.
+
 ### Testing with good and bad hash functions
 
 ```lisp
@@ -24548,6 +25807,8 @@ Both tables take the hash function as an argument, so tests can supply a terribl
               (check (not (first-disagreement operations subject
                                               #'table-model-step '()))))))))))
 ```
+
+The four hash functions are chosen to stress different things. `sxhash` is the normal case. `identity` makes positions predictable. `(constantly 0)` puts every key in one bucket or one cluster, so all the collision code runs on every operation. The last one sends keys to homes 5, 6 and 7, at the very end of a small table, so clusters **wrap around**. Keys are drawn below 20 and there are two puts for each get and remove, so tables grow, and overwriting and removing absent keys both occur.
 
 ### Two exact facts
 
@@ -24613,11 +25874,17 @@ distances from home."
                    do (check (<= (universal-collision-probability x y 17 m) (/ 1 m)))))))
 ```
 
+These blocks check statements that are usually only quoted. The total displacement of linear probing does not depend on the insertion order: seven home positions, tried in all 5,040 orders, give a single total, here 5. Individual keys do end up in different places; only the sum is invariant. The collision probability of the universal family is computed exactly for every pair of distinct keys below 17 and four table sizes.
+
+The bookkeeping test inserts 100 keys and removes them again, asserting after each step that both tables agree on the count and respect their load limits. A model test would not notice a table that never grew, because a chained table with four buckets still gives right answers, only slowly.
+
 ## 41.9 Correctness
 
 **Linear probing invariant:** for every stored entry, all slots from its home up to it are occupied. Insertion preserves it. In deletion, an entry at j whose home k is *outside* (hole, j] has the hole on its path, so it must move; one whose home is inside does not pass the hole. ∎
 
 **Order independence** (n < m). Let hᵢ be the number of keys with home i, and cᵢ the number carried from slot i past to the next. Each slot keeps one of the keys that reach it, so cᵢ = max(0, cᵢ₋₁ + hᵢ − 1) around the circle. Since some slot is empty, these equations are solved starting from it, and involve only the counts hᵢ. Each unit of displacement is one key crossing one boundary, so the total is Σcᵢ, whatever the order. ∎
+
+**Chaining** is correct because every key is stored in, and sought in, the bucket its current hash selects; growth re-establishes this for the new length. The equal-hashing requirement is used exactly here. If a key were mutated after insertion, its hash would change while its bucket would not, and it would be lost without being removed.
 
 ## 41.10 Complexity analysis
 
@@ -24629,13 +25896,35 @@ distances from home."
 
 The probing estimates are Knuth's results, quoted and not derived here. Resizing adds amortized O(1). Our tables never shrink.
 
+To get a feel for the probing formulas, evaluate them at three loads:
+
+| α | successful | unsuccessful |
+|---|---|---|
+| 0.5 | 1.5 | 2.5 |
+| 0.75 | 2.5 | 8.5 |
+| 0.9 | 5.5 | 50.5 |
+
+The jump from 8.5 to 50.5 is why open-addressed tables resize long before they are full. Our limit of one half is conservative: it spends memory to keep clusters short.
+
 ## 41.11 Practical applications
 
 Symbol tables, caches, database joins, deduplication.
 
+Compilers look up identifiers, web servers look up sessions, and version control systems and storage services find content by its hash. Sets of visited states make graph search and dynamic programming practical.
+
 ## 41.12 Alternatives and comparisons
 
 Common Lisp's `make-hash-table` supports the tests `eq`, `eql`, `equal` and `equalp`; its internal design is the implementation's choice. Use it in applications. Chaining tolerates high load; probing is compact and cache-friendly but degrades sharply as α approaches 1. Balanced trees (Chapters 45 and 46) keep keys in order and bound the worst case.
+
+| | Chaining | Linear probing |
+|---|---|---|
+| load may exceed 1 | yes | no |
+| memory | a cons per entry plus a list | one slot array |
+| locality | follows pointers | scans neighbours |
+| deletion | trivial | needs backward shift or markers |
+| bad hash | long list | long cluster that also slows other keys |
+
+The common alternative to backward shifting is a **tombstone**, a marker meaning "deleted, keep searching". It is simple, but tombstones accumulate and lengthen searches until the table is rebuilt.
 
 ## 41.13 Common mistakes
 
@@ -24645,9 +25934,17 @@ Common Lisp's `make-hash-table` supports the tests `eq`, `eql`, `equal` and `equ
 * Deleting from a probe table by writing `nil`.
 * Assuming `sxhash` resists deliberately chosen keys; the standard makes no such promise.
 
+* Forgetting that resizing changes every slot, and copying entries by position.
+* Deciding when to grow from the number of *used buckets* instead of the number of entries.
+* Hashing only part of a key, such as the first character of a string, so that many keys collide by design.
+
 ## 41.14 Macro Verdict
 
-**No macro.** `table-subject` shows that functions passed as values are enough to drive two representations through one test.
+| Construct | Verdict |
+|---|---|
+| table operations | **Functions**, with the hash function stored in the table. |
+| `table-subject` | **Higher-order function.** Functions passed as values drive two representations through one test. |
+| a macro to inline the hash into specialized tables | **Not here.** It could pay off in a tight loop with a fixed key type, after measurement. |
 
 ## 41.15 Exercises
 
@@ -24657,11 +25954,17 @@ Common Lisp's `make-hash-table` supports the tests `eq`, `eql`, `equal` and `equ
 
 ## 41.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 3, section 6.4. Carter and Wegman, "Universal classes of hash functions" (1979).
+* Knuth, *The Art of Computer Programming*, Volume 3, section 6.4, including the analysis of linear probing and deletion (Algorithm R).
+* Carter and Wegman, "Universal classes of hash functions," *Journal of Computer and System Sciences* 18, 1979.
+* Celis, Larson and Munro, "Robin Hood hashing," *FOCS*, 1985.
+* The Common Lisp HyperSpec, the chapter on hash tables.
 
 ## 41.17 Chapter summary
 
-Hashing trades order for speed. Correctness comes from the table's invariant; speed comes from the hash function and the load factor.
+* Hashing computes a position from the key; **collisions** are unavoidable and must be handled.
+* **Chaining** keeps lists; **linear probing** keeps entries in the array and must preserve "no empty slot between a key and its home".
+* Speed depends on the hash function and the load factor; correctness must not, and is tested with deliberately bad hashes.
+* "Expected constant time" rests on an assumption about the hash, which a randomly chosen universal function turns into a guarantee.
 
 ---
 
@@ -24669,27 +25972,63 @@ Hashing trades order for speed. Correctness comes from the table's invariant; sp
 
 ## 42.1 Learning objectives
 
-After this chapter you can: choose a representation for a set or map; merge sorted sets in linear time; use integers as bit sets; and avoid the traps of Common Lisp's list set functions.
+After this chapter you can:
+
+* choose a representation for a set, map or multiset from the operations needed;
+* compute union, intersection and differences of sorted sets with **one linear merge**;
+* use integers as bit sets;
+* avoid the traps of Common Lisp's list set functions.
 
 ## 42.2 Motivation
 
 "Have I seen this?" and "what goes with this key?" are among the most frequent questions in programming.
 
+Sets and maps are less a single structure than an interface that many structures implement. The previous chapter gave one implementation, the next several give others (trees of various kinds, tries, filters). What this chapter adds is the question that selects among them: which operations does the program actually perform, on how many elements, drawn from what universe?
+
 ## 42.3 Intuition
 
 A guest list. Kept alphabetically, two lists can be compared by running a finger down both at once.
+
+Running a finger down two alphabetical lists works because order lets each step *rule something out for good*. If Adams is on my list and your finger is already at Baker, Adams is not on yours, and I never need to look back. Without the order, each of my names would require a search through all of yours.
 
 ## 42.4 Formal definitions
 
 A **set** holds elements without multiplicity or order. A **map** is a finite partial function from keys to values. A **multiset** (bag) records how often each element occurs.
 
+"Partial function" means that a key has at most one value and may have none. Storing under an existing key therefore **replaces**. A set can be seen as a map whose values are ignored, and a multiset as a map from elements to positive counts, which is how `bag-counts` below represents it.
+
 ## 42.5 Mathematical foundations
 
 |A ∪ B| = |A| + |B| − |A ∩ B|. A set over the universe {0, …, u−1} corresponds to the integer Σ 2^x over its elements; union, intersection and difference become `logior`, `logand` and `logandc2` (Chapter 7).
 
+For A = {0, 2, 5} the integer is 1 + 4 + 32 = 37, or `#b100101`. The correspondence turns set laws into bit laws:
+
+| Set operation | Integer operation |
+|---|---|
+| x ∈ A | `(logbitp x a)` |
+| A ∪ B | `(logior a b)` |
+| A ∩ B | `(logand a b)` |
+| A − B | `(logandc2 a b)` |
+| symmetric difference | `(logxor a b)` |
+| size of A | `(logcount a)` |
+
+Common Lisp integers have no fixed width, so the universe is not limited to 64.
+
 ## 42.6 How it works
 
 To combine two sorted lists, compare the heads. The smaller cannot occur later in the other list, so it can be dealt with and discarded.
+
+Merging `(1 3 5)` with `(3 4)`:
+
+```text
+ heads 1, 3   1 is only in a      union keeps it
+ heads 3, 3   3 is in both        keep once, advance both
+ heads 5, 4   4 is only in b      union keeps it
+ b is empty   5 is only in a      union keeps the rest
+ union (1 3 4 5)   intersection (3)   a − b (1 5)   b − a (4)
+```
+
+One pass classifies every element into exactly one of three classes; an operation is nothing but a choice of which classes to keep.
 
 ## 42.7 Pseudocode
 
@@ -24701,6 +26040,8 @@ merge(a, b, keep-only-a, keep-both, keep-only-b):
     else: emit if keep-both ; advance both
   emit the rest of a or b if its flag says so
 ```
+
+Three boolean flags give eight combinations. Four are the familiar operations, two return one of the inputs unchanged, one returns a − b with the arguments exchanged, and one returns the empty set. The single function is therefore complete for everything that can be asked about two sets elementwise. It also means there is only one loop to get right and to test.
 
 ## 42.8 Common Lisp implementation
 
@@ -24764,6 +26105,12 @@ One merge gives all four operations.
                       (sort (copy-list (union a b)) #'<)))))))
 ```
 
+The output is built backwards with `push`. At the end, `nreconc` reverses it destructively, which is safe because every one of those conses was freshly made here, and attaches the remaining tail. The tail is copied with `copy-list` so that the result shares no structure with either argument, and a caller may modify it freely.
+
+The bit-set functions show the other representation in a few lines. `bitset-elements` must reject negative integers: in two's complement a negative number has infinitely many one bits and would stand for an infinite set.
+
+The test is a **cross-check between representations**. Random sets over twelve elements are built both ways, and each merged result must equal the corresponding `logior`, `logand`, `logandc2` or `logxor`. The two implementations share no code, so a mistake would have to be made twice in the same way. It also checks the inclusion–exclusion identity, and compares with the standard `union` after sorting.
+
 ### A persistent map and a multiset
 
 ```lisp
@@ -24803,11 +26150,25 @@ One merge gives all four operations.
   (check (not (anagram-p "ab" "abc"))))
 ```
 
+`pmap-put` returns a new alist and leaves the old one usable. In the test, `one`, `two` and `three` all remain valid, and each shows its own state. Only the cells before the insertion point are copied:
+
+```text
+ one:    ((5 . five))
+ two:    ((2 . two) . one)                  shares all of one
+ three:  ((2 . two) (5 . cinq))             a new cell for 2 and for 5
+```
+
+`bag-counts` uses an `equal` hash table, so that strings and lists count by contents. `anagram-p` compares the number of distinct items first and then every count; without the first comparison, "ab" would be accepted as an anagram of "abc", because only the keys of the first table are walked.
+
 ## 42.9 Correctness
 
 In `merge-sets`, at each step the smaller head is less than everything remaining in the other list, because that list is increasing. So it belongs to exactly one of the three classes, and the class is known. When one list ends, the rest of the other belongs to its "only" class. The output is increasing because elements are emitted in order. ∎
 
 `pmap-put` copies the cells up to the key and **shares** the rest, so older versions remain valid.
+
+`merge-sets` assumes **strictly** increasing inputs and does not check it. That is a precondition in the sense of Chapter 27: given a list with duplicates or out of order, it returns a meaningless result without complaint. A library version should state this in its documentation string, or verify it when `*check-invariants*` is true.
+
+Termination and cost follow from one variant, the sum of the two lengths. Every pass of the loop discards at least one head, so there are at most |a| + |b| passes, each with at most two comparisons. When the two lists hold the same elements, each pass discards two and only |a| passes occur. When one list lies entirely below the other, the loop stops as soon as the lower list is exhausted, and the rest of the upper one is taken without further comparisons. The merge is thus sometimes much cheaper than its bound, which the adaptive set algorithms in the further reading exploit systematically.
 
 ## 42.10 Complexity analysis
 
@@ -24820,13 +26181,25 @@ In `merge-sets`, at each step the smaller head is less than everything remaining
 
 Testing one bit of a large integer is cheap in practice but its cost model is the implementation's. **Updating** an integer bit set allocates a new integer of Θ(u) bits.
 
+The table shows why intersecting is where the choice matters most. With a hash table one iterates over the **smaller** set and looks each element up in the larger, for expected O(min(n, m)) time. With sorted lists the merge must walk until one of them ends. With bit sets the cost depends on the size of the universe and not at all on how many elements there are.
+
 ## 42.11 Practical applications
 
 Permissions as bit flags, inverted-index intersection in search (Chapter 140), tag sets, frequency counting.
 
+Compilers compute sets of live variables with bit vectors, iterating union and difference until nothing changes. Search engines answer a query of several words by intersecting the sorted lists of documents containing each.
+
 ## 42.12 Alternatives and comparisons
 
 `union`, `intersection` and `set-difference` accept `:test` and `:key`, return results in unspecified order, and may share structure with their arguments. They are convenient for small lists.
+
+| Need | Representation |
+|---|---|
+| a handful of elements | list with `member`, `adjoin` |
+| many membership tests | hash table |
+| ordered iteration or range queries | sorted vector or balanced tree |
+| small dense universe, whole-set operations | integer or bit vector |
+| old versions must survive | persistent tree or HAMT (Chapter 54) |
 
 ## 42.13 Common mistakes
 
@@ -24835,9 +26208,17 @@ Permissions as bit flags, inverted-index intersection in search (Chapter 140), t
 * Destructive `nunion` on data still in use.
 * Using a bit set for a huge sparse universe.
 
+* Using `adjoin` in a loop to build a large set, which is quadratic.
+* Using `(gethash k table)` as a truth value when `nil` is a legal value.
+* Comparing two sets with `equal` on lists that may be in different orders.
+
 ## 42.14 Macro Verdict
 
-**No macro.** Four operations from one function with three flags is ordinary abstraction.
+| Construct | Verdict |
+|---|---|
+| `merge-sets` and the four operations | **One function with three flags.** Ordinary abstraction. |
+| a `define-set-operation` macro generating four loops | **Rejected.** It would duplicate code to save three boolean tests. |
+| iteration over a bit set | **A candidate** for a `do-bits` macro if it recurred, since it binds a caller's variable over a body. |
 
 ## 42.15 Exercises
 
@@ -24847,11 +26228,16 @@ Permissions as bit flags, inverted-index intersection in search (Chapter 140), t
 
 ## 42.16 Further reading
 
-The HyperSpec, sections on conses as sets and on hash tables. Demaine, López-Ortiz and Munro, "Adaptive set intersections, unions, and differences" (2000).
+* The Common Lisp HyperSpec, on conses as sets and on the logical operations on integers.
+* Demaine, López-Ortiz and Munro, "Adaptive set intersections, unions, and differences," *SODA*, 2000.
+* Knuth, *The Art of Computer Programming*, Volume 4A, on bitwise techniques.
 
 ## 42.17 Chapter summary
 
-The operations you need pick the representation: sorted sequences for ordered merging, hash tables for membership, bit sets for small dense universes.
+* The operations you need, and the universe the elements come from, pick the representation.
+* A single linear **merge** with three flags computes every elementwise operation on sorted sets.
+* An integer is a set of small naturals, with whole-set operations as single logical functions.
+* Two independent representations make an excellent oracle for each other.
 
 ---
 
@@ -24859,27 +26245,67 @@ The operations you need pick the representation: sorted sequences for ordered me
 
 ## 43.1 Learning objectives
 
-After this chapter you can: state the heap invariant; store a complete tree in a vector; prove that building a heap takes linear time; and use heaps to merge and to select.
+After this chapter you can:
+
+* state the **heap invariant** and store a complete tree in a vector;
+* implement sift-up and sift-down and argue their correctness;
+* prove that building a heap takes **linear** time;
+* use a heap to merge sorted sequences and to select the best items.
 
 ## 43.2 Motivation
 
 Schedulers and shortest-path searches repeatedly need "the most urgent item", while new items keep arriving. Keeping everything sorted is more work than necessary.
 
+The alternatives each get one half right. In an unsorted list, adding is instant and finding the most urgent item means looking at everything. In a sorted list, the most urgent is at the front and adding means finding the right place among all the others. A heap keeps **just enough** order: not which item is second, third and last, only which is first, plus enough structure to find the next first quickly when that one leaves.
+
 ## 43.3 Intuition
 
 A company chart where every manager is at least as urgent as each direct report. The most urgent is at the top, but two people in different branches are not ordered.
+
+When the person at the top leaves, someone has to be promoted, and only one chain of reporting lines is disturbed: the more urgent of the two direct reports moves up, then the more urgent of *that* person's reports, and so on. The rest of the company is untouched, and the length of the chain is the height of the chart.
 
 ## 43.4 Formal definitions
 
 A **priority queue** supports insert, look at the best, and remove the best. A **binary heap** is a complete binary tree in which no child is better than its parent. In a vector, the children of index i are 2i+1 and 2i+2, and the parent of i > 0 is ⌊(i−1)/2⌋.
 
+The same six items as a tree and as a vector:
+
+```text
+             1                 index:   0  1  2  3  4  5
+          /     \              item:    1  3  2  5  9  8
+         3       2
+       /   \    /              children of 1 (index 1): indices 3, 4
+      5     9  8               parent of 8 (index 5):  index 2
+```
+
+No pointers are stored. **Complete** means that every level is full except perhaps the last, which is filled from the left; that is exactly what makes the indices 0 … n−1 correspond to the nodes without gaps.
+
+A **strict weak order** is what `<` on numbers, or "shorter than" on strings, provides: never true of an item and itself, transitive, and with a transitive notion of "neither is before the other".
+
 ## 43.5 Mathematical foundations
 
 A complete tree of n nodes has height ⌊log₂n⌋ and at most ⌈n/2^{h+1}⌉ nodes of height h. So the total height of all nodes is O(n·Σ h/2^h) = O(n).
 
+The intuition behind the linear bound is that most nodes are near the bottom. In a full tree of 15 nodes, 8 are leaves with height 0, 4 have height 1, 2 have height 2 and only 1 has height 3. The total height is 4·1 + 2·2 + 1·3 = 11, less than the number of nodes. Sifting **down** costs the height of the node, so the many nodes are cheap. Building by sifting **up** instead would cost each node its depth, which is large for the many nodes at the bottom, giving Θ(n log n) in the worst case.
+
+The sum can be evaluated directly. Let S = Σ_{h≥1} h/2^h. Then 2S = Σ_{h≥1} h/2^{h−1} = Σ_{h≥0} (h+1)/2^h, and subtracting S leaves Σ_{h≥0} 1/2^h = 2. So S = 2. With about n/2^{h+1} nodes of height h, the total is about n·S/2 = n. Since each level of sifting down takes two comparisons, one to choose the child and one against the sinking item, this gives the figure of at most 2n comparisons that the test asserts.
+
+The height follows from completeness: a complete tree with h full levels below the root holds at least 2^h nodes, so h ≤ log₂n.
+
 ## 43.6 How it works
 
 **Sift up:** a new last element swaps with its parent while it is better. **Sift down:** an element swaps with its better child while that child is better. **Build:** sift down every internal node, last first.
+
+Pushing 5, 3, 8 and then 1 into an empty min-heap gives the vectors `(5)`, `(3 5)`, `(3 5 8)` and `(1 3 8 5)`. In the last step 1 enters at index 3, passes its parent 5, then passes 3.
+
+Building from `(5 3 8 1 9 2)` all at once works on the three internal nodes, from the last to the first:
+
+```text
+ start           5 3 8 1 9 2
+ sift index 2    5 3 2 1 9 8      8 changes places with 2
+ sift index 1    5 1 2 3 9 8      3 changes places with 1
+ sift index 0    1 3 2 5 9 8      5 sinks past 1, then past 3
+```
 
 ## 43.7 Pseudocode
 
@@ -24890,6 +26316,8 @@ sift-down(a, i):
     if c is not better than a[i]: stop
     swap a[i], a[c] ; i ← c
 ```
+
+The loop must choose the **better child** before comparing with the parent. Swapping with the worse child would put it above its better sibling and break the invariant on the other side. The test for "has a child" needs care too: a node may have a left child and no right one, which happens to at most one node in the whole heap.
 
 ## 43.8 Common Lisp implementation
 
@@ -24959,6 +26387,10 @@ sift-down(a, i):
           never (funcall (bheap-before heap) (aref v i) (aref v (floor (1- i) 2))))))
 ```
 
+The heap is parameterized by `before`. With `#'<` the smallest item leaves first, with `#'>` the largest, and with a function on records any priority at all. The words "smaller" and "larger" appear nowhere in the code.
+
+`make-bheap` copies the contents into an adjustable vector and sifts down from the last internal node, index ⌊n/2⌋ − 1, to the root. `bheap-pop` removes the **last** element, the only removal that keeps the tree complete, puts it at the root and lets it sink. The `when` guards the case where the popped element was the only one.
+
 ### Testing against a model
 
 ```lisp
@@ -25006,6 +26438,12 @@ sift-down(a, i):
           (check (bheap-valid-p heap)))))))
 ```
 
+The model is a sorted list, so its first element is by definition the one that must leave. Items are drawn below 10 with pushes twice as frequent as pops, so equal priorities are common. After every operation the subject checks the invariant of the whole vector.
+
+`test-heap-validator-rejects` damages a heap on purpose. A validator that always answered true would pass every other test in this chapter; this is the check that the checker checks.
+
+The linearity test does not time anything. It passes a predicate that **counts its own calls** and asserts at most 2n comparisons for sizes up to 5,000, with increasing, decreasing and random contents. Because the predicate is `>`, it builds max-heaps, and the increasing input is the hard direction.
+
 ### Merging sorted lists
 
 ```lisp
@@ -25033,11 +26471,15 @@ sift-down(a, i):
                       (sort (reduce #'append lists :from-end t :initial-value '()) #'<)))))))
 ```
 
+The heap holds one entry per non-empty list, the list itself, ordered by its first element. Each step removes the list with the smallest head, emits that head and puts the rest back. The heap never holds more than k entries, hence O(n log k). Nothing is copied from the inputs except the elements.
+
 `sort` may destroy its argument, and `append` shares the last list; `merge-many` has finished with `lists` before the reference result is built.
 
 ## 43.9 Correctness
 
 **Sift down.** Precondition: both subtrees of i are heaps. After swapping with the better child c, the new parent is no worse than the other child and than c's children, and the only possible violation is at c. Induction on height finishes. **Build** works from the last internal node backwards, so both subtrees of each node are heaps when it is processed. ∎
+
+**Sift up** has the mirror-image invariant: the only pair that may be out of order is the new item and its parent. A swap with the parent fixes that pair, and the old parent, moving down, is no worse than anything below that position, because it was already above all of it. The violation can only reappear one level higher.
 
 ## 43.10 Complexity analysis
 
@@ -25050,13 +26492,25 @@ sift-down(a, i):
 
 Sift down uses two comparisons per level, and by 43.5 the levels summed over all nodes are fewer than n.
 
+| Priority queue as | insert | remove best | build from n |
+|---|---|---|---|
+| unsorted list | O(1) | Θ(n) | Θ(n) |
+| sorted list | Θ(n) | O(1) | Θ(n log n) |
+| binary heap | O(log n) | O(log n) | Θ(n) |
+
+For n operations of each kind the heap costs O(n log n) in total, and either list Θ(n²) in the worst case.
+
 ## 43.11 Practical applications
 
 Event simulation, Dijkstra's algorithm, external sorting, keeping the k largest of a stream.
 
+To keep the k largest items of a long stream, keep them in a heap whose top is the *smallest* of the k: each new item is compared with the top and either discarded at once or swapped in, using memory proportional to k however long the stream is. In a discrete-event simulation the heap holds future events ordered by time.
+
 ## 43.12 Alternatives and comparisons
 
 An unsorted list inserts in O(1) and removes in Θ(n); a sorted list the reverse. Pairing and Fibonacci heaps improve some bounds, at a cost in complexity. Heapsort (Chapter 59) is this structure used as a sort.
+
+Changing the priority of an item already in the heap requires knowing where it is, which the vector does not tell you. Implementations either keep a table from item to index, updated on every swap, or push a second entry with the new priority and skip stale ones when they come out. The second is simpler and is what many shortest-path programs do (Chapter 82).
 
 ## 43.13 Common mistakes
 
@@ -25065,9 +26519,17 @@ An unsorted list inserts in O(1) and removes in Θ(n); a sorted list the reverse
 * Changing an item's priority while it is inside.
 * Assuming equal priorities leave in arrival order. Add a sequence number if that matters.
 
+* Using 1-based index formulas (children 2i and 2i+1) on a 0-based vector.
+* Removing the root by shifting the whole vector, which destroys both the invariant and the logarithmic bound.
+* Calling a heap "the heap": this structure is unrelated to the region of memory where Lisp allocates objects.
+
 ## 43.14 Macro Verdict
 
-**No macro.** The order is a function argument, so one heap serves minimum, maximum and record priorities.
+| Construct | Verdict |
+|---|---|
+| heap operations | **Functions over a `defstruct`**, with the order as a function argument, so one heap serves minimum, maximum and record priorities. |
+| a macro specializing the heap for `<` | **Not without measurement.** It might remove the cost of a `funcall` per comparison, at the price of a new heap type per order. |
+| `with-popped-item` | **Rejected.** `let` already says it. |
 
 ## 43.15 Exercises
 
@@ -25077,11 +26539,16 @@ An unsorted list inserts in O(1) and removes in Θ(n); a sorted list the reverse
 
 ## 43.16 Further reading
 
-Williams, "Algorithm 232: Heapsort" (1964). Floyd, "Algorithm 245: Treesort 3" (1964), for linear-time construction.
+* Williams, "Algorithm 232: Heapsort," *Communications of the ACM* 7, 1964, which introduced the binary heap.
+* Floyd, "Algorithm 245: Treesort 3," *Communications of the ACM* 7, 1964, for linear-time construction.
+* Fredman and Tarjan, "Fibonacci heaps and their uses in improved network optimization algorithms," *Journal of the ACM* 34, 1987.
 
 ## 43.17 Chapter summary
 
-A heap orders only along paths, which is exactly enough to find the best quickly, and it fits in a vector with no pointers.
+* A heap orders only along root-to-leaf paths, which is enough to find the best item quickly.
+* A complete tree fits in a vector, with parent and child found by arithmetic.
+* Building bottom-up is **linear** because most nodes are near the leaves.
+* One order function turns the same code into any priority queue.
 
 ---
 
@@ -25089,27 +26556,64 @@ A heap orders only along paths, which is exactly enough to find the best quickly
 
 ## 44.1 Learning objectives
 
-After this chapter you can: state the search-tree invariant correctly; search, insert and delete; validate a tree; relate its shape to insertion order; and build a persistent version.
+After this chapter you can:
+
+* state the search-tree invariant correctly, and write a validator that enforces it;
+* search, insert and delete, including the two-child case;
+* relate the shape of a tree to the order of insertion, and to quicksort;
+* build a **persistent** version that shares structure between old and new trees.
 
 ## 44.2 Motivation
 
 A hash table cannot answer "what is the next key after this one?". A sorted vector can, but inserting into it shifts elements. A search tree keeps order **and** allows local change.
 
+"Next key after this one" stands for a family of questions that order makes possible: the smallest, the largest, all keys between two bounds, the closest to a given value, the k-th in rank. A calendar asks for the next appointment, a router for the address range containing a packet's destination, a database for every order placed last week. Hashing deliberately scatters neighbouring keys and can answer none of these without looking at everything.
+
 ## 44.3 Intuition
 
 The guessing game "higher or lower", frozen into a structure: each node is a guess, and its two subtrees hold what to try next.
+
+In the guessing game each answer discards a whole range. The tree fixes, in advance, which number will be guessed at each point. A well-chosen first guess is in the middle; a tree that "guesses" 1, then 2, then 3 is still correct and no better than counting. The structure does not enforce good guesses, and that is the problem the next two chapters solve.
 
 ## 44.4 Formal definitions
 
 A **binary search tree** is empty, or a node with a key, a left tree and a right tree such that **every** key on the left is smaller and **every** key on the right is larger. The **height** counts nodes on the longest path from the root; the **depth** of a node counts edges from the root.
 
+Seven keys inserted in the order 50, 30, 70, 20, 40, 60, 80:
+
+```text
+              50                height 3
+           /      \             depths: 0 for 50
+         30        70                   1 for 30 and 70
+        /  \      /  \                  2 for the four leaves
+      20    40  60    80        total depth 10
+```
+
+Reading left subtree, node, right subtree, the **in-order traversal**, yields 20 30 40 50 60 70 80. That in-order sequence being increasing is equivalent to the invariant.
+
 ## 44.5 Mathematical foundations: insertion order
 
 Inserting distinct keys in the order given, the first becomes the root, and each later key is compared with it. The smaller keys then form the left subtree in their original order, and the larger the right. That is exactly how first-pivot quicksort partitions (Chapter 30). Therefore **the sum of all node depths equals the number of quicksort comparisons** on the same sequence, and for a uniformly random order its expectation is 2(n+1)Hₙ − 4n.
 
+The correspondence can be checked on the tree above. Quicksort on (50 30 70 20 40 60 80) with the first element as pivot compares 50 with six keys, then 30 with two and 70 with two: 10 comparisons, the total depth. In both views a key is compared once with each of its ancestors, which is the whole proof. A consequence is that the expected depth of a key in a randomly built tree is about 2 ln n, roughly 39% more than in a perfectly balanced one.
+
+The expected cost follows from Chapter 30 without new work. The total depth has expectation 2(n+1)Hₙ − 4n, so the expected **average** depth of a key is that divided by n, which is about 2 ln n for large n. An expected average depth is a statement about a typical key in a typical tree. It does not bound the height, which is the cost of the worst key, and it says nothing about a tree built from input that was not random.
+
 ## 44.6 How it works: deletion
 
 A leaf is removed. A node with one child is replaced by that child. A node with two children takes the smallest key of its right subtree, which is then deleted from there.
+
+Delete the root, 50. It has two children, so its place is taken by the smallest key on the right, 60, which is then removed from the right subtree:
+
+```text
+              60
+           /      \
+         30        70
+        /  \         \
+      20    40        80
+```
+
+The successor is the right choice because it has **no left child**: otherwise that child would be smaller still. So removing it is always one of the two easy cases. The predecessor, the largest key on the left, would serve equally well.
 
 ## 44.7 Pseudocode
 
@@ -25122,6 +26626,8 @@ delete(t, k):
   s ← minimum(t.right)
   return node(s, t.left, delete(t.right, s))
 ```
+
+The pseudocode returns a tree instead of modifying one. Each level of the recursion rebuilds its node around the changed subtree, and reuses the other subtree as it is. This style has no parent pointers and no special case for deleting the root: the caller simply keeps the tree that comes back.
 
 ## 44.8 Common Lisp implementation
 
@@ -25214,6 +26720,14 @@ Our trees are **persistent**: operations build new nodes along one path and shar
       (setf tree (bst-insert tree k)))))
 ```
 
+The `bnode` slots are `:read-only`, so the compiler and the reader of the code both know that a node never changes after it is built. That is what makes sharing safe.
+
+Two details of `bst-insert` matter. When the key is already present, the recursion returns the **same** node, and each level above notices with `eq` and returns itself too. Inserting a duplicate therefore allocates nothing. `bst-delete` does not take that care: deleting an absent key rebuilds the search path, giving an equal but new tree.
+
+`bst-keys` produces the keys in order without ever calling `append`. It walks right to left and pushes, so the list comes out increasing in one linear pass.
+
+`bst-valid-p` passes **bounds** down the tree. Each node must lie strictly between the closest ancestor to its left and the closest to its right.
+
 ### Tests
 
 ```lisp
@@ -25270,21 +26784,48 @@ Our trees are **persistent**: operations build new nodes along one path and shar
                      (integer-length n)))))
 ```
 
+The persistence test is the one that a mutable tree would fail. It builds `old`, derives `new` by an insertion and a deletion, and then reads *both*. It also asserts with `eq` that the right half of the two trees is the very same object.
+
+`test-local-check-is-not-enough` presents two trees in which every child is on the correct side of its parent and which are nevertheless invalid. A validator that compared only parent and child would accept both.
+
+The shape test covers every insertion order up to n = 7: total depth equals quicksort's comparison count, sorted insertion gives height n, and the best order achieves the minimum height `(integer-length n)`.
+
 ## 44.9 Correctness
 
 By induction on the tree. Insertion descends to the only place where the key can be, preserving every ancestor's bounds. In two-child deletion the successor is larger than everything on the left and smaller than everything else on the right, so it may stand at the root. ∎
+
+**Search** is correct because at each node the invariant places the key, if it is anywhere, on one side only; the other side is discarded with proof. **Deletion with at most one child** is correct because every key of that child already satisfied the bounds of all the deleted node's ancestors, so it can take the node's place under them.
+
+The two-child deletion, checked in full: let k be the deleted key, L and R its subtrees, and s the minimum of R. Every key of L is below k, and k < s, so L is below s. Every other key of R is above s, because s is the minimum. And s, having been in R, satisfied all the bounds imposed by the ancestors of the deleted node. So the node (s, L, R − s) satisfies the invariant both internally and in its position.
 
 ## 44.10 Complexity analysis
 
 Search, insert and delete take O(h) time, where h is the height, between ⌊log₂n⌋+1 and n. Persistent updates allocate O(h) nodes. For random insertion order the expected **average** depth is Θ(log n), by 44.5. Sorted insertion gives a chain. The recursive functions here use stack proportional to h.
 
+| Insertion order | Height | Cost of a search | Cost of building |
+|---|---|---|---|
+| sorted | n | Θ(n) | Θ(n²) |
+| best possible | ⌊log₂n⌋ + 1 | Θ(log n) | Θ(n log n) |
+| uniformly random | Θ(log n) expected | Θ(log n) expected | Θ(n log n) expected |
+
+The worst case is not exotic. Keys that are timestamps or sequence numbers arrive sorted.
+
 ## 44.11 Practical applications
 
 Ordered maps and range queries, though production code uses the balanced trees of the next two chapters.
 
+An ordered map answers range queries in O(h + k) time for k results. Persistent versions give cheap snapshots: keeping an old root is keeping the whole old map, at no cost beyond the paths that later updates copy.
+
 ## 44.12 Alternatives and comparisons
 
 Hash tables are faster for exact lookup but unordered. Sorted vectors are compact and fast to search but slow to change.
+
+| | Hash table | Sorted vector | Search tree |
+|---|---|---|---|
+| exact lookup | expected O(1) | O(log n) | O(h) |
+| ordered iteration | requires sorting | immediate | immediate |
+| insert | amortized O(1) | Θ(n) | O(h) |
+| worst case controlled | no | yes | only if balanced |
 
 ## 44.13 Common mistakes
 
@@ -25292,9 +26833,17 @@ Hash tables are faster for exact lookup but unordered. Sorted vectors are compac
 * Assuming inputs arrive in random order.
 * Forgetting that repeated deletion by successor can skew a tree; the analysis of 44.5 covers insertions only.
 
+* Recursing on both subtrees during a search, turning O(h) into Θ(n).
+* Allowing equal keys on "either side", after which search and deletion disagree about where to look. Decide on a rule, or keep a count in the node.
+* Ignoring the return value of a persistent operation: `(bst-insert tree 5)` alone changes nothing.
+
 ## 44.14 Macro Verdict
 
-**No macro.** A `walk` function or a `do-` form for in-order traversal becomes worthwhile when many clients iterate; `bst-keys` is enough here.
+| Construct | Verdict |
+|---|---|
+| tree operations | **Functions** returning new trees. |
+| in-order traversal | **A function**, `bst-keys`, is enough here. A `do-bst` macro becomes worthwhile when many clients iterate, because it binds their variable and allows early exit. |
+| a macro for the "rebuild the node" pattern | **Rejected.** The constructor call is already that short. |
 
 ## 44.15 Exercises
 
@@ -25304,11 +26853,16 @@ Hash tables are faster for exact lookup but unordered. Sorted vectors are compac
 
 ## 44.16 Further reading
 
-Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.2. Hibbard, "Some combinatorial properties of certain trees" (1962).
+* Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.2.
+* Hibbard, "Some combinatorial properties of certain trees with applications to searching and sorting," *Journal of the ACM* 9, 1962.
+* Cormen et al., the chapter on binary search trees.
 
 ## 44.17 Chapter summary
 
-The invariant is about whole subtrees. Cost is height, and height depends on history; the next chapters control it.
+* The invariant is about **whole subtrees**, so a validator must carry bounds down.
+* Cost is **height**, and height depends on the history of insertions and deletions.
+* A randomly built tree has the same comparison count as quicksort on the same sequence.
+* Persistent updates copy one path and share the rest.
 
 ---
 
@@ -25316,19 +26870,42 @@ The invariant is about whole subtrees. Cost is height, and height depends on his
 
 ## 45.1 Learning objectives
 
-After this chapter you can: state the AVL balance condition; restore it with rotations; and prove that the height is logarithmic.
+After this chapter you can:
+
+* state the **AVL** balance condition and maintain stored heights;
+* restore balance with single and double **rotations**;
+* prove that the height is logarithmic, using Fibonacci numbers;
+* validate every part of the invariant separately.
 
 ## 45.2 Motivation
 
 A binary search tree built from sorted input is a list (Chapter 44). We want O(log n) whatever the order of operations.
 
+Hoping for random input is not a design. Two remedies exist: randomize the structure itself (Chapter 51), or **enforce** a condition on the shape and repair it after every change. AVL trees, published in 1962, were the first of the second kind. The condition has to be strict enough to force logarithmic height and loose enough that restoring it is cheap. Demanding a perfectly complete tree would fail the second requirement: a single insertion could force almost every node to move.
+
 ## 45.3 Intuition
 
 A mobile hanging from a ceiling: whenever one side grows too heavy (here, too tall), rehang it from a different point. The left-to-right order of the ornaments does not change.
 
+Rehanging a mobile changes which piece is on top and leaves the pieces in the same order from left to right. That is exactly what a rotation does, and why it can never damage the search property. It only changes who is whose parent.
+
 ## 45.4 Formal definitions
 
 An **AVL tree** is a binary search tree in which, at **every** node, the heights of the two subtrees differ by at most 1. A **rotation** changes which of two adjacent nodes is the parent while preserving the in-order sequence.
+
+The single right rotation, with A, B and C standing for whole subtrees:
+
+```text
+          y                      x
+        /   \                  /   \
+       x     C      ───►      A     y
+      / \                          / \
+     A   B                        B   C
+
+     in-order:  A x B y C     in both
+```
+
+Inserting 1, 2, 3 in that order would give a chain; the rotation at 1 makes 2 the root with 1 and 3 below it. A **double rotation** is two of these: one at the child, which turns an inward lean into an outward one, then one at the node.
 
 ## 45.5 Mathematical foundations: height
 
@@ -25338,9 +26915,31 @@ N(0) = 0, N(1) = 1, N(h) = N(h−1) + N(h−2) + 1.
 
 By induction N(h) = F(h+2) − 1, with F the Fibonacci numbers. F grows as φ^h with φ ≈ 1.618, so h is O(log n): about 1.44·log₂n at most.
 
+The first values are
+
+| h | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| N(h) | 0 | 1 | 2 | 4 | 7 | 12 | 20 | 33 |
+
+Read the other way round, the table bounds the height: a tree with fewer than 33 nodes has height at most 6. The sparsest AVL trees, **Fibonacci trees**, have N(h) nodes exactly and are the worst case the balance condition allows.
+
+The induction and the bound, written out: N(0) = 0 = F(2) − 1 and N(1) = 1 = F(3) − 1. If the formula holds for the two previous heights, then N(h) = (F(h+1) − 1) + (F(h) − 1) + 1 = F(h+2) − 1. For the growth, φ² = φ + 1, so by another induction F(h+2) ≥ φ^h. A tree with n nodes and height h has n ≥ N(h) ≥ φ^h − 1, hence h ≤ log_φ(n+1) = log₂(n+1)/log₂φ, and 1/log₂φ is about 1.44.
+
 ## 45.6 How it works
 
 After an insertion or deletion, rebuild the path to the root. Where one side is two taller: if the heavy child leans outward or is even, **one** rotation suffices; if it leans inward, rotate the child first (**double** rotation).
+
+Inserting 1 … 7 in increasing order, the worst input for an unbalanced tree, produces the perfect tree:
+
+```text
+            4
+         /     \
+        2       6
+       / \     / \
+      1   3   5   7
+```
+
+With 1,023 sorted insertions the height is 10, the smallest possible, where the plain search tree of Chapter 44 would have height 1,023. Sorted input happens to give perfect shapes at sizes 2^k − 1; other inputs give trees that are balanced but not perfect.
 
 ## 45.7 Pseudocode
 
@@ -25352,6 +26951,8 @@ balance(k, L, R):              { heights differ by at most 2 }
   elif h(R) > h(L)+1: mirror image
   else: node(k, L, R)
 ```
+
+`balance` is given heights that differ by **at most 2**, which is all that one insertion or deletion below can cause. It is therefore not a general rebalancing procedure: given a badly skewed tree, it would return something still unbalanced. The precondition is part of its contract.
 
 ## 45.8 Common Lisp implementation
 
@@ -25451,6 +27052,14 @@ balance(k, L, R):              { heights differ by at most 2 }
   (reduce #'avl-insert keys :initial-value nil))
 ```
 
+`avl-node` is the only place where a height is computed, and every node is built through it (the raw constructor `%avl` is reserved for tests that need a lying node). Heights therefore cannot go stale. `avl-depth` treats the empty tree as height 0, removing a special case from every other function.
+
+`avl-balance` takes the key and two subtrees and returns a node. There is no rotation that modifies anything: a rotation is just a different way of **assembling** the same keys and subtrees. Each of the four cases can be read off by listing its contents left to right.
+
+Insertion and deletion are the functions of Chapter 44 with `avl-balance` in place of the node constructor. Rebalancing happens as the recursion returns, at every node on the path.
+
+`avl-fewest-nodes` computes the recurrence of §45.5, with `psetf` updating both running values at once.
+
 ### Tests
 
 ```lisp
@@ -25504,23 +27113,46 @@ balance(k, L, R):              { heights differ by at most 2 }
   (check (= (avl-depth (avl-from-list (iota-list 1023))) 10)))
 ```
 
+The validator checks four things at every node: the two order bounds, the stored height and the balance. The rejection test builds one broken tree for each, including a node that claims height 7. A validator missing one clause would pass all the positive tests.
+
+The exhaustive test inserts every order of up to seven keys and then deletes each key from each resulting tree, 35,280 deletions for n = 7 alone, on far fewer distinct shapes. The random tests reach sizes where rotations cascade over several levels. The harness's `:member` operation observes nothing here, since `ordered-set-model-step` ignores it.
+
 ## 45.9 Correctness
 
 A rotation preserves the in-order sequence: both sides of each rule list the same subtrees and keys in the same order. For balance, take the left-heavy case with h(R) = h and h(L) = h+2. 
 * If h(LL) = h+1, then h(LR) is h or h+1. After a single rotation the new right child, built from LR and R, has height h+1 or h+2 and its subtrees differ by at most 1. It also differs from LL by at most 1.
 * If h(LL) = h, then h(LR) = h+1, and the subtrees of LR have height h or h−1. After the double rotation both new children have height h+1, and each pairs subtrees differing by at most 1. ∎
 
+The **order** of insertion and deletion is inherited from Chapter 44, and balance is restored bottom-up: when `avl-balance` is called at a node, both subtrees have already been made into AVL trees by the recursive call, and their heights have each changed by at most one. That is precisely its precondition, so the argument is an induction on the length of the path.
+
 ## 45.10 Complexity analysis
 
 Search, insert and delete are O(log n). Insertion needs at most one single or double rotation; deletion may rotate at every level. `avl-keys` above uses `append` and costs O(n log n) on a balanced tree; `bst-keys` shows the linear way.
+
+| Operation | Comparisons | Restructurings |
+|---|---|---|
+| search | O(log n) | 0 |
+| insert | O(log n) | at most one single or double rotation |
+| delete | O(log n) | up to one per level |
+
+Updates allocate O(log n) new nodes, since the path is copied whether or not a rotation happens.
 
 ## 45.11 Practical applications
 
 Ordered maps and indexes where lookups outnumber updates.
 
+Sets kept in memory and searched far more often than changed, such as dictionaries, symbol tables that need ordering and interval bookkeeping, benefit from the low height. Persistent balanced trees are also a standard way to implement immutable maps in functional languages.
+
 ## 45.12 Alternatives and comparisons
 
 AVL trees are more strictly balanced than red-black trees (Chapter 46), so they are shallower, at the price of possibly more restructuring on deletion.
+
+| | Height bound | Extra data per node |
+|---|---|---|
+| AVL | about 1.44 log₂n | a height or balance factor |
+| red-black | 2 log₂(n+1) | one colour bit |
+| plain search tree | n | none |
+| skip list | logarithmic in expectation | extra links |
 
 ## 45.13 Common mistakes
 
@@ -25528,9 +27160,17 @@ AVL trees are more strictly balanced than red-black trees (Chapter 46), so they 
 * Using `>` instead of `>=` to choose it: deletion can produce an even heavy child, which needs the single rotation.
 * Stale stored heights. Here `avl-node` computes them, so they cannot drift.
 
+* Updating the height of the rotated child *after* the new parent's, so the parent is computed from stale data. Building nodes bottom-up avoids this.
+* Testing only increasing insertions, which exercise a single one of the four cases.
+* Testing insertion thoroughly and deletion hardly at all.
+
 ## 45.14 Macro Verdict
 
-**No macro.** The mirror-image cases invite one, but written out they can be read and tested; a macro that generates both directions hides which is which.
+| Construct | Verdict |
+|---|---|
+| `avl-balance` and the operations | **Functions.** |
+| a macro generating the two mirror-image cases from one | **Rejected.** Written out, the cases can be read and tested; generated, a reader must mentally swap left and right to see which is which. |
+| a `define-balanced-tree` form | **Rejected.** AVL and red-black differ in exactly the logic such a form would have to take as input. |
 
 ## 45.15 Exercises
 
@@ -25540,11 +27180,15 @@ AVL trees are more strictly balanced than red-black trees (Chapter 46), so they 
 
 ## 45.16 Further reading
 
-Adelson-Velsky and Landis, "An algorithm for the organization of information" (1962). Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.3.
+* Adelson-Velsky and Landis, "An algorithm for the organization of information," *Doklady Akademii Nauk SSSR* 146, 1962.
+* Knuth, *The Art of Computer Programming*, Volume 3, section 6.2.3.
 
 ## 45.17 Chapter summary
 
-A local height condition, restored by rotations, forces logarithmic height.
+* A local condition, subtree heights differing by at most one, forces **logarithmic** height, by a Fibonacci recurrence.
+* A **rotation** changes parentage and preserves the in-order sequence.
+* Insertion needs at most one rebalancing step; deletion may need one per level.
+* Each clause of the validator deserves its own counterexample.
 
 ---
 
@@ -25552,19 +27196,40 @@ A local height condition, restored by rotations, forces logarithmic height.
 
 ## 46.1 Learning objectives
 
-After this chapter you can: state the red-black invariants; derive the height bound; insert by rebalancing on the way up; and delete without breaking black height.
+After this chapter you can:
+
+* state the **red-black** invariants and derive the height bound;
+* insert by rebalancing on the way up, and explain each case;
+* delete without breaking black height;
+* say what tests can and cannot establish for a case analysis this large.
 
 ## 46.2 Motivation
 
 Red-black trees keep a looser balance than AVL trees with one bit of information per node, and are a common choice for ordered maps in libraries.
 
+The looser balance is a trade. The tree may be a little taller than an AVL tree, so a search may do a few more comparisons. In exchange, much of the repair work consists of changing colours, and in the classical imperative version an update needs only a constant number of rotations.
+
 ## 46.3 Intuition
 
 Count only black nodes and every path is the same length. Red nodes are padding, and padding may never be doubled, so no path is more than twice another.
 
+Why should equal black counts help? Take the shortest possible path, all black, with b nodes. The longest possible path alternates black and red, with b blacks and at most b reds: 2b nodes. No path can be more than twice as long as another, which is balance of a rough but sufficient kind.
+
 ## 46.4 Formal definitions
 
 A **red-black tree** is a binary search tree with coloured nodes where: the root is black; a red node has no red child; and every path from the root to an empty tree contains the same number of black nodes, the **black height**.
+
+A small legal tree, with colours shown:
+
+```text
+            40B
+          /     \
+        20B      60B          black height 2: every path from the root
+       /                      to an empty tree passes 2 black nodes
+     10R
+```
+
+Empty trees are treated as black. A new node cannot be black without lengthening one path's black count, which is why insertion adds a **red** one.
 
 ## 46.5 Mathematical foundations
 
@@ -25572,11 +27237,27 @@ A tree of black height b has at least 2^b − 1 nodes (by induction), and height
 
 These trees correspond to **2-3-4 trees**: a black node with its red children is one wide node of up to three keys (compare Chapter 47).
 
+In the 2-3-4 view a red link means "these belong to the same wide node". Black height is then the height of the 2-3-4 tree, in which all leaves are level. Splitting an overfull wide node into two and passing its middle key up (Chapter 47) is, in red-black terms, nothing but a change of colours.
+
 ## 46.6 How it works
 
 **Insert** a red leaf, which keeps black height but may create two reds in a row. Every such case is repaired by the same shape: a red node with two black children, which may push the problem upwards. Finally blacken the root.
 
 **Delete** is harder: removing a black node leaves one path short. We follow Kahrs' functional formulation: join the two subtrees of the removed node, then repair a short left or right side on the way up.
+
+Follow the insertion of 40, 20, 60, 10 and then 5. After the third key the root has two red children, and `rb-balance` immediately repaints them black (the equivalent of splitting a full 2-3-4 node eagerly). Adding 10 puts a red node under black 20, which is legal. Adding 5 puts a red under that red:
+
+```text
+        40B                        40B
+       /   \                      /    \
+     20B    60B                 10R     60B
+     /              ───►       /   \
+   10R                        5B    20B
+   /
+  5R
+```
+
+The black node 20 with its red child and grandchild is rebuilt as a red node with two black children. Black height along every path is unchanged. The new red node, 10, sits under black 40, so the repair stops; had its parent been red, the same repair would have applied one level up.
 
 ## 46.7 Pseudocode
 
@@ -25584,6 +27265,8 @@ These trees correspond to **2-3-4 trees**: a black node with its red children is
 balance a black node with a red child that has a red child
    → red(black(a, x, b), y, black(c, z, d))
 ```
+
+Written with names for the four subtrees a, b, c, d and the three keys x < y < z, every red-red violation below a black node, whichever way it leans, becomes the same result. That is the observation behind Okasaki's formulation: four bad shapes, one good shape, no rotations to name.
 
 ## 46.8 Common Lisp implementation
 
@@ -25652,6 +27335,10 @@ balance a black node with a red child that has a red child
         (rb-paint :black (ins tree)))))
 ```
 
+`rb-balance` takes a left subtree, a key and a right subtree, and returns a node that should be black unless repair demands otherwise. Its first clause handles two red children by pushing the blackness down: the result is red, both children black. The next four are the four red-red shapes (left-left, left-right, right-right, right-left). The last clause is the ordinary case.
+
+`rb-insert` rebalances only at **black** nodes. At a red node it rebuilds without checking, because a red-red pair there will be seen, and repaired, by the black grandparent. A membership test comes first, so inserting a present key returns the original tree.
+
 ### Deletion
 
 ```lisp
@@ -25714,6 +27401,10 @@ balance a black node with a red child that has a red child
         (rb-paint :black (del tree))
         tree)))
 ```
+
+Removing a red node changes no black count. Removing a black one leaves its paths one short, and the three helper functions deal with exactly that. `rb-short-left` and `rb-short-right` repair a node with one side shorter by one, either by repainting or by borrowing through the sibling. `rb-join` merges the two subtrees of the removed node, zipping down their facing edges. `del` decides at each level whether a repair is needed: only deleting from a **black** child can have shortened it.
+
+The guard at the bottom of `rb-delete` matters. The repair functions assume that the black count really did drop; run on a search for an absent key, they would "repair" a healthy tree and unbalance it.
 
 ### Validation and tests
 
@@ -25793,21 +27484,46 @@ balance a black node with a red child that has a red child
     (check (<= (rb-height tree) 20))))
 ```
 
+`rb-black-height` checks order, colour and balance in one traversal and returns the black height, or `nil` if anything is wrong. Returning the number is what lets a parent compare its two sides. The rejection test supplies a red root, two adjacent reds, unequal black heights and two order errors, one on each side.
+
+Sorted insertion of 1,023 keys gives height 10 here, well within the guaranteed 20.
+
 ## 46.9 Correctness
 
 **Insertion:** black height is unchanged by adding a red leaf and by each `rb-balance` case, which keeps one black node on every path through the rebuilt shape; a red-red pair can survive only at the top, where blackening removes it. **Deletion** rests on the preconditions in the docstrings of the two repair functions and `rb-join`. We do not give the full case proof; see Kahrs. What we offer instead is evidence: every insertion order up to seven keys, every deletion from each, and random sequences on larger trees, all validated.
+
+Note the status of the two halves. The insertion argument is complete: there are five cases and each can be checked on the diagrams. The deletion argument is **not** given here. Testing all small trees is strong evidence, because a wrong case in a repair function is very likely to show on some small shape, but it is evidence about the sizes tested and not a proof.
+
+The insertion argument can be stated as an invariant of the recursion. When `ins` returns a subtree, its black height equals that of the subtree it was given, and it contains **at most one** red-red pair, which can only be at its root: a red root with a red child. A black parent receives such a subtree and repairs it with `rb-balance`, returning a legal tree with a red or black root. A red parent cannot have a red-red pair below its other child, so it passes the single pair upward, one level. Its own parent is black, since the tree was legal before, and repairs it. At the very top, blackening the root removes any remaining pair and raises every path's black count equally.
 
 ## 46.10 Complexity analysis
 
 All operations are O(log n); `rb-contains-p` before a deletion or insertion adds a second descent.
 
+| Operation | Time | New nodes allocated |
+|---|---|---|
+| search | O(log n), at most 2 log₂(n+1) levels | none |
+| insert | O(log n) | O(log n) |
+| delete | O(log n) | O(log n) |
+
+The imperative textbook version bounds the number of rotations by a constant per update. That statement is about rotations in a mutable tree; a persistent tree copies the whole path regardless.
+
 ## 46.11 Practical applications
 
 Ordered maps in many standard libraries; schedulers and memory managers.
 
+The Linux kernel uses red-black trees for several of its internal ordered collections, and the ordered map types of the C++ and Java standard libraries are commonly implemented with them. The reason is predictability: every operation has a logarithmic worst case, with no dependence on chance or on input order.
+
 ## 46.12 Alternatives and comparisons
 
 AVL: shallower. B-trees: better locality. Skip lists and treaps: simpler, with probabilistic guarantees.
+
+| Structure | Choose it when |
+|---|---|
+| AVL tree | reads dominate and low height matters |
+| red-black tree | a general ordered map with worst-case bounds |
+| B-tree | data lives in pages (Chapter 47) |
+| treap or skip list | simplicity matters and probabilistic bounds suffice |
 
 ## 46.13 Common mistakes
 
@@ -25815,9 +27531,17 @@ AVL: shallower. B-trees: better locality. Skip lists and treaps: simpler, with p
 * Forgetting to blacken the root.
 * A validator that checks colours but not black height or order.
 
+* Comparing only the colours of a node and its children in the validator, never of the subtrees' black heights.
+* Repainting a node in place in a persistent tree, which changes older versions as well.
+* Believing deletion correct because insertion tests pass: the two share little code.
+
 ## 46.14 Macro Verdict
 
-**No macro here, though this is the strongest case yet.** The five balance cases are patterns, and a pattern-matching macro could state them far more compactly. This project does not have one, and explicit accessors keep every case checkable with ordinary tools.
+| Construct | Verdict |
+|---|---|
+| balance and repair functions | **Functions with explicit accessors.** |
+| a pattern-matching macro for the cases | **The strongest candidate in Part IV, not taken.** The five balance cases are patterns and a matcher could state them far more compactly. This project does not have one, and explicit accessors keep every case checkable with ordinary tools. |
+| building a matcher just for this chapter | **Rejected.** A new language feature with one client is a poor trade (Chapter 17). |
 
 ## 46.15 Exercises
 
@@ -25827,11 +27551,17 @@ AVL: shallower. B-trees: better locality. Skip lists and treaps: simpler, with p
 
 ## 46.16 Further reading
 
-Okasaki, "Red-black trees in a functional setting" (1999). Kahrs, "Red-black trees with types" (2001). Guibas and Sedgewick, "A dichromatic framework for balanced trees" (1978).
+* Guibas and Sedgewick, "A dichromatic framework for balanced trees," *FOCS*, 1978.
+* Okasaki, "Red-black trees in a functional setting," *Journal of Functional Programming* 9, 1999.
+* Kahrs, "Red-black trees with types," *Journal of Functional Programming* 11, 2001, the source of the deletion used here.
+* Bayer, "Symmetric binary B-trees: data structure and maintenance algorithms," *Acta Informatica* 1, 1972.
 
 ## 46.17 Chapter summary
 
-Equal black height and no adjacent reds bound the height by twice the logarithm. Insertion is one repair shape; deletion needs care and heavy testing.
+* No red node has a red child, and every path has the same number of black nodes; together these bound the height by about **twice** the logarithm.
+* The colours encode a **2-3-4 tree** inside a binary tree.
+* Insertion adds a red leaf and applies one repair shape on the way up.
+* Deletion is subtler; here it rests on a published formulation and on exhaustive small cases.
 
 ---
 
@@ -25839,15 +27569,24 @@ Equal black height and no adjacent reds bound the height by twice the logarithm.
 
 ## 47.1 Learning objectives
 
-After this chapter you can: explain why wide nodes suit block storage; search, insert and delete in a B-tree; bound its height; and describe how a B+ tree supports range scans.
+After this chapter you can:
+
+* explain why wide nodes suit block storage;
+* search, insert and delete in a **B-tree**, with splits, borrowing and merges;
+* bound its height;
+* describe how a **B+ tree** supports range scans, and bulk-load one.
 
 ## 47.2 Motivation
 
 When reading a node means reading a disk or flash page, what counts is the **number of pages**, not the number of comparisons (compare the cache model of Chapter 36). A binary tree wastes a page on one key.
 
+Storage devices transfer data in blocks. Asking for eight bytes costs about as much as asking for the whole block containing them, so a structure that uses only one key per block throws away nearly everything it paid for. The remedy is to make each node as large as a block and give it hundreds of children. The height then falls from tens of levels to three or four, and with the top levels cached in memory, finding a record among millions often needs a single read from the device.
+
 ## 47.3 Intuition
 
 A library catalogue drawer holds hundreds of cards. Open the right drawer and you have narrowed the search enormously with one motion.
+
+With a few hundred cards per drawer and as many sub-drawers behind each, three choices reach tens of millions of cards. Searching *within* a drawer still takes some comparisons, but they are cheap next to the effort of walking to another cabinet, which is the cost being minimized.
 
 ## 47.4 Formal definitions
 
@@ -25855,15 +27594,41 @@ A **B-tree of minimum degree d ≥ 2**: each node holds keys in increasing order
 
 A **B+ tree** keeps every key in the leaves, uses internal keys only to steer, and links each leaf to the next. (Definitions of "order" vary between books; check which is meant.)
 
+With minimum degree d = 2 every node holds one to three keys and has two to four children:
+
+```text
+              [ 20 | 40 ]
+            /      |      \
+        [10]     [30]     [50 60]
+```
+
+The 2 keys of the root split the key space into 3 ranges: below 20, between 20 and 40, above 40. The lower limit d−1 is what guarantees the height bound, and it is what deletion must work to preserve. The root is exempt, because a small tree has nothing to put in it.
+
 ## 47.5 Mathematical foundations: height
 
 With h levels, the root has at least one key and every other node at least d−1 keys and d children. So n ≥ 2d^{h−1} − 1, giving h ≤ 1 + log_d((n+1)/2).
+
+The bound follows by counting the fewest nodes on each level: 1 at the root, at least 2 below it, then 2d, 2d², and so on, each non-root node holding d−1 keys. For d = 2 the tree may be as tall as a binary tree of log₂ n levels. For d = 100 each extra level multiplies the number of keys by at least 100, and the logarithm is taken to that base.
+
+The sum in the lower bound: the root holds at least 1 key, and level i ≥ 1 has at least 2d^{i−1} nodes of at least d−1 keys each. Adding levels 1 to h−1 gives 2(d−1)(1 + d + … + d^{h−2}) = 2(d^{h−1} − 1). With the root, n ≥ 2d^{h−1} − 1.
+
+The bound also shows what a larger d buys. With a million keys, d = 2 allows up to 19 levels, while d = 16 allows at most 5. The price is more work inside each node, which binary search within the node can reduce from d to log d comparisons; the list-based nodes here cannot do that.
 
 ## 47.6 How it works
 
 **Insert** into a leaf. A node with 2d keys splits, sending its median up. The tree grows **at the root**, so all leaves stay level.
 
 **Delete** from a leaf (an internal key is first replaced by its predecessor). A node left with d−2 keys borrows from a neighbouring sibling through the parent, or, if neither can spare one, merges with a sibling and the separating key.
+
+Inserting 10, 20, 30 with d = 2 fills a single node, `(10 20 30)`. Inserting 40 would give it four keys, more than 2d−1 = 3, so it splits, and the median moves up into a new root:
+
+```text
+ [10 20 30]   + 40   ───►        [20]
+                               /      \
+                            [10]     [30 40]
+```
+
+Now delete 10. Its leaf is left with no key. The right sibling has two, so one can be spared: 20 comes down to the left and 30 goes up, giving root `(30)` over `(20)` and `(40)`. If instead 40 is deleted first and then 10, the sibling has only one key, so the two nodes and the separator merge into `(20 30)`, the root is left empty and is dropped. The tree has become one level shorter.
 
 ## 47.7 Pseudocode
 
@@ -25873,6 +27638,8 @@ fix(parent, i):                          { child i has d−2 keys }
   elif right sibling has ≥ d:    rotate one key left
   else: merge child, separator, sibling
 ```
+
+Splitting here happens **on the way back up**: the key goes into a leaf first, and a node that overflowed is split by its parent. Many textbook versions instead split any full node on the way down, so that no second pass is needed; that is attractive when each level is a device read and the tree is modified in place. Our recursive persistent version revisits the path anyway.
 
 ## 47.8 Common Lisp implementation
 
@@ -25928,6 +27695,10 @@ Nodes hold Lisp lists so the algorithm stays visible; a storage engine would use
           (bt (list median) (list left right)))
         (first result))))
 ```
+
+`bt-rank`, the number of keys smaller than the one sought, does two jobs: it is the position where the key would be in this node, and the index of the child to descend into. `bt-search` returns the number of nodes visited as well as the answer, because visits are the cost that matters here.
+
+`bt-insert-into` has a two-shaped result: a list of one node, or `(left median right)` when the node split. The parent splices the median into its keys and the two halves into its children, and may then overflow in turn. `bt-insert` handles the last case, a split of the root, by creating a new root above. That is the only way the tree gets taller.
 
 ### Deletion
 
@@ -25990,6 +27761,10 @@ Nodes hold Lisp lists so the algorithm stays visible; a storage engine would use
         (first (bt-children root))             ; the tree shrinks at the root
         root)))
 ```
+
+A key in an internal node separates two subtrees and cannot simply be removed. It is replaced by its **predecessor**, the largest key in the child to its left, which always sits in a leaf and is then deleted from there. So every deletion ends in a leaf.
+
+`bt-fix` examines the one child that may have become too small. It borrows from the left sibling, else from the right, else merges. In a borrow, the key does not move directly from sibling to sibling: the separator comes down into the small node and the sibling's end key goes up to replace it, which keeps the order. In internal nodes a child pointer moves with it.
 
 ### Validation and tests
 
@@ -26093,6 +27868,10 @@ Nodes hold Lisp lists so the algorithm stays visible; a storage engine would use
                (check (<= visited levels))))))
 ```
 
+`bt-levels` checks every rule of the definition and returns the number of levels, so that a parent can require equal depth in all its children. The rejection test breaks each rule once.
+
+`test-bt-drain` is the stress on deletion: 60 keys removed in increasing, decreasing and scattered order, validating after every step, until only an empty node remains. The random tests run with d = 2, 3 and 5; small degrees make splits and merges frequent. With d = 16 and 5,000 keys the tree has three levels.
+
 ### A read-only B+ tree
 
 Built once from sorted keys. Each internal entry pairs a child with the smallest key beneath it, and leaves are chained.
@@ -26153,21 +27932,43 @@ Built once from sorted keys. Each internal entry pairs a child with the smallest
     (check (= (nth-value 1 (bplus-range root 0 198)) 22))))
 ```
 
+Bulk loading builds the tree **bottom-up**: cut the keys into leaves, chain them, then group pages into parents until one remains. No page is ever split. A range query descends once to the leaf where `low` belongs, then follows the chain, never going back up.
+
+With 100 keys and 5 entries per page there are 20 leaves, 4 index pages and a root. A query for a single key reads 3 pages. A query for the whole range reads 22: the root, one index page and all 20 leaves.
+
 ## 47.9 Correctness
 
 A split turns 2d keys into d−1, a median and d: both halves are legal. A merge joins d−2 keys, a separator and d−1 keys into 2d−2, also legal. Splits push a key up and merges pull one down, so only root operations change the depth, and they change it for every leaf at once. ∎
+
+**Order** is preserved by both restructurings. A split places the median between a half containing only smaller keys and a half containing only larger ones. A merge concatenates the left node, the separator and the right node, which is already increasing. A borrow passes keys through the separator, so each stays on the correct side of it.
 
 ## 47.10 Complexity analysis
 
 Search, insert and delete visit O(log_d n) nodes. Our list-based nodes add O(d) work per node. A B+ range query reads one page per level plus one per further leaf in the range.
 
+| Structure | Page reads per lookup | Page reads for k consecutive keys |
+|---|---|---|
+| binary tree, one node per page | about log₂n | up to about log₂n + k |
+| B-tree | about log_d n | several levels may be revisited |
+| B+ tree | about log_d n | height + about k / page size |
+
+In memory, too, wide nodes are attractive, because a cache line plays the role of the page (Chapter 36).
+
 ## 47.11 Practical applications
 
 Database indexes and filesystems commonly use B-tree variants.
 
+Because internal nodes of a B+ tree hold only keys and child references, more of them fit in a page, the fan-out is larger and the tree shallower. The leaf chain makes `ORDER BY` and range conditions cheap on an indexed column (Chapter 136). Real engines add concurrency control and logging for crash recovery, which account for much of their complexity.
+
 ## 47.12 Alternatives and comparisons
 
 Hash indexes answer equality only. Log-structured merge trees favour write-heavy loads. B+ trees are preferred over plain B-trees where range scans matter.
+
+| Structure | Reads | Writes | Ranges |
+|---|---|---|---|
+| B+ tree | logarithmic, predictable | update pages in place | excellent |
+| hash index | constant expected | cheap | none |
+| log-structured merge tree | may consult several files | sequential and cheap | good, with merging |
 
 ## 47.13 Common mistakes
 
@@ -26176,9 +27977,17 @@ Hash indexes answer equality only. Log-structured merge trees favour write-heavy
 * Forgetting to drop an empty root.
 * Assuming bulk-loaded pages are all full enough: our last page on a level may hold a single entry, which is acceptable only because this structure is never updated.
 
+* Testing only with large d, where splits and merges are so rare that their bugs stay hidden.
+* Replacing a separator in the borrow step with the wrong end of the sibling.
+* Counting comparisons when the cost that matters is page reads.
+
 ## 47.14 Macro Verdict
 
-**No macro.** `bt-splice` removes the repetition.
+| Construct | Verdict |
+|---|---|
+| tree operations | **Functions.** `bt-splice` removes the repetition in them. |
+| a macro for the two mirror-image borrow cases | **Rejected**, as in Chapter 45. |
+| a `with-page` form | **Needed only by a real storage engine**, where pages must be pinned and released; nothing here holds a resource. |
 
 ## 47.15 Exercises
 
@@ -26188,11 +27997,17 @@ Hash indexes answer equality only. Log-structured merge trees favour write-heavy
 
 ## 47.16 Further reading
 
-Bayer and McCreight, "Organization and maintenance of large ordered indexes" (1972). Comer, "The ubiquitous B-tree" (1979).
+* Bayer and McCreight, "Organization and maintenance of large ordered indexes," *Acta Informatica* 1, 1972.
+* Comer, "The ubiquitous B-tree," *ACM Computing Surveys* 11, 1979, the best short survey.
+* O'Neil, Cheng, Gawlick and O'Neil, "The log-structured merge-tree (LSM-tree)," *Acta Informatica* 33, 1996.
+* Graefe, "Modern B-tree techniques," *Foundations and Trends in Databases* 3, 2011.
 
 ## 47.17 Chapter summary
 
-Wide, level trees minimize pages read. Splits and merges keep nodes at least about half full.
+* Wide, level trees minimize the number of **pages** read.
+* The tree grows and shrinks only **at the root**, so all leaves stay at one depth.
+* Splits, borrows and merges keep every non-root node at least about half full under updates.
+* A B+ tree keeps all keys in chained leaves, which makes range scans a descent followed by a walk.
 
 ---
 
@@ -26200,27 +28015,52 @@ Wide, level trees minimize pages read. Splits and merges keep nodes at least abo
 
 ## 48.1 Learning objectives
 
-After this chapter you can: store strings so that common prefixes are shared; answer prefix queries; delete and prune; and weigh a trie against a hash table.
+After this chapter you can:
+
+* store strings so that common prefixes are shared;
+* answer membership, prefix-listing, prefix-counting and longest-prefix queries;
+* delete words and prune the branches left empty;
+* weigh a trie against a hash table and a sorted vector.
 
 ## 48.2 Motivation
 
 Autocomplete asks for every word beginning with "comp". A hash table would have to examine every word.
 
+The other structures of this part treat a key as an indivisible thing to be compared or hashed. A string is not indivisible: it has parts, and many questions are about the parts. Which words start this way? What is the longest entry that begins this input? A trie takes the key apart and lets its characters steer the search, one at a time, so that all keys sharing a beginning share a path.
+
 ## 48.3 Intuition
 
 A dictionary's thumb index taken to the extreme: choose by the first letter, then the second, and so on.
+
+A consequence of the thumb-index idea is that lookup time does not depend on how many words are stored. Finding a five-letter word takes five steps whether the dictionary holds a hundred words or a million. A balanced tree would need more comparisons as it grows, and each comparison may read several characters.
 
 ## 48.4 Formal definitions
 
 A **trie** over an alphabet is a rooted tree whose edges are labelled by characters, with distinct labels below each node. Each node stands for the string spelled on the way to it, and is marked **terminal** if that string is in the set.
 
+The set {"car", "cart", "cat", "dog"}, with `*` marking terminal nodes:
+
+```text
+ (root) ─c─ ○ ─a─ ○ ─r─ ●* ─t─ ●*        "car", "cart"
+                       └─t─ ●*            "cat"
+        └d─ ○ ─o─ ○ ─g─ ●*               "dog"
+```
+
+"ca" is a node and not a word. "car" is both a word and a prefix of another word. The terminal mark is what separates "this string is stored" from "some stored string starts this way".
+
 ## 48.5 Mathematical foundations
 
 The number of nodes equals the number of **distinct prefixes** of the stored words (including the empty one). It is at most 1 + the total length.
 
+The four words above have 12 characters between them and nine nodes: the root and the prefixes c, ca, car, cart, cat, d, do, dog. Sharing saves nothing for words with no common beginnings, and a great deal for large vocabularies. The alphabet affects the cost of choosing a child and, if every node holds a full array of σ slots, the memory: most slots are then empty.
+
+The node count can be proved by a correspondence: each node is reached by exactly one string, the labels on its path, and that string is a prefix of some stored word because there are no dead branches. Conversely every prefix of a stored word spells a path. So nodes and distinct prefixes correspond one to one. A word of length L contributes at most L non-empty prefixes, giving at most 1 + Σ L nodes in all, with equality exactly when no two words share a first letter and no word is a prefix of another.
+
 ## 48.6 How it works
 
 Follow one edge per character. We also store in each node the number of words beneath it, so that counting a prefix needs no traversal.
+
+The stored counts are redundant information, kept because it is expensive to recompute. In the example the node for "ca" holds 3, so "how many words start with ca?" is answered after two steps. Redundant information has to be kept consistent, so the validator checks the counting equation at every node. This is the pattern of **augmented** data structures: store a summary of each subtree, and update it along the path that changes.
 
 ## 48.7 Pseudocode
 
@@ -26229,6 +28069,8 @@ insert(node, w, i):
   if i = |w|: mark terminal
   else: insert(child(node, w[i]), w, i+1)
 ```
+
+The recursion is driven by the word, not by the tree, so its depth is the length of the word. Because nodes are immutable, "mark terminal" and "child" produce new nodes, and the insertion returns a new root while the old one still describes the old set.
 
 ## 48.8 Common Lisp implementation
 
@@ -26320,6 +28162,12 @@ Children are an alist sorted by character, so words come out in lexicographic or
        (every (lambda (pair) (trie-valid-p (cdr pair) nil)) (trie-children node))))
 ```
 
+`trie-change` serves both insertion and deletion, with `delta` = +1 or −1. It **assumes** that the word is absent in the first case and present in the second; `trie-insert` and `trie-delete` establish that before calling it. Without the check, inserting a word twice would count it twice.
+
+Pruning happens in `trie-with-child`: a child whose count has dropped to zero is not put back. Because this applies at every level as the recursion returns, a whole chain of nodes disappears when its only word is removed. Deleting "dog" from the example removes three nodes.
+
+`trie-longest-prefix` walks as far as the input allows and remembers the last terminal node passed. For the input "cartoon" it answers "cart". A stored empty string is a prefix of everything, which is why `best` starts at 0 when the root is terminal.
+
 ### Tests
 
 ```lisp
@@ -26382,21 +28230,43 @@ Children are an alist sorted by character, so words come out in lexicographic or
     (check (= (trie-node-count (trie-delete root "dog")) 6))))
 ```
 
+The word pool is every string over {a, b} of length at most 3, fifteen words. It is tiny on purpose, so that random operations constantly hit words that are prefixes of one another, delete them, and add them again. The model is a list of strings with `search` used to define "begins with" in both directions.
+
 ## 48.9 Correctness
 
 The count equation holds at each node, by induction: insertion of an absent word adds 1 along exactly one path, deletion of a present one subtracts 1. A child is dropped exactly when its count reaches 0, so there are no dead branches. Lexicographic output: a node's own word is a prefix of all words below it and is emitted first, and children are visited in character order. ∎
+
+**Membership** is correct because there is exactly one path spelling a given string: the labels below a node are distinct. So a word is stored if and only if that path exists and ends at a terminal node. **Persistence** is immediate from the read-only slots: an update builds new nodes along one path and new child lists, and shares the other subtrees.
 
 ## 48.10 Complexity analysis
 
 For a word of length L and alphabet size σ, lookup costs O(L·σ) with alists (O(L) with direct-indexed children, at more space). Updates copy the path. `trie-words` costs more than the output size because `concatenate` copies each partial string.
 
+| Operation | Trie with alists | Hash table | Sorted vector |
+|---|---|---|---|
+| exact lookup | O(L·σ) | O(L) expected | O(L log n) |
+| all words with a prefix | walk that subtree | scan all n words | binary search, then a run |
+| longest stored prefix of a string | one walk | one lookup per length | several searches |
+| insert | copies the path | amortized cheap | Θ(n) shifting |
+
+The sorted vector is a serious competitor for a vocabulary that rarely changes: it is compact and has good locality.
+
 ## 48.11 Practical applications
 
 Autocomplete, routing tables (longest-prefix match), dictionaries in text tools.
 
+An internet router chooses the forwarding entry whose address prefix is the longest match for the destination, a trie query on bits. Spelling correctors walk a trie while tracking edit distance (Chapter 89), so that a whole branch can be abandoned as soon as it is too far from the input. A set of patterns arranged in a trie with extra failure links gives the Aho–Corasick matcher (Chapter 88).
+
 ## 48.12 Alternatives and comparisons
 
 A hash table is simpler for exact lookup. A sorted vector also answers prefix queries by binary search. **Radix trees** merge single-child chains to save nodes; the string chapters later build on related ideas.
+
+| Variant | Idea | Trade |
+|---|---|---|
+| array children | index by character | fast, memory-hungry |
+| alist children | scan a short list | compact, slower for wide nodes |
+| radix tree | merge chains of single children | fewer nodes, edge labels are strings |
+| ternary search tree | children kept as a search tree | compact and ordered |
 
 ## 48.13 Common mistakes
 
@@ -26404,9 +28274,17 @@ A hash table is simpler for exact lookup. A sorted vector also answers prefix qu
 * Leaving dead branches after deletion.
 * Using `char<` order and expecting dictionary collation for natural languages.
 
+* Removing a node that is still a prefix of another word when deleting.
+* Forgetting the empty string, which lives at the root.
+* Taking one "character" to be one user-perceived letter; in Unicode an accented letter may be two code points.
+
 ## 48.14 Macro Verdict
 
-**No macro.**
+| Construct | Verdict |
+|---|---|
+| trie operations | **Functions** on immutable nodes. |
+| a `do-words` iteration macro | **Not yet.** `trie-words` returns a list; a macro would matter for very large results with early exit. |
+| compiling a fixed word list into nested `case` forms | **A real macro opportunity**, for keyword recognition in a lexer: it analyzes its input at expansion time. It needs a client first (Chapter 115). |
 
 ## 48.15 Exercises
 
@@ -26416,11 +28294,17 @@ A hash table is simpler for exact lookup. A sorted vector also answers prefix qu
 
 ## 48.16 Further reading
 
-Fredkin, "Trie memory" (1960). Morrison, "PATRICIA" (1968).
+* Fredkin, "Trie memory," *Communications of the ACM* 3, 1960.
+* Morrison, "PATRICIA: practical algorithm to retrieve information coded in alphanumeric," *Journal of the ACM* 15, 1968.
+* Bentley and Sedgewick, "Fast algorithms for sorting and searching strings," *SODA*, 1997, on ternary search trees.
+* Knuth, *The Art of Computer Programming*, Volume 3, section 6.3.
 
 ## 48.17 Chapter summary
 
-A trie spends one node per distinct prefix and answers prefix questions in time proportional to the prefix.
+* A trie spends one node per **distinct prefix** and lets the characters of the key steer the search.
+* Terminal marks separate stored words from mere prefixes.
+* A count per node answers prefix counting at once, and deletion prunes by the same counts.
+* Lookup time depends on the length of the key, not on the number of keys.
 
 ---
 
@@ -26428,27 +28312,55 @@ A trie spends one node per distinct prefix and answers prefix questions in time 
 
 ## 49.1 Learning objectives
 
-After this chapter you can: maintain a partition under merging; apply union by size and path compression; and prove the height bound.
+After this chapter you can:
+
+* maintain a **partition** of a set under merging;
+* apply **union by size** and **path halving**, and say what each contributes;
+* prove the logarithmic height bound;
+* test a clever structure against a naive labelling.
 
 ## 49.2 Motivation
 
 "Are these two machines connected?" asked while cables keep being added. Searching the network each time repeats work.
 
+The question "connected?" defines an **equivalence relation** (Chapter 5): every machine is connected to itself, connection works both ways, and it chains. Adding a cable can only merge classes, never split them. That one-directional character is what allows a structure far simpler and faster than one that would also have to handle removal.
+
 ## 49.3 Intuition
 
 Clubs that merge. Each member points to someone senior; following the pointers reaches the president, and two members share a club when they reach the same one.
+
+When two clubs merge, nothing requires every member to be told. Only one president needs to start reporting to the other. Members discover the change the next time they follow the chain, and while they are at it they can make a note of a shorter route for next time.
 
 ## 49.4 Formal definitions
 
 A **disjoint-set union** (union-find) maintains a partition of {0, …, n−1} with `find(x)`, returning a representative of x's block, and `union(x, y)`, merging two blocks. Two elements are in one block exactly when their representatives are equal.
 
+The structure is a **forest**: one tree per block, each node holding only a link to its parent, a root being its own parent. It is stored in one vector. The representative is whichever element happens to be the root; clients may compare representatives for equality and should not depend on which element it is.
+
 ## 49.5 Mathematical foundations: union by size
 
 Always hang the smaller tree under the larger. An element's depth grows only when its block is at least doubled, so depth never exceeds ⌊log₂n⌋. ∎
 
+The proof spelled out: consider one element x. Its depth increases by one only when its tree is hung under another, which by the rule happens only when the other is at least as large. So the block containing x at least doubles. A block cannot double more than ⌊log₂n⌋ times. The bound is attained when equal-sized blocks are merged repeatedly, which is how `test-dsu-depth` builds its worst case.
+
 ## 49.6 How it works: path compression
 
 While walking to the root, shorten the path. **Path halving** points every other node at its grandparent. It changes no block, only the shape.
+
+Six elements, after `union(0,1)`, `union(2,3)` and `union(0,2)`:
+
+```text
+ index      0  1  2  3  4  5
+ parent     0  0  0  2  4  5          0 ◄─ 1
+ blocks: {0 1 2 3} {4} {5}            0 ◄─ 2 ◄─ 3
+
+ find(3): parent[3] ← parent[parent[3]] = 0
+ parent     0  0  0  0  4  5          3 now points at the root
+```
+
+The `size` vector reads 4 at index 0 and 2 at index 2. The second figure is stale, left over from when 2 was a root, and is never read again.
+
+Why is the shortcut called halving? Suppose x has ancestors a, b, c, d, e, with e the root. The first step points x at b and moves to b; the second points b at d and moves to d; the third points d at e. The path from x is now x, b, d, e: about half as long. A node skipped over, such as a, keeps its old parent, b, whose path has also become shorter. Repeated searches along the same path flatten it quickly, without any search ever making a second pass.
 
 ## 49.7 Pseudocode
 
@@ -26456,6 +28368,8 @@ While walking to the root, shorten the path. **Path halving** points every other
 find(x):  while parent[x] ≠ x: parent[x] ← parent[parent[x]] ; x ← parent[x]
 union(x, y):  a ← find(x), b ← find(y); if a ≠ b: hang smaller under larger
 ```
+
+The two techniques are independent. Union by size controls how trees are **built**; halving improves them as they are **used**. Unlike full path compression, which needs a second walk or recursion to point every node directly at the root, halving does its work in the single upward pass.
 
 ## 49.8 Common Lisp implementation
 
@@ -26536,21 +28450,47 @@ union(x, y):  a ← find(x), b ← find(y); if a ≠ b: hang smaller under large
                 (* 2 1024))))))
 ```
 
+The whole structure is two vectors and a counter. `dsu-union` calls `find` on both arguments before doing anything, so it links **roots**, never the arguments themselves. It returns true exactly when a merge happened, which is what a client building a spanning tree wants to know. `rotatef` swaps the two local variables so that `a` always names the larger block. `dsu-depth` walks without compressing, so that tests can observe the shape without changing it.
+
+The first test is model-based. The model is a **label vector**: every element carries the name of its block, and merging relabels. It is slow and obviously correct. After each of 20 random unions, all 144 pairs are compared, and so is the block count.
+
+The second test targets one line. If the size comparison is deleted, merging a new singleton with a growing block in this argument order builds a chain; with it, every element is one link from the root. The third builds the deepest trees the rule allows on 1,024 elements, checks the bound of 10, then performs a `find` on each element and checks that the total depth has collapsed to less than 2 per element. That last assertion is what would fail if path halving were removed.
+
 ## 49.9 Correctness
 
 `find` only replaces a parent by a grandparent, an ancestor, so the set of elements under each root is unchanged. `union` links two roots, merging exactly those two sets. ∎
+
+The correctness of the *answers* does not depend on either optimization: any way of choosing which root goes under which, and any replacement of a parent by an ancestor, leaves the partition unchanged. The optimizations affect cost only. This is why each has its own performance-shaped test: no comparison of answers could detect their absence.
 
 ## 49.10 Complexity analysis
 
 With both techniques, m operations on n elements take O(m·α(n)) time, where α is the inverse Ackermann function, at most 4 for any practical n. This is Tarjan's theorem, quoted here and not proved. Union by size alone gives O(log n) per operation.
 
+| Variant | Worst single `find` | m operations on n elements |
+|---|---|---|
+| neither technique | Θ(n) | Θ(m·n) |
+| union by size | Θ(log n) | O(m log n) |
+| both | Θ(log n) | O(m·α(n)) |
+
+The last column shows an amortized bound (Chapter 32): a single operation can still walk a logarithmic path, and in doing so it makes later ones cheaper.
+
 ## 49.11 Practical applications
 
 Kruskal's minimum spanning tree (Chapter 81), connected components, image region labelling, type unification.
 
+Kruskal's algorithm sorts the edges of a weighted graph and accepts an edge exactly when `union` returns true. In image processing, neighbouring pixels of the same colour are merged to label regions. A type inference algorithm merges type variables that must be equal (Chapter 118).
+
 ## 49.12 Alternatives and comparisons
 
 A label array answers queries in O(1) but relabels in O(n) per merge. DSU cannot efficiently **split** blocks; dynamic connectivity with deletions needs different structures.
+
+| Method | query | merge | handles new edges |
+|---|---|---|---|
+| search the graph each time | Θ(V+E) | O(1) | yes |
+| label array | O(1) | Θ(n) | yes |
+| disjoint-set forest | nearly O(1) amortized | nearly O(1) amortized | yes |
+
+The forest says *whether* two elements are connected, not *how*. For a path between them one must keep the edges and search.
 
 ## 49.13 Common mistakes
 
@@ -26558,9 +28498,16 @@ A label array answers queries in O(1) but relabels in O(n) per merge. DSU cannot
 * Reading `size` at a non-root, where it is stale.
 * Comparing parents rather than finds.
 
+* Applying compression to a persistent or shared version of the structure, where mutation by `find` is a surprise: here a *query* writes to memory.
+* Assuming the representative stays the same after further unions.
+* Using `dsu-find` results stored earlier as if they were still roots.
+
 ## 49.14 Macro Verdict
 
-**No macro.**
+| Construct | Verdict |
+|---|---|
+| `dsu-find`, `dsu-union` | **Functions.** A vector walk and a few assignments. |
+| a `do-blocks` iteration form | **Not needed.** Grouping elements by `find` is a short loop with a hash table. |
 
 ## 49.15 Exercises
 
@@ -26570,11 +28517,17 @@ A label array answers queries in O(1) but relabels in O(n) per merge. DSU cannot
 
 ## 49.16 Further reading
 
-Galler and Fisher, "An improved equivalence algorithm" (1964). Tarjan, "Efficiency of a good but not linear set union algorithm" (1975).
+* Galler and Fisher, "An improved equivalence algorithm," *Communications of the ACM* 7, 1964.
+* Tarjan, "Efficiency of a good but not linear set union algorithm," *Journal of the ACM* 22, 1975.
+* Tarjan and van Leeuwen, "Worst-case analysis of set union algorithms," *Journal of the ACM* 31, 1984, which covers halving and other variants.
+* Cormen et al., the chapter on data structures for disjoint sets.
 
 ## 49.17 Chapter summary
 
-Trees of parent links, kept shallow by size and compression, answer connectivity almost in constant time.
+* A partition is a forest of parent links; the root names the block.
+* **Union by size** bounds depth by log₂n, because an element's depth grows only when its block doubles.
+* **Path halving** shortens paths during `find` without changing any block.
+* Together they cost nearly constant amortized time, and they can only be tested through shape, not through answers.
 
 ---
 
@@ -26582,27 +28535,69 @@ Trees of parent links, kept shallow by size and compression, answer connectivity
 
 ## 50.1 Learning objectives
 
-After this chapter you can: answer range queries while elements change; say which algebraic property each structure needs; and search a Fenwick tree by rank.
+After this chapter you can:
+
+* answer range queries while elements change;
+* say which algebraic property each structure needs, and why order of combination matters;
+* build an iterative **segment tree** and a **Fenwick tree**;
+* search a Fenwick tree by cumulative rank.
 
 ## 50.2 Motivation
 
 Prefix sums (Chapter 38) answer queries instantly but cost Θ(n) per update. We want both in O(log n).
 
+The two simple solutions are opposite extremes. Keep only the data: an update is free and a query adds up a whole range. Keep the prefix sums: a query is one subtraction and an update rewrites every later total. When both happen often, both extremes are quadratic over n operations. The answer is to keep **partial totals** of blocks of several sizes, so that any range is made of a few blocks and any element belongs to a few blocks.
+
 ## 50.3 Intuition
 
 A tournament bracket of subtotals: change one score and only the matches above it need recomputing.
+
+In a bracket of eight, the champion's score summary depends on seven matches, but one player's result feeds only three of them: one per round. Changing it costs three recomputations. Asking about players 2 to 7 combines a handful of subtotals that together cover exactly those six.
 
 ## 50.4 Formal definitions
 
 A **monoid** is a set with an associative operation and an identity element. A **segment tree** stores, at each internal node, the combination of its children. A **Fenwick** (binary indexed) tree stores in cell i (from 1) the sum of the block of length `lowbit(i)` ending at i, where lowbit(i) is the value of the lowest 1 bit.
 
+A segment tree for the maximum of 5, 2, 7, 1, stored in a vector with the leaves in the second half:
+
+```text
+              [1]=7                 index:  0   1   2   3   4   5   6   7
+            /       \               value:  ·   7   5   7   5   2   7   1
+        [2]=5       [3]=7
+        /    \      /    \          children of i: 2i and 2i+1
+     [4]=5 [5]=2 [6]=7 [7]=1        element k lives at n + k
+```
+
+Slot 0 is unused and holds the identity. The identity is what an empty range combines to: 0 for sums and for maxima of naturals, the empty string for concatenation.
+
 ## 50.5 Mathematical foundations
 
 In two's complement, `(logand i (- i))` is lowbit(i). Removing low bits one at a time splits [1, i] into at most ⌊log₂i⌋+1 blocks. Differences of prefixes need **inverses**; a segment tree needs only associativity, so it also handles max, gcd or concatenation.
 
+For a Fenwick tree of 8 cells, the blocks are these:
+
+| i | binary | lowbit(i) | cell i covers elements (from 1) |
+|---|---|---|---|
+| 1 | 0001 | 1 | 1 |
+| 2 | 0010 | 2 | 1–2 |
+| 3 | 0011 | 1 | 3 |
+| 4 | 0100 | 4 | 1–4 |
+| 5 | 0101 | 1 | 5 |
+| 6 | 0110 | 2 | 5–6 |
+| 7 | 0111 | 1 | 7 |
+| 8 | 1000 | 8 | 1–8 |
+
+The prefix of length 7 is cell 7 + cell 6 + cell 4, obtained by stripping one low bit at a time: 7, 6, 4, 0.
+
+Why do the stripped blocks partition the prefix? Write i in binary. The cell i covers the lowbit(i) elements ending at i, that is, the interval (i − lowbit(i), i]. The next cell visited is i − lowbit(i), whose interval ends exactly where the previous one began. The chain of intervals therefore tiles (0, i] without gaps or overlaps, and each step removes one 1 bit from the index, so there are as many steps as 1 bits: at most ⌊log₂i⌋ + 1.
+
+The segment tree's bound has a similar shape: at each level the query takes at most one node at its left end and one at its right end, so at most two per level.
+
 ## 50.6 How it works
 
 The iterative segment tree puts the n leaves at positions n…2n−1. A query walks both ends upward, collecting whole nodes. Because the operation may not commute, pieces from the left and right ends are accumulated **separately**.
+
+In the maximum tree above, query [1, 3), the elements 2 and 7. The ends start at positions 5 and 7. The left end is odd, so node 5 (value 2) is taken and the end moves to 6; the right end is odd, so it steps back to 6 (value 7) and that is taken. Halving both gives 3 and 3: the ends have met, and the answer is max(2, 7) = 7.
 
 ## 50.7 Pseudocode
 
@@ -26614,6 +28609,8 @@ query(l, r):  A ← e ; B ← e ; l += n ; r += n
     l ← l/2 ; r ← r/2
   return A·B
 ```
+
+The loop climbs one level per iteration, so it runs about log₂n times and takes at most two nodes per level. It works for **any** n, not just powers of two. When n is not a power of two, some internal nodes combine elements that are not adjacent in the original order, but a query never picks one of those, and the test checks every n from 0 to 13 with a non-commutative operation to confirm that.
 
 ## 50.8 Common Lisp implementation
 
@@ -26694,6 +28691,12 @@ prefix sum reaches TARGET, or the length if none does."
     position))
 ```
 
+`make-segtree` places the values in the leaves and fills the internal nodes from the highest index down, so both children exist when a parent is computed. `segtree-set` writes a leaf and recombines on the way to the root. The operation and identity are stored in the structure, so one implementation serves sum, maximum, gcd and concatenation.
+
+The Fenwick functions are only a few lines each. `fenwick-add` climbs to every cell whose block contains the element, adding the low bit each time; `fenwick-prefix` descends by removing it. `fenwick-search` is a binary search on the structure itself: it tries block sizes from the largest power of two downwards, and takes a block whenever the running total stays below the target.
+
+Loaded with 3 1 4 1 5 9 2 6, the cells are 3 4 4 9 5 14 2 31. The prefix of the first seven elements is 2 + 14 + 9 = 25, and the search for 10 returns index 4, the element at which the running total 3, 4, 8, 9, 14 first reaches 10.
+
 ### Tests
 
 ```lisp
@@ -26738,9 +28741,15 @@ prefix sum reaches TARGET, or the length if none does."
                                  n)))))))))
 ```
 
+The segment tree is tested with **string concatenation**, which is associative and not commutative. With a sum, combining the left and right pieces in the wrong order would go unnoticed; with strings it produces a visibly wrong word. All ranges are compared with `reduce` over a model vector after every random update.
+
+The Fenwick test keeps a model vector too, converts "set element i to a new value" into the difference that `fenwick-add` expects, and compares all prefixes and one rank search after each step. Elements are kept non-negative, the precondition of the search.
+
 ## 50.9 Correctness
 
 **Segment query:** at each level, an odd l is a right child whose parent covers elements before the range, so the node is taken alone and l moves past it; symmetrically for r. `left` grows rightwards and `right` leftwards, preserving element order. **Fenwick prefix:** the blocks visited are disjoint and cover [1, end]. ∎
+
+**Fenwick update** must change exactly the cells whose blocks contain the element. Starting at i = index + 1, adding lowbit(i) gives the next larger block that covers i, and every covering block is reached this way. **Search** maintains the invariant that the first `position` elements sum to less than the target, with `remaining` the shortfall; it relies on non-negative elements, which make prefix sums non-decreasing.
 
 ## 50.10 Complexity analysis
 
@@ -26749,13 +28758,31 @@ prefix sum reaches TARGET, or the length if none does."
 | Segment tree | Θ(n) | O(log n) | O(log n) | 2n |
 | Fenwick | O(n log n) by repeated add | O(log n) | O(log n) | n+1 |
 
+| Structure | build | point update | range query |
+|---|---|---|---|
+| plain array | Θ(n) | O(1) | Θ(n) |
+| prefix sums | Θ(n) | Θ(n) | O(1) |
+| segment tree | Θ(n) | O(log n) | O(log n) |
+| Fenwick tree | O(n log n) by n additions | O(log n) | O(log n) |
+
+A Fenwick tree can also be built in Θ(n) by adding each cell's total into the next covering cell once; this code keeps the simpler method.
+
 ## 50.11 Practical applications
 
 Live leaderboards, order statistics over changing frequencies, range minima.
 
+A leaderboard keeps a count per score in a Fenwick tree: "how many players are at or below this score?" is a prefix query, and "what is the median score?" is a search by rank. Arithmetic coders use the same structure to keep symbol frequencies that change as the text is read (Chapter 91).
+
 ## 50.12 Alternatives and comparisons
 
 Fenwick is smaller and shorter; segment trees are more general and support **lazy propagation** for range updates (not covered). For static idempotent queries such as minimum, a sparse table answers in O(1).
+
+| Need | Choose |
+|---|---|
+| no updates | prefix sums or a sparse table |
+| point updates, invertible operation | Fenwick tree |
+| point updates, any associative operation | segment tree |
+| updates to whole ranges | segment tree with lazy propagation |
 
 ## 50.13 Common mistakes
 
@@ -26763,9 +28790,17 @@ Fenwick is smaller and shorter; segment trees are more general and support **laz
 * Mixing 0-based and 1-based Fenwick indices.
 * Passing a new value to `fenwick-add`, which expects a difference.
 
+* Using the wrong identity, such as 0 for a minimum, which then wins every comparison.
+* Calling `fenwick-search` on data with negative elements, where the answer is meaningless.
+* Computing a range in a Fenwick tree for an operation without inverses, such as maximum.
+
 ## 50.14 Macro Verdict
 
-**No macro.** The operation and identity are arguments.
+| Construct | Verdict |
+|---|---|
+| both structures | **Functions**, with the operation and identity as arguments. |
+| a macro generating a segment tree specialized to `+` | **Not without measurement.** It would remove a `funcall` per node at the price of one copy of the code per operation. |
+| a `define-monoid` form | **Rejected.** Two arguments, a function and a value, say it already. |
 
 ## 50.15 Exercises
 
@@ -26775,11 +28810,16 @@ Fenwick is smaller and shorter; segment trees are more general and support **laz
 
 ## 50.16 Further reading
 
-Fenwick, "A new data structure for cumulative frequency tables" (1994). Bentley, "Algorithms for Klee's rectangle problems" (1977).
+* Fenwick, "A new data structure for cumulative frequency tables," *Software: Practice and Experience* 24, 1994.
+* Bentley, "Algorithms for Klee's rectangle problems," unpublished notes, Carnegie Mellon University, 1977.
+* de Berg, Cheong, van Kreveld and Overmars, *Computational Geometry*, on segment trees in their geometric setting.
 
 ## 50.17 Chapter summary
 
-Store combined blocks, and updates and queries each touch a logarithmic number of them.
+* Keep **combined blocks** so that any update touches, and any query uses, a logarithmic number of them.
+* A segment tree needs only associativity and an identity; keep left and right pieces apart for non-commutative operations.
+* A Fenwick tree is smaller, uses the binary form of the index, and needs inverses for ranges.
+* Test with a non-commutative operation: it exposes ordering mistakes that sums hide.
 
 ---
 
@@ -26787,27 +28827,52 @@ Store combined blocks, and updates and queries each touch a logarithmic number o
 
 ## 51.1 Learning objectives
 
-After this chapter you can: build an ordered set from layered linked lists; explain the role of randomness; and compare it with balanced trees.
+After this chapter you can:
+
+* build an ordered set from **layered** linked lists;
+* explain the role of randomness and what the expectation is taken over;
+* search, insert and delete by splicing;
+* compare skip lists with balanced trees.
 
 ## 51.2 Motivation
 
 Balanced trees need careful restructuring. A skip list gets logarithmic expected time with nothing but list splicing.
 
+A sorted linked list inserts beautifully, two pointer assignments, and searches terribly, one node at a time. Binary search is impossible because there is no way to jump to the middle. A skip list adds the jumps: extra links that skip over many nodes. Arranging them perfectly, every second node at level 2, every fourth at level 3, would work until the first insertion spoiled the pattern. Choosing levels at **random** gets the same proportions on average and never needs rearranging.
+
 ## 51.3 Intuition
 
 A train line with local and express services. Ride the express as far as possible, then drop to a slower line.
+
+On a line with express services, no one plans a journey in detail. The rule is local: stay on the fast train while the next stop is not past your destination, otherwise change down. The same two-way decision, move right or move down, is the whole search.
 
 ## 51.4 Formal definitions
 
 A **skip list** is a sorted linked list in which each node also appears in some higher lists. A node's **level** is chosen at random on insertion: level k with probability 2^−k (capped).
 
+Four keys, of which 9 drew level 1, 3 and 12 drew level 2, and 7 drew level 3:
+
+```text
+ level 3   head ──────────────► 7 ───────────────────► nil
+ level 2   head ────► 3 ──────► 7 ─────────► 12 ─────► nil
+ level 1   head ────► 3 ──────► 7 ──► 9 ───► 12 ─────► nil
+```
+
+Each node is one object with a vector of successors, one per level, not a separate copy on each line.
+
 ## 51.5 Mathematical foundations
 
 About n/2^{k−1} nodes reach level k, so the top occupied level is about log₂n. Followed backwards, a search path climbs with probability ½ at each step, so climbing each level takes 2 steps in expectation: O(log n) in all. This expectation is over **our coin tosses**, for every sequence of operations (Chapter 33).
 
+With probability one half per step, levels thin out geometrically. A run of 4,000 insertions in the test's generator gave these numbers of nodes at levels 1 to 6: 4,000, 1,957, 985, 497, 243 and 118. The expected number of pointers per node is 1 + ½ + ¼ + … = 2, the same as a binary tree.
+
+The claim of two steps per level comes from looking at the search path **backwards**, from the node found to the head. At each node the reversed path either goes up, if the node has a higher level, which by the coin tossing happens with probability ½, or goes left, with probability ½. The number of steps needed to go up one level is then the number of tosses until the first success, whose expectation is 2 (Chapter 33). The same coins that built the list are being read in reverse order, which is legitimate because each node's level is independent of all the others. Above level log₂n only about one node is expected to remain, so the few extra levels add a constant.
+
 ## 51.6 How it works
 
 Search from the top-left. Move right while the next key is smaller, else move down. Remember the last node on each level: those are the links to change.
+
+To find 9 in the picture: at level 3 move to 7; the next is nil, so drop. At level 2 the next is 12, which is past 9, so drop. At level 1 the next is 9: found. The nodes where the walk dropped down, 7, 7 and 7, are the **predecessors**. To insert 8 with level 2, splice it after 7 on the two lowest levels; nothing else changes.
 
 ## 51.7 Pseudocode
 
@@ -26817,6 +28882,8 @@ predecessors(key):  x ← head
     while next(x, level) < key: x ← next(x, level)
     update[level] ← x
 ```
+
+Search, insertion and deletion all start by computing the same `update` vector, and differ only in what they then do with it. This is what makes skip lists short to write: one loop finds the places, and the change is a few assignments per level.
 
 ## 51.8 Common Lisp implementation
 
@@ -26929,21 +28996,47 @@ predecessors(key):  x ← head
     (check (not (skip-valid-p s)))))
 ```
 
+The head is a node of the maximum height whose key is never examined, since comparisons are always made with the key of the **next** node. It is a sentinel in the sense of Chapter 39. `nil` in a link means the end of that level.
+
+`random-level` flips a coin until it fails or reaches the cap of 16. The generator is stored in the structure, so a test can reproduce a particular shape exactly, and no other code's use of randomness disturbs it.
+
+In `skip-insert`, each level needs two assignments in one order: the new node takes over the predecessor's successor, and then the predecessor points at the new node. The `setf` pairs run sequentially, so writing them in this order is enough. A key already present is detected first, so it is neither duplicated nor given a new level.
+
+`skip-valid-p` states the structural invariant in full: level 0 is strictly increasing, and level i lists **exactly** those nodes whose vector is longer than i, in the same order. "Sorted at every level" would not be enough, since a node missing from one level leaves all levels sorted.
+
+The tests combine the model harness with a statistical check. The counts at levels 2 and 3 of a 4,000-element list must fall near a half and a quarter; the seed is fixed, so the check is deterministic. Then one node is unlinked from a single express level, and the validator is required to notice.
+
 ## 51.9 Correctness
 
 Every level is a sorted sublist of the one below. Insertion splices a node into levels 0…k−1 directly after its predecessors, preserving this; deletion removes it from all of its levels. A search only moves past smaller keys, so it cannot skip the target. ∎
+
+The **shape** is independent of the history of operations: the level of a node is drawn once, without looking at any key, so a list built by many insertions and deletions looks statistically like one built from the surviving keys alone. A sorted insertion order, fatal to the plain search tree, makes no difference here.
 
 ## 51.10 Complexity analysis
 
 Expected O(log n) search, insert and delete; worst case O(n). Expected pointers per node: 2. With a cap of 16 levels the logarithmic behaviour degrades well beyond about 2¹⁶ elements.
 
+| | Skip list | AVL or red-black tree |
+|---|---|---|
+| search, insert, delete | expected O(log n) | worst-case O(log n) |
+| depends on chance | yes | no |
+| depends on input order | no | no |
+| restructuring | splicing only | rotations and recolouring |
+| ordered traversal | follow level 0 | tree traversal |
+
+The cap of 16 levels sets the scale the code is designed for. Beyond about 65,000 elements the top level grows crowded; a larger cap costs only a longer head vector.
+
 ## 51.11 Practical applications
 
 In-memory ordered indexes, including in some databases; concurrent ordered maps, since updates are local.
 
+Range queries are natural: find the start, then walk level 0. That makes skip lists a good fit for in-memory write buffers that must later be written out in key order, a role they play in several log-structured storage engines.
+
 ## 51.12 Alternatives and comparisons
 
 Balanced trees (Chapters 45, 46) give worst-case bounds. Skip lists are simpler to write and to make concurrent.
+
+Concurrency is the other argument. An insertion changes only a few links near one place, whereas a tree rotation moves whole subtrees, so fine-grained and lock-free versions of skip lists are considerably easier to design than lock-free balanced trees.
 
 ## 51.13 Common mistakes
 
@@ -26951,9 +29044,16 @@ Balanced trees (Chapters 45, 46) give worst-case bounds. Skip lists are simpler 
 * Using an input-dependent "random" level, which an adversary can exploit.
 * Forgetting to splice on every level of the node.
 
+* Choosing levels from a property of the key, such as its low bits.
+* Updating levels in an order that leaves a node reachable above but not below, in a concurrent setting.
+* Expecting the same shape from different seeds, or writing tests that depend on it.
+
 ## 51.14 Macro Verdict
 
-**No macro.**
+| Construct | Verdict |
+|---|---|
+| skip list operations | **Functions**, sharing the predecessor search. |
+| a `do-levels` macro for the splicing loops | **Rejected.** `dotimes` over the node's level says the same thing. |
 
 ## 51.15 Exercises
 
@@ -26963,11 +29063,16 @@ Balanced trees (Chapters 45, 46) give worst-case bounds. Skip lists are simpler 
 
 ## 51.16 Further reading
 
-Pugh, "Skip lists: a probabilistic alternative to balanced trees" (1990).
+* Pugh, "Skip lists: a probabilistic alternative to balanced trees," *Communications of the ACM* 33, 1990.
+* Seidel and Aragon, "Randomized search trees," *Algorithmica* 16, 1996, on treaps, the randomized tree counterpart.
+* Herlihy and Shavit, *The Art of Multiprocessor Programming*, on concurrent skip lists.
 
 ## 51.17 Chapter summary
 
-Random express lanes give expected logarithmic search with only list operations.
+* Extra **express levels** turn a sorted linked list into a logarithmic search structure.
+* Levels are chosen by coin tosses, so the expectation is over our own randomness, not over the input.
+* All updates are local splices guided by one predecessor vector.
+* The validator must require exact membership on every level, not merely sortedness.
 
 ---
 
@@ -26975,27 +29080,56 @@ Random express lanes give expected logarithmic search with only list operations.
 
 ## 52.1 Learning objectives
 
-After this chapter you can: define directed and undirected graphs; store one as an edge list, adjacency lists or a matrix; convert between them; and choose by the operations you need.
+After this chapter you can:
+
+* define directed and undirected graphs and the notion of **degree**;
+* store a graph as an edge list, adjacency lists or a matrix, and convert between them;
+* reverse the edges of a digraph in linear time;
+* choose a representation from the operations an algorithm needs.
 
 ## 52.2 Motivation
 
 Roads, links, dependencies and friendships are all graphs. The representation fixes the cost of every algorithm in Part VII.
 
+A graph is what remains of many problems once the irrelevant detail is removed: a set of things and a relation between pairs of them (Chapter 5). Whether the things are cities, web pages, variables of a program or courses with prerequisites, "can I get from here to there?" is the same question, answered by the same algorithm. This chapter is only about **holding** a graph; Part VII is about what to do with it.
+
 ## 52.3 Intuition
 
 The same map can be a list of roads, a signpost at each town, or a table with a row and column per town.
+
+Each of the three forms makes a different question easy. From the list of roads it is easy to say how many roads there are, or to sort them by length. From the signpost it is easy to say where one can go next. From the table it is easy to say whether two particular towns are joined directly.
 
 ## 52.4 Formal definitions
 
 A **directed graph** G = (V, E) has vertices V and edges E ⊆ V×V. In an **undirected** graph edges are unordered pairs. Here V = {0, …, n−1} and there are no parallel edges or self-loops. The **degree** of a vertex is the number of edges at it (in a digraph, **out-degree** and **in-degree**).
 
+Take four vertices with the edges {0,1}, {0,2}, {1,2} and {2,3}:
+
+```mermaid
+graph LR
+    0 --- 1
+    0 --- 2
+    1 --- 2
+    2 --- 3
+```
+
+As adjacency lists: 0 → (1 2), 1 → (0 2), 2 → (0 1 3), 3 → (2). The degrees are 2, 2, 3 and 1. A **path** is a sequence of vertices joined by consecutive edges; a graph is **connected** if every pair has a path; a **cycle** returns to its start without repeating an edge.
+
 ## 52.5 Mathematical foundations
 
 **Handshake lemma:** in an undirected graph the degrees sum to 2|E|, since each edge is counted at both ends. A simple graph has at most n(n−1)/2 edges. It is **sparse** when |E| is far below that and **dense** when comparable.
 
+In the example the degrees sum to 8, twice the 4 edges. The directed version of the lemma says that the in-degrees and the out-degrees each sum to |E|. For scale: with a million vertices a matrix has 10¹² bits, about 125 gigabytes, while a road-like network with a few million edges fits comfortably in adjacency lists.
+
+The handshake lemma is proved by counting in two ways. Count the pairs (v, e) where e is an edge at v. Grouped by vertex there are Σ deg(v) of them; grouped by edge there are 2|E|, since every edge has two ends. The same argument applied to a digraph, grouping by tail and then by head, gives the two directed identities.
+
+Counting also says when the matrix is the smaller representation. A bit matrix takes n² bits. Adjacency lists take a cons of 16 bytes (Chapter 13), 128 bits, per directed edge on the system measured there, plus one vector slot per vertex. So the matrix is smaller once the number of directed edges exceeds roughly n²/128, well before the graph would usually be called dense.
+
 ## 52.6 How it works
 
 Adjacency lists give each vertex its neighbours. A matrix holds a bit for every ordered pair.
+
+The vertices are the integers 0 … n−1 so that they can index a vector directly. An application with names keeps a hash table from name to number and a vector from number to name, and does its graph work on numbers. In the matrix of an undirected graph each edge appears twice, mirrored across the diagonal; the diagonal is zero because self-loops are excluded.
 
 ## 52.7 Pseudocode
 
@@ -27004,6 +29138,8 @@ lists-from-edges(n, E):
   A ← n empty lists
   for (u,v) in E: add v to A[u] ; if undirected: add u to A[v]
 ```
+
+The conversion from edges to lists visits every edge once and does a constant number of insertions for it, so it is Θ(V + E) if duplicates cannot occur. Removing duplicates is the extra work: by scanning the list, as here, or by sorting each list afterwards, or with a set per vertex.
 
 ## 52.8 Common Lisp implementation
 
@@ -27083,9 +29219,17 @@ lists-from-edges(n, E):
   (check (equal (gr-edges (gr-from-edges 3 '((2 0) (0 2) (1 0)))) '((0 1) (0 2)))))
 ```
 
+`gr-from-edges` asserts that both endpoints are in range and distinct, uses `pushnew` so that a repeated edge is stored once, and sorts every list at the end. The sorting gives each graph a **canonical form**: two inputs describing the same graph yield `equalp` structures, which is what makes the tests so simple.
+
+`gr-edges` reports each undirected edge once, with the smaller endpoint first. `gr-matrix` uses `:element-type 'bit`, so the implementation can pack the table tightly. `gr-transpose` visits sources from high to low and pushes each onto its targets' lists, which come out already sorted.
+
+The test is built from **round trips and laws** and needs no hand-written expected graphs. Lists → edges → lists is the identity; lists → matrix → lists is the identity; every input edge appears in the matrix. For digraphs, transposing twice gives the original, and the transpose equals the graph built from the reversed edges, an independent route to the same answer. For undirected graphs, the transpose changes nothing and the handshake lemma holds. Random graphs on 0 to 8 vertices include the empty graph, the single vertex, and many duplicate edges.
+
 ## 52.9 Correctness
 
 `gr-transpose` visits sources from high to low and pushes, so each result list ends up increasing. Every edge (u, v) contributes exactly one entry u to list v. ∎
+
+The round trips show that the three representations carry the **same information**: each conversion can be undone. A conversion that dropped an edge, added one or lost its direction would break at least one of these identities on random input.
 
 ## 52.10 Complexity analysis
 
@@ -27097,13 +29241,33 @@ lists-from-edges(n, E):
 
 `gr-from-edges` uses `pushnew`, which scans; building costs O(Σ deg²) plus sorting.
 
+| Operation | Edge list | Adjacency lists | Matrix |
+|---|---|---|---|
+| add an edge | O(1) | O(deg) to avoid duplicates | O(1) |
+| visit all edges | Θ(E) | Θ(V+E) | Θ(V²) |
+| reverse all edges | Θ(E) | Θ(V+E) | Θ(V²) |
+
+Most graph traversals visit all neighbours of each vertex once, which is Θ(V+E) with lists and Θ(V²) with a matrix. For sparse graphs that difference decides what is feasible.
+
 ## 52.11 Practical applications
 
 Dependency resolution, routing, recommendation, program analysis.
 
+Build tools order compilation by the dependency graph, and a cycle there is an error (Chapter 79). Compilers analyze control-flow and call graphs. A garbage collector traverses the graph of objects reachable from the program's variables (Chapter 120).
+
 ## 52.12 Alternatives and comparisons
 
 Compressed sparse row stores all neighbour lists in one vector with offsets: compact and cache-friendly (Chapter 36), but costly to modify. A hash table per vertex gives fast edge tests on sparse graphs.
+
+| Situation | Reasonable choice |
+|---|---|
+| sorting edges by weight (Kruskal) | edge list |
+| traversals on sparse graphs | adjacency lists |
+| dense graph, frequent edge tests | bit matrix |
+| large static graph | compressed sparse row |
+| graph too large to store | an *implicit* graph: a function from a vertex to its neighbours |
+
+The last row is common in search problems, where the vertices are states of a puzzle and are generated only when reached (Chapter 142).
 
 ## 52.13 Common mistakes
 
@@ -27111,9 +29275,17 @@ Compressed sparse row stores all neighbour lists in one vector with offsets: com
 * A matrix for a huge sparse graph.
 * Assuming vertex names are small integers without a mapping step.
 
+* Using `eql` where vertex names are strings or lists.
+* Counting each undirected edge twice when computing totals from adjacency lists.
+* Writing an algorithm that assumes a connected graph and forgetting isolated vertices.
+
 ## 52.14 Macro Verdict
 
-**No macro.**
+| Construct | Verdict |
+|---|---|
+| conversions | **Functions** from one representation to another. |
+| a `do-edges` macro | **A reasonable addition** once Part VII has many clients, since it would bind two caller-named variables over a body. |
+| a graph literal such as `(graph (a -> b c))` | **Not yet.** A function over a list of edges serves tests and programs alike. |
 
 ## 52.15 Exercises
 
@@ -27123,11 +29295,16 @@ Compressed sparse row stores all neighbour lists in one vector with offsets: com
 
 ## 52.16 Further reading
 
-Cormen et al., chapter on elementary graph algorithms. Diestel, *Graph Theory*.
+* Cormen et al., the chapter on elementary graph algorithms.
+* Diestel, *Graph Theory*, for the mathematical side.
+* Sedgewick and Wayne, *Algorithms*, the chapters on graphs, with many worked representations.
 
 ## 52.17 Chapter summary
 
-Lists for sparse graphs, matrices for dense graphs or constant-time edge tests.
+* A graph is a set of vertices and a set of edges, directed or not.
+* **Adjacency lists** suit sparse graphs and traversals; **matrices** suit dense graphs and constant-time edge tests.
+* A canonical form and round-trip laws make conversions easy to test without expected outputs.
+* The representation fixes the cost of every graph algorithm built on it.
 
 ---
 
@@ -27135,21 +29312,42 @@ Lists for sparse graphs, matrices for dense graphs or constant-time edge tests.
 
 ## 53.1 Learning objectives
 
-After this chapter you can: trade exactness for memory; state which way each structure errs; and use Bloom filters, Count-Min and HyperLogLog.
+After this chapter you can:
+
+* trade **exactness for memory** deliberately;
+* state which way each structure errs, and which answers are certain;
+* use Bloom filters, Count-Min sketches and HyperLogLog;
+* merge summaries computed separately.
 
 ## 53.2 Motivation
 
 Has this URL been seen? How often? How many different visitors were there? Exact answers need memory proportional to the number of distinct items. Often an approximate answer in a few kilobytes is enough.
 
+The setting is often a **stream**: items arrive faster than they could be stored, or are too many to store at all, and each may be examined once. What can still be said? Surprisingly much, if an error of a few percent is acceptable and its direction is known. A structure that is sometimes wrong in a harmless direction can be placed in front of an exact but expensive one and save most of the work.
+
 ## 53.3 Intuition
 
 A guest book that records only which of a few boxes each name ticks. An unticked box proves a stranger; all boxes ticked proves little.
+
+The guest book shows why the errors are lopsided. A name ticks the same boxes every time, so a guest who signed will always find all their boxes ticked. A stranger's boxes may *happen* to be ticked by other people's names. The fuller the book, the more often that happens.
 
 ## 53.4 Formal definitions
 
 * **Bloom filter:** m bits and k hash functions. Adding sets k bits; a query says "maybe" if all k are set. **No false negatives**; false positives happen.
 * **Count-Min sketch:** d rows of w counters. An estimate is the minimum over rows. For non-negative updates it **never underestimates**.
 * **HyperLogLog:** m registers, each the largest "number of leading zeros plus one" seen among hashes routed to it. It estimates the number of **distinct** items.
+
+A small Bloom filter with m = 12 and k = 2, with hash positions chosen for illustration:
+
+```text
+ add "ann" → bits 1, 7        0 1 0 0 0 0 0 1 0 0 0 0
+ add "bob" → bits 4, 7        0 1 0 0 1 0 0 1 0 0 0 0
+
+ query "cat" → bits 2, 4      bit 2 is 0: certainly absent
+ query "dan" → bits 1, 4      both 1: "maybe", a false positive
+```
+
+The same "hash several times" idea underlies Count-Min, with counters in place of bits, and HyperLogLog uses a single hash and remembers extremes.
 
 ## 53.5 Mathematical foundations
 
@@ -27159,9 +29357,19 @@ In Count-Min with N total updates, one row overestimates by expected at most N/w
 
 HyperLogLog's relative standard error is about 1.04/√m (Flajolet et al., quoted).
 
+For m = 9,600 bits, n = 1,000 items and k = 7 the Bloom formula predicts a false-positive rate of 0.0100, about one in a hundred, using less than 10 bits per item whatever the items are.
+
+The HyperLogLog idea can be seen from coin tosses. Among random bit strings, about one in 2^r begins with at least r − 1 zeros followed by a one. Having seen a longest such run of rank r therefore suggests about 2^r distinct strings. One such observation is extremely noisy, so the hash space is divided into m registers and their results are combined by a harmonic mean, which damps the outliers.
+
+The two bounds are derived as follows. An insertion sets k bits, each missing a given bit with probability 1 − 1/m, assuming independent uniform hashes. After n insertions the bit is still 0 with probability (1 − 1/m)^{kn} ≈ e^{−kn/m}. A false positive needs all k probed bits to be set, giving (1 − e^{−kn/m})^k; treating the k bits as independent is an approximation, very close for large m.
+
+For Count-Min, take one row and one item x. The excess of x's counter is the total count of **other** items that hash there. Each contributes with probability 1/w, so the expected excess is at most N/w. The excess is never negative, so Markov's inequality applies: it exceeds e·N/w with probability at most 1/e. The estimate is too large by that much only if every one of the d independent rows is.
+
 ## 53.6 How it works
 
 All three hash the item and keep a tiny summary. All three **merge**: OR the bits, add the counters, or take the maximum of the registers.
+
+**Mergeability** is what makes these structures useful in distributed systems: each machine summarizes its own data, sends a few kilobytes, and the combination is exactly the summary that a single machine would have computed from all the data. Both sides must use the same sizes and hash functions.
 
 ## 53.7 Pseudocode
 
@@ -27170,6 +29378,8 @@ bloom-add(x):  for i < k: bits[h_i(x)] ← 1
 cm-add(x):     for i < d: rows[i][h_i(x)] += 1
 hll-add(x):    h ← hash(x) ; j ← first p bits ; r[j] ← max(r[j], rank of the rest)
 ```
+
+Note what none of the three pseudocode operations does: it never stores x. The memory is fixed when the structure is created. The structures can therefore not be asked to list their contents.
 
 ## 53.8 Common Lisp implementation
 
@@ -27235,6 +29445,12 @@ Items are non-negative integers. We use our own 64-bit mixing function (the Spli
         raw)))
 ```
 
+`mix64` scrambles the input with shifts, exclusive-ors and multiplications, truncated to 64 bits with `ldb` since Lisp integers do not overflow. The `seed` gives a different function for each i, which is how k or d hash functions are obtained from one.
+
+`bloom-maybe-p` is named for what it can promise. `cm-add` accepts a count, and `cm-estimate` takes the minimum over the rows: every row overestimates or is exact, so the smallest is the best.
+
+In `hll-add` the top p bits choose a register and the remaining bits supply the rank, the position of the first one. `hll-estimate` includes the two standard ingredients of the published algorithm: the bias-correction constant α, and **linear counting** for small cardinalities, where the number of still-empty registers is a better measure than the raw formula.
+
 ### Tests
 
 Guarantees are asserted exactly. The statistical behaviour is checked with a loose tolerance on fixed inputs: it shows the code behaves as predicted there, not that the bounds hold in general.
@@ -27280,21 +29496,45 @@ Guarantees are asserted exactly. The statistical behaviour is checked with a loo
     (check (equalp (map 'vector #'max a b) both))))
 ```
 
+On these fixed inputs the Bloom filter's observed false-positive rate over 100,000 absent items is 0.0094, against the predicted 0.0100. HyperLogLog with 1,024 registers estimates 100,000 distinct items as about 103,200, an error of 3.2%, close to its standard error of 3.3%. Adding every item a second time changes nothing, which is the defining property of counting *distinct* items.
+
+The first assertion in each of the first two tests is of a different kind from the second. "No false negatives" and "never underestimates" are theorems, and a single failure would be a bug. The tolerances are expectations, and a different hash or input could miss them without anything being wrong.
+
 ## 53.9 Correctness
 
 **Bloom:** bits are only ever set, so the k bits of an added item remain set. **Count-Min:** each counter an item touches includes all its own additions plus non-negative others; so does their minimum. **HyperLogLog merge:** a maximum over a union is the maximum of the two maxima. ∎
+
+The one-sidedness is the design's central property and follows from **monotonicity**: bits only go from 0 to 1, counters only increase, registers only grow. No later operation can erase the evidence left by an earlier one. That is also why deletion is impossible in the plain forms.
 
 ## 53.10 Complexity analysis
 
 Add and query take O(k), O(d) and O(1) hash evaluations. Memory: m bits, d·w counters, m small registers, independent of the number of items.
 
+| Structure | Memory | Error | Direction |
+|---|---|---|---|
+| Bloom filter | m bits | rate (1−e^{−kn/m})^k | false positives only |
+| Count-Min | d·w counters | at most eN/w with probability 1 − e^{−d} | overestimates only |
+| HyperLogLog | m small registers | about 1.04/√m relative | either way |
+
+An exact set of n arbitrary items needs memory proportional to n and to the size of the items.
+
 ## 53.11 Practical applications
 
 Skipping disk reads for absent keys, heavy-hitter detection, counting distinct visitors.
 
+A storage engine keeps a Bloom filter for each file on disk: a "no" answer skips the read entirely, and a "maybe" costs one read that may find nothing. Network monitors use Count-Min to find the flows that carry most traffic, and analytics systems use HyperLogLog for distinct counts that can be combined across days.
+
 ## 53.12 Alternatives and comparisons
 
 Hash sets are exact and larger. **Counting** Bloom filters and cuckoo filters support deletion.
+
+| Need | Exact structure | Sketch |
+|---|---|---|
+| membership | hash set | Bloom filter, cuckoo filter |
+| frequency | hash table of counts | Count-Min |
+| distinct count | hash set | HyperLogLog |
+
+If the number of distinct items is small enough to store, use the exact structure.
 
 ## 53.13 Common mistakes
 
@@ -27303,9 +29543,17 @@ Hash sets are exact and larger. **Counting** Bloom filters and cuckoo filters su
 * Merging sketches built with different sizes or hashes.
 * Using a fixed public hash where an adversary chooses the items.
 
+* Sizing a Bloom filter for the expected n and then adding ten times as many, after which nearly every query answers "maybe".
+* Reading a Count-Min estimate of a rare item as accurate: the error is relative to the **total** count N, not to the item's own.
+* Adding HyperLogLog estimates from two sets instead of merging registers, which counts shared items twice.
+
 ## 53.14 Macro Verdict
 
-**No macro.**
+| Construct | Verdict |
+|---|---|
+| the three sketches | **Functions** over arrays. |
+| a macro unrolling k hash computations | **Not without measurement**, and only if k is a compile-time constant. |
+| a `define-sketch` form | **Rejected.** The three differ in exactly their logic. |
 
 ## 53.15 Exercises
 
@@ -27315,11 +29563,17 @@ Hash sets are exact and larger. **Counting** Bloom filters and cuckoo filters su
 
 ## 53.16 Further reading
 
-Bloom, "Space/time trade-offs in hash coding with allowable errors" (1970). Cormode and Muthukrishnan, "An improved data stream summary" (2005). Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog" (2007).
+* Bloom, "Space/time trade-offs in hash coding with allowable errors," *Communications of the ACM* 13, 1970.
+* Cormode and Muthukrishnan, "An improved data stream summary: the count-min sketch and its applications," *Journal of Algorithms* 55, 2005.
+* Flajolet, Fusy, Gandouet and Meunier, "HyperLogLog: the analysis of a near-optimal cardinality estimation algorithm," *Analysis of Algorithms*, 2007.
+* Fan, Andersen, Kaminsky and Mitzenmacher, "Cuckoo filter: practically better than Bloom," *CoNEXT*, 2014.
 
 ## 53.17 Chapter summary
 
-Know the direction of each error. Small fixed memory, mergeable summaries, and approximate answers.
+* A sketch keeps a **fixed-size summary** and never stores the items.
+* Know the **direction** of each error: Bloom "no" is certain, Count-Min never underestimates, HyperLogLog errs both ways.
+* Monotone updates give the one-sided guarantees and rule out deletion.
+* All three **merge**, so they can be computed in parts.
 
 ---
 
@@ -27327,27 +29581,58 @@ Know the direction of each error. Small fixed memory, mergeable summaries, and a
 
 ## 54.1 Learning objectives
 
-After this chapter you can: explain persistence by path copying; build a hash array mapped trie; and say when persistence breaks an amortized bound.
+After this chapter you can:
+
+* explain **persistence** by path copying;
+* build a **hash array mapped trie** with bitmap-compressed nodes;
+* handle full hash collisions;
+* say when persistence breaks an amortized bound.
 
 ## 54.2 Motivation
 
 If an update cannot disturb old versions, undo is free, snapshots are free and readers need no locks.
 
+Much of the difficulty of programs with state is that a value you looked at a moment ago may have changed. Defensive copying solves that at a ruinous price, a full copy per change. A persistent structure gives the effect of a copy for the cost of a few small nodes. Several structures in this part were already built that way: the trees of Chapters 44 to 47 and the trie of Chapter 48. This chapter does the same for the unordered map.
+
 ## 54.3 Intuition
 
 Editing a page of a shared document by photocopying only that page and the table of contents that points to it.
+
+The photocopying works because the document is organized as a tree. If it were one long scroll, changing a word would mean copying the whole scroll. The shallower and wider the tree, the fewer pages lie on the way to any word, but the larger each page that must be copied. A branching factor of 32 is a common compromise.
 
 ## 54.4 Formal definitions
 
 A structure is **persistent** if old versions remain available after updates (**fully** persistent if they can also be updated). A **HAMT** is a trie on the bits of a key's hash, taken 5 at a time. Each branch stores a 32-bit **bitmap** of which children exist and a vector holding only those.
 
+The three notions of persistence are worth separating. **Ephemeral**: an update destroys the old version, as with a hash table. **Partially persistent**: old versions can be read, only the newest updated. **Fully persistent**: every version can be read and updated, giving a tree of versions. Path copying gives full persistence automatically.
+
+The bitmap is what keeps nodes small. A branch with three children stores a 32-bit number and a vector of length 3, not a vector of 32 mostly empty slots.
+
 ## 54.5 Mathematical foundations
 
 The child for index i sits at position popcount(bitmap ∧ (2^i − 1)) of the vector: the number of present children before it (`logcount`, Chapter 42). Depth is about log₃₂n for well-spread hashes.
 
+Take the bitmap `#b101001`, with children present for indices 0, 3 and 5. The child for index 5 is preceded by those for 0 and 3, so it is at position 2: the mask 2⁵ − 1 keeps bits 0 to 4, `#b01001`, which has two one bits.
+
+With 32 children per level, depth grows very slowly: a thousand keys need about 2 levels, a million about 4, a billion about 6.
+
+The position formula is correct because the vector holds the present children in increasing order of index. The position of child i is therefore the number of present indices smaller than i. Those are the 1 bits of the bitmap below bit i, which `(ldb (byte i 0) bitmap)` extracts and `logcount` counts. The same expression gives the right **insertion** point for a child that is not yet present, which is why `hnode-put` uses it in both cases.
+
 ## 54.6 How it works
 
 Path copying: rebuild the nodes from the root to the change; share all others (as in Chapter 44). Keys whose whole hashes are equal share a leaf.
+
+Put the keys 1, 33 and 2 into a map whose hash is the identity. The first five bits of 1 and 33 are both 00001, so they share index 1 at the root and are separated only at the second level, by their next five bits:
+
+```text
+ root: bitmap #b110  (indices 1 and 2)
+   ├─ index 1: branch, bitmap #b11
+   │              ├─ index 0: leaf hash 1     (bits 5–9 of 1  are 0)
+   │              └─ index 1: leaf hash 33    (bits 5–9 of 33 are 1)
+   └─ index 2: leaf hash 2
+```
+
+A leaf sits as high as it can: it moves down only when another key forces the two apart.
 
 ## 54.7 Pseudocode
 
@@ -27358,6 +29643,8 @@ get(node, h, shift):
   if bit i of bitmap is 0: absent
   else get(child[popcount(bitmap below i)], h, shift+5)
 ```
+
+`shift` is the number of hash bits already used, so each recursive call looks at the next group. A leaf stores its **full** hash, which lets the search reject a different key that merely shares the bits examined so far, without comparing keys.
 
 ## 54.8 Common Lisp implementation
 
@@ -27483,6 +29770,14 @@ get(node, h, shift):
   (hnode-valid-p (hamt-root map) 0 0))
 ```
 
+There are two node types. `hleaf` holds one full hash and an alist of all keys having it; usually that alist has one entry, and it grows only on a true collision of hashes. `hbranch` holds the bitmap and the compressed vector. The map object pairs the root with its hash function, so two maps with different functions cannot be confused.
+
+`hnode-put` has three cases. An empty place takes a leaf. A leaf with the same hash gets a new entry list. A leaf with a **different** hash is wrapped in a one-child branch and the insertion retried one level down; if the two hashes still share their next five bits, this repeats until they differ, as they must.
+
+The three vector helpers each return a **new** vector. They are the whole discipline of persistence in this structure.
+
+`hnode-remove` also restores the compact form. A branch left with no children disappears, and a branch left with a single **leaf** is replaced by that leaf, which can then rise further as the recursion returns. A branch with a single *branch* child must stay, since the child's position depends on its depth. A leaf may move up freely because it remembers its whole hash.
+
 ### Tests
 
 Every version produced is kept and re-read at the end, which is the point of persistence.
@@ -27528,9 +29823,17 @@ Every version produced is kept and re-read at the end, which is the point of per
   (check (not (hnode-valid-p (hbranch 3 (vector (hleaf 0 '((a . 1))))) 0 0))))
 ```
 
+The four hash functions are chosen to force the four situations: well spread values; small integers; three distinct hashes for thirty keys, so that leaves carry long collision lists; and hashes that agree on their low 20 bits, so that the trie must go four levels down before anything separates.
+
+Each step records the map together with a model alist. After 80 steps, **every** recorded version is queried for all 30 keys. An update that wrote into a shared vector would leave the newest version correct and corrupt an older one, which only this re-reading can see.
+
+The last test drains a map of 500 keys to an empty root, confirms that removing an absent key returns the same object, and gives the validator four broken nodes to reject.
+
 ## 54.9 Correctness
 
 No function modifies an existing node: updates copy vectors before writing, so old roots see exactly what they saw. The trie invariant (a hash's successive 5-bit groups spell its path) is checked by `hnode-valid-p`. ∎
+
+Why can the insertion of two different hashes not recurse for ever? Two different integers differ at some bit, say bit b, so after at most ⌊b/5⌋ + 1 levels their 5-bit groups differ and they get separate children. Equal hashes never enter this path; they are kept in one leaf, and keys are compared with `equal`.
 
 ## 54.10 Complexity analysis
 
@@ -27538,13 +29841,32 @@ Lookup visits O(log₃₂n) levels for well-spread hashes, plus a scan of collid
 
 Persistence interacts badly with amortization: the two-list queue of Chapter 32 is cheap only if each version is used once. Okasaki's solution uses lazy evaluation and memoization.
 
+| Operation | Levels visited | New memory |
+|---|---|---|
+| get | about log₃₂n | none |
+| put | about log₃₂n | one node and one vector of ≤ 32 per level |
+| remove | about log₃₂n | the same, or less when nodes collapse |
+
+The guarantee depends on the hash. With many colliding keys a lookup degrades to a linear scan of one leaf, as in a chained table.
+
 ## 54.11 Practical applications
 
 Immutable maps in several functional languages, version histories, transactional snapshots.
 
+A persistent map lets one thread take a consistent view of the data while another continues to update, with no lock around the reading: publishing a new version is the replacement of one reference. An interpreter can use it for environments, where each scope extends its parent without disturbing it.
+
 ## 54.12 Alternatives and comparisons
 
 Balanced persistent trees keep keys ordered; a HAMT does not, and is shallower. Copying a whole hash table is Θ(n) per version.
+
+| Structure | Ordered | Old versions | Update cost |
+|---|---|---|---|
+| hash table | no | no | amortized O(1) |
+| copied hash table | no | yes | Θ(n) |
+| persistent balanced tree | yes | yes | O(log₂n) small nodes |
+| HAMT | no | yes | O(log₃₂n) wider nodes |
+
+Production implementations add refinements, such as storing key and value entries directly in the parent vector, to reduce indirection.
 
 ## 54.13 Common mistakes
 
@@ -27552,9 +29874,17 @@ Balanced persistent trees keep keys ordered; a HAMT does not, and is shallower. 
 * Ignoring full hash collisions.
 * Mutating stored values and calling the map immutable.
 
+* Using the same hash bits at two levels, which makes colliding keys inseparable.
+* Comparing only hashes and not keys.
+* Keeping every old version alive by accident, so that memory grows with the history.
+
 ## 54.14 Macro Verdict
 
-**No macro.** `:read-only` slots state the intent; they cannot freeze the vector's elements, so the discipline is in the three copying helpers.
+| Construct | Verdict |
+|---|---|
+| map operations and vector helpers | **Functions.** |
+| `:read-only` slots | **Declarations that state the intent.** They cannot freeze a vector's elements, so the discipline is in the three copying helpers. |
+| a macro forbidding `setf` on nodes | **Rejected.** It could only check code written inside it. |
 
 ## 54.15 Exercises
 
@@ -27564,11 +29894,17 @@ Balanced persistent trees keep keys ordered; a HAMT does not, and is shallower. 
 
 ## 54.16 Further reading
 
-Bagwell, "Ideal hash trees" (2001). Okasaki, *Purely Functional Data Structures* (1998). Driscoll, Sarnak, Sleator and Tarjan, "Making data structures persistent" (1989).
+* Bagwell, "Ideal hash trees," technical report, EPFL, 2001.
+* Okasaki, *Purely Functional Data Structures*, 1998.
+* Driscoll, Sarnak, Sleator and Tarjan, "Making data structures persistent," *Journal of Computer and System Sciences* 38, 1989.
+* Steindorfer and Vinju, "Optimizing hash-array mapped tries for fast and lean immutable JVM collections," *OOPSLA*, 2015.
 
 ## 54.17 Chapter summary
 
-Copy the path, share the rest. A bitmap and a popcount make a wide trie compact.
+* Persistence by **path copying** shares everything an update does not touch.
+* A HAMT consumes the hash five bits at a time; a **bitmap and a population count** store only the children that exist.
+* Keys with identical hashes share a leaf; leaves rise again when their neighbours are removed.
+* Test persistence by re-reading old versions, and do not assume amortized bounds survive it.
 
 ---
 
@@ -27577,6 +29913,8 @@ Copy the path, share the rest. A bitmap and a popcount make a wide trie compact.
 ## B.1 Goal
 
 From one declaration, generate what Chapter 37 asked of every data type: a **constructor** that refuses illegal values, a **predicate**, read-only **accessors**, an **invariant checker** and a **property-test hook** for the laws.
+
+Part IV repeated a pattern a dozen times. Each structure had a `defstruct`, a validator written by hand, a generator of random inputs and a test loop. For the intricate structures that hand work is where the insight lies, and no macro can supply an AVL invariant. For simple **value types**, such as an interval, a date or a fraction, the work is pure routine, and routine is where parts get left out.
 
 ## B.2 The language
 
@@ -27590,9 +29928,20 @@ From one declaration, generate what Chapter 37 asked of every data type: a **con
 
 `(define-adt span ...)` defines `make-span`, `span-p`, `span-low`, …, `check-span` and `test-span-laws`.
 
+The four clauses correspond to the four ideas of Chapter 37:
+
+| Clause | Idea | Becomes |
+|---|---|---|
+| fields with types | the representation | `defstruct` slots and `check-type`-style demands |
+| `:invariant` | the representation invariant | a check in the constructor and in `check-name` |
+| `:generator` | random instances | the source of inputs for the laws |
+| `:law` | the behaviour | a predicate run over many instances |
+
 ## B.3 Why this needs a macro
 
 It creates **new names** from the type name and field list, and turns the invariant and laws, written over plain variable names, into functions. Violations are reported with the `contract-violation` condition of the Part III capstone.
+
+A function receives values, not names: it cannot define `span-low` from the symbol `low`, nor evaluate the form `(<= low high)` with `low` and `high` bound to the fields of an object it is given. A macro can do both, at expansion time, and the compiler then sees ordinary `defun`s that it can check and optimize.
 
 ## B.4 Implementation
 
@@ -27682,6 +30031,10 @@ for the first failure. A law that signals an error has failed."
            ',name)))))
 ```
 
+As in the other capstones, **analysis lives in functions and the macro is a template**. `parse-adt` checks the whole declaration before any code is produced: duplicate fields, unknown clauses, and laws without a generator are errors at expansion, reported in terms of what the user wrote. `adt-symbol` interns the generated names in the package of the type's own name, the decision discussed in Chapter 17. `run-laws` is an ordinary function, so it can be tested with hand-made laws and no macro at all.
+
+The macro emits, in order: the structure, with a private raw constructor `%make-name` and read-only slots; the checker, which binds each field name to its value and evaluates the type demands before the invariant, so the invariant may assume well-typed fields; the public constructor, which is the raw one followed by the check; and, only if there is a generator, the law tester with its `:trials` and `:seed`.
+
 The keyword names are written out, `((:trials ,trials) 100)`, because a keyword derived from a gensym's printed name would not be `:trials`. The first version of this macro made that mistake, and the tests caught it.
 
 ## B.5 Using it
@@ -27738,9 +30091,32 @@ The keyword names are written out, `((:trials ,trials) 100)`, because a keyword 
     (check (not (rejected '(define-adt a ((x))))))))
 ```
 
+The `span` declaration reads as a specification: two integers, the first not above the second, a way to make random examples, and three laws saying that the hull operation is commutative, associative and idempotent. Note that the generator returns **constructor arguments**, so every instance it produces passes through the checked constructor.
+
+`tick-mark` carries a law that is deliberately false. A test hook that could never fail would be worthless, and this is the proof that it can: the run returns the law's name and the instance that broke it, a mark with a value of at least 90. Because the seed is fixed, the same instance is found every time.
+
 ## B.6 Limits
 
 The check runs **at construction**. Fields are read-only, but a list or vector stored in a field can still be mutated; call the checker again if that is possible. The raw constructor `%make-name` and the `#S(...)` reader syntax can bypass the check, so this guards against mistakes, not against intent. A failed law is reported without shrinking; Chapter 37's shrinker works on operation sequences, not on instances.
+
+Note also what a passing law means. It was true of the generated instances, and they are only as varied as the generator. The `span` generator draws low values below 20 and widths below 5, so no law is ever tried on a very wide span or a negative one. Choosing a generator that reaches the interesting cases, especially the boundaries of the invariant, is part of writing the specification.
+
+
+### Alternatives
+
+`defstruct` alone accepts `:type` slot options, but the standard does not require the check (Chapter 25). CLOS can validate in an `initialize-instance` method (Chapter 19), which also covers subclasses, and `satisfies` types can express an invariant over a single value. None of these generates the law tester. A function could accept a list of field names and predicates and return constructor closures, which works without any macro, at the price of losing the named accessors and the compile-time checking of the declaration.
+
+### Common mistakes
+
+Writing a generator that produces values the invariant rejects makes the law test fail in the constructor, outside the law, and the error looks like a bug in the type. Stating a law with `equal` on structures compares identity, not contents, which is why the examples use `equalp`. And a law that is true for any implementation, such as comparing an operation's result with itself, tests nothing.
+
+### Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `run-laws` | **Function.** Laws arrive as closures with their arity. |
+| `parse-adt`, `adt-symbol` | **Functions** used during expansion. |
+| `define-adt` | **Macro.** It defines new names from a declaration and binds field names over user forms. |
 
 ## B.7 Exercises
 
