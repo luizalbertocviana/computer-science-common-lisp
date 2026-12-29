@@ -118,3 +118,7 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Galler, B. A., and Fisher, M. J. "An improved equivalence algorithm." *Communications of the ACM* 7(5), 1964.
 * Pugh, W. "Skip lists: a probabilistic alternative to balanced trees." *Communications of the ACM* 33(6), 1990.
 * Tarjan, R. E. "Efficiency of a good but not linear set union algorithm." *Journal of the ACM* 22(2), 1975.
+* Bentley, J. L. *Programming Pearls*, 2nd ed. Addison-Wesley, 2000.
+* Bentley, J. L., and Yao, A. C. "An almost optimal algorithm for unbounded searching." *Information Processing Letters* 5(3), 1976.
+* Bloch, J. "Extra, extra, read all about it: nearly all binary searches and mergesorts are broken." Google Research blog, 2006.
+* Perl, Y., Itai, A., and Avni, H. "Interpolation search: a log log N search." *Communications of the ACM* 21(7), 1978.

@@ -5385,3 +5385,69 @@ The maximum found by the test is 4.
 ```
 
 **B.2** Accept `(:operation (name args) form)` and generate a `defun` whose body passes the value of the form to `check-name` before returning it.
+
+---
+
+## Chapter 55
+
+**55.1** Subtract the two ends of the equal range.
+
+**55.2** The elements not greater than the last one form a suffix that begins at the minimum, so the predicate is monotone.
+
+**55.3** "The next element is smaller" is false while rising and true from the peak on. The last index satisfies it by convention, so it needs no probe.
+
+**55.4** Take i elements from `a` and k − i from `b`. The right i is the first with `a[i]` ≥ `b[k−i−1]`: that predicate is monotone because `a[i]` rises and `b[k−i−1]` falls as i grows. Just before it, `a[i−1]` < `b[k−i]`, so both halves of the split are no greater than what remains. The answer is the smaller of the two next elements.
+
+```lisp
+;;; [tested] solutions/ch55.lisp
+(in-package :cs)
+
+(defun count-sorted (vector item)
+  (multiple-value-bind (start end) (equal-range vector item)
+    (- end start)))
+
+(defun rotated-minimum-index (vector)
+  "VECTOR is non-empty: a rotation of a strictly increasing sequence of reals."
+  (let ((last (1- (length vector))))
+    (partition-point (lambda (i) (<= (aref vector i) (aref vector last))) 0 last)))
+
+(defun peak-index (vector)
+  "VECTOR is non-empty: strictly increasing, then strictly decreasing."
+  (partition-point (lambda (i) (> (aref vector i) (aref vector (1+ i))))
+                   0 (1- (length vector))))
+
+(defun kth-of-two (a b k)
+  "The element of rank K (from 0) in the union of the sorted vectors A and B."
+  (let ((n (length a))
+        (m (length b)))
+    (assert (< -1 k (+ n m)))
+    (let* ((i (partition-point (lambda (i) (>= (aref a i) (aref b (- k i 1))))
+                               (max 0 (- k m))
+                               (min k n)))
+           (j (- k i)))
+      (cond ((= i n) (aref b j))
+            ((= j m) (aref a i))
+            (t (min (aref a i) (aref b j)))))))
+
+(deftest test-solutions-55
+  (check (= (count-sorted #(1 2 2 2 5) 2) 3))
+  (check (= (count-sorted #(1 2 2 2 5) 3) 0))
+  (loop for n from 1 to 12
+        do (let ((sorted (loop for i below n collect (* 3 i))))
+             (loop for shift below n
+                   do (let ((v (coerce (append (nthcdr shift sorted) (subseq sorted 0 shift))
+                                       'vector)))
+                        (check (= (aref v (rotated-minimum-index v)) 0))))
+             (loop for top below n
+                   do (let ((v (coerce (loop for i below n collect (- (abs (- i top))))
+                                       'vector)))
+                        (check (= (peak-index v) top))))))
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 8))
+                   (ys (gen-list (gen-integer 0 9) :max-length 8)))
+           (let ((a (coerce (sort (copy-list xs) #'<) 'vector))
+                 (b (coerce (sort (copy-list ys) #'<) 'vector))
+                 (all (sort (append (copy-list xs) (copy-list ys)) #'<)))
+             (loop for k from 0
+                   for expected in all
+                   always (= (kth-of-two a b k) expected))))))
+```

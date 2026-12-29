@@ -231,4 +231,8 @@
 **Persistent structure.** One whose old versions stay usable after updates (Ch. 54).
 **Segment tree.** A tree of combined blocks for range queries under updates (Ch. 50).
 **Skip list.** Layered sorted linked lists with random levels (Ch. 51).
+**Galloping (exponential) search.** Doubling the step to find a bound, then binary search (Ch. 55).
+**Interpolation search.** Probing where the key's value suggests it lies (Ch. 55).
+**Partition point.** The first position where a monotone predicate is true (Ch. 55).
+**Sentinel.** A planted value that lets a loop drop its end test (Ch. 55).
 **Union-find.** A structure maintaining a partition under merging (Ch. 49).
