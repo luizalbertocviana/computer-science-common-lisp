@@ -30587,6 +30587,470 @@ Keeping a vector sorted costs Θ(n) per insertion because later elements must mo
 
 ---
 
+# Chapter 56: Elementary Sorts
+
+## 56.1 Learning objectives
+
+After this chapter you can:
+
+* write selection, bubble, insertion and Shell sort over any vector, order and key;
+* use **inversions** to predict exactly how much work a sort does;
+* say which sorts are **stable**, and give a counterexample for those that are not;
+* explain why exchanging only neighbours forces quadratic time, and how Shell sort escapes;
+* use the standard `sort` and `stable-sort` safely.
+
+## 56.2 Motivation
+
+Chapters 57-59 present sorts that run in O(n log n). These run in O(n²), except Shell sort, whose cost depends on its gaps. They remain worth knowing for three reasons. Insertion sort is very good on small or nearly sorted input, and serves as the base case of faster sorts. Selection sort moves data the fewest times. And each admits an **exact** analysis, which is a rare and useful thing to practise on.
+
+## 56.3 Intuition
+
+Sorting a hand of cards, most people take one card at a time and slide it left into place: **insertion sort**. Another way is to find the lowest card of those left and put it next: **selection sort**. A third is to walk along the hand, swapping any neighbouring pair that is out of order, again and again: **bubble sort**.
+
+Picture each pair of cards in the wrong relative order as one unit of disorder. Swapping two neighbours that are out of order removes exactly one unit. Swapping two cards that are far apart can remove many at once. That observation is the whole chapter.
+
+## 56.4 Formal definitions
+
+A sort rearranges a sequence so that no element is less than its predecessor, under a strict order ≺ applied to keys. The output must be a **permutation** of the input (Chapter 27).
+
+An **inversion** is a pair of positions i < j with a[j] ≺ a[i]. A sort is **stable** if elements with equivalent keys keep their original relative order. A sequence is **h-sorted** if a[i + h] is never less than a[i].
+
+## 56.5 Mathematical foundations
+
+A sequence of length n has between 0 and n(n − 1)/2 inversions; sorted input has 0 and reverse-sorted input of distinct keys has the maximum. In a uniformly random order of distinct keys the expected number is n(n − 1)/4 (Chapter 30).
+
+**Exchanging adjacent elements** changes the relative order of one pair only, so it removes at most one inversion. Therefore *every* sort restricted to adjacent exchanges needs at least as many exchanges as there are inversions: quadratic in the worst case and on average. To do better, elements must travel more than one position at a time.
+
+**Cycles.** For distinct keys, start at any position and repeatedly jump to the position where the element found there belongs. The walk returns to its start, so the positions fall into c disjoint **cycles**; the sequence is sorted exactly when c = n. One exchange of any two elements changes c by exactly ±1. So at least **n − c** exchanges are needed.
+
+## 56.6 How it works
+
+On `5 2 4 1 3`, showing the vector after each outer step (`|` marks the part that is finished):
+
+| Step | Selection | Insertion | Bubble |
+|---|---|---|---|
+| start | `5 2 4 1 3` | `5 \| 2 4 1 3` | `5 2 4 1 3` |
+| 1 | `1 \| 2 4 5 3` | `2 5 \| 4 1 3` | `2 4 1 3 \| 5` |
+| 2 | `1 2 \| 4 5 3` | `2 4 5 \| 1 3` | `2 1 3 \| 4 5` |
+| 3 | `1 2 3 \| 5 4` | `1 2 4 5 \| 3` | `1 2 \| 3 4 5` |
+| 4 | `1 2 3 4 \| 5` | `1 2 3 4 5 \|` | |
+
+The finished part of selection sort is in its **final** place. The finished part of insertion sort is merely sorted among itself; a later small element still pushes into it.
+
+## 56.7 Pseudocode
+
+```text
+selection(a):  for i: find the least of a[i..], exchange it with a[i]
+insertion(a):  for i: take a[i], shift larger predecessors right, drop it in the gap
+bubble(a):     repeat: exchange each out-of-order neighbouring pair; stop after a clean pass
+shell(a):      for h in decreasing gaps ending in 1: insertion sort with step h
+```
+
+## 56.8 Common Lisp implementation
+
+All functions here **destructively** sort a vector and return it, so never give them a literal such as `#(3 1 2)`. Each also returns a count, which lets the tests check the theorems exactly.
+
+### Selection sort
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(in-package :cs)
+
+(defun selection-sort-vector (vector less &key (key #'identity))
+  "Sort VECTOR in place. Returns (values VECTOR exchanges). Not stable."
+  (let ((n (length vector))
+        (exchanges 0))
+    (loop for i below (1- n)
+          do (let ((best i))
+               (loop for j from (1+ i) below n
+                     when (funcall less (funcall key (aref vector j))
+                                   (funcall key (aref vector best)))
+                       do (setf best j))
+               (unless (= best i)
+                 (rotatef (aref vector i) (aref vector best))
+                 (incf exchanges))))
+    (values vector exchanges)))
+```
+
+`rotatef` exchanges two places, evaluating each subform once (Chapter 23), so no temporary variable is needed.
+
+### Bubble sort
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun bubble-sort-vector (vector less &key (key #'identity))
+  "Sort VECTOR in place. Returns (values VECTOR exchanges passes). Stable."
+  (let ((exchanges 0)
+        (passes 0))
+    (loop for end from (1- (length vector)) downto 1
+          do (let ((clean t))
+               (incf passes)
+               (loop for i below end
+                     when (funcall less (funcall key (aref vector (1+ i)))
+                                   (funcall key (aref vector i)))
+                       do (rotatef (aref vector i) (aref vector (1+ i)))
+                          (incf exchanges)
+                          (setf clean nil))
+               (when clean (return))))
+    (values vector exchanges passes)))
+```
+
+After k passes the k largest elements are in place, so each pass is one shorter than the last. A pass with no exchange proves the vector sorted.
+
+### Insertion sort, and its binary variant
+
+Chapter 28 proved an insertion sort over reals. This one takes an order and a key.
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun insertion-sort-vector (vector less &key (key #'identity) (gap 1))
+  "Insertion sort in place with step GAP. Returns (values VECTOR shifts). Stable if GAP is 1."
+  (check-type gap (integer 1))
+  (let ((shifts 0))
+    (loop for i from gap below (length vector)
+          do (let* ((x (aref vector i))
+                    (x-key (funcall key x))
+                    (j i))
+               (loop while (and (>= j gap)
+                                (funcall less x-key (funcall key (aref vector (- j gap)))))
+                     do (setf (aref vector j) (aref vector (- j gap)))
+                        (decf j gap)
+                        (incf shifts))
+               (setf (aref vector j) x)))
+    (values vector shifts)))
+
+(defun binary-insertion-sort-vector (vector less &key (key #'identity))
+  "Insertion sort that finds each position with PARTITION-POINT. Stable."
+  (loop for i from 1 below (length vector)
+        do (let* ((x (aref vector i))
+                  (x-key (funcall key x))
+                  (place (partition-point
+                          (lambda (j) (funcall less x-key (funcall key (aref vector j))))
+                          0 i)))
+             ;; REPLACE copies overlapping regions of one vector correctly.
+             (replace vector vector :start1 (1+ place) :start2 place :end2 i)
+             (setf (aref vector place) x)))
+  vector)
+```
+
+The binary version uses the **upper bound** of Chapter 55: the first element *greater* than `x`. Using the lower bound would put `x` before its equals and lose stability. It saves comparisons, not moves, so it helps when comparing is expensive. The standard specifies that `replace` behaves as though the source region were copied first, which makes the overlapping shift safe.
+
+### The theorems, tested
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun inversion-count (sequence less)
+  "Inversions by direct definition, in quadratic time. (Chapter 50 has a faster way.)"
+  (let ((v (coerce sequence 'vector)))
+    (loop for i below (length v)
+          sum (loop for j from (1+ i) below (length v)
+                    count (funcall less (aref v j) (aref v i))))))
+
+(defun cycle-count (permutation)
+  "The number of cycles of a vector holding 0 .. n-1 in some order."
+  (let ((seen (make-array (length permutation) :element-type 'bit :initial-element 0)))
+    (loop for start below (length permutation)
+          count (when (zerop (sbit seen start))
+                  (loop for i = start then (aref permutation i)
+                        while (zerop (sbit seen i))
+                        do (setf (sbit seen i) 1))
+                  t))))
+
+(defun bubble-passes-formula (vector less)
+  "For length n >= 2: min(n-1, 1 + the most larger elements standing left of any element)."
+  (let ((n (length vector)))
+    (min (1- n)
+         (1+ (loop for j below n
+                   maximize (loop for i below j
+                                  count (funcall less (aref vector j) (aref vector i))))))))
+
+(deftest test-exact-costs
+  ;; Every permutation of 0 .. n-1 for n up to 7.
+  (loop for n from 2 to 7
+        do (map-permutations
+            (lambda (list)
+              (let* ((input (coerce list 'vector))
+                     (inversions (inversion-count input #'<))
+                     (sorted (coerce (loop for i below n collect i) 'vector)))
+                (multiple-value-bind (v exchanges)
+                    (selection-sort-vector (copy-seq input) #'<)
+                  (check (equalp v sorted))
+                  (check (= exchanges (- n (cycle-count input)))))
+                (multiple-value-bind (v exchanges passes)
+                    (bubble-sort-vector (copy-seq input) #'<)
+                  (check (equalp v sorted))
+                  (check (= exchanges inversions))
+                  (check (= passes (bubble-passes-formula input #'<))))
+                (multiple-value-bind (v shifts)
+                    (insertion-sort-vector (copy-seq input) #'<)
+                  (check (equalp v sorted))
+                  (check (= shifts inversions)))))
+            (loop for i below n collect i))))
+
+(deftest test-comparison-counts
+  (loop for n from 0 to 40
+        for input = (coerce (loop for i below n collect (mod (* 17 i) 41)) 'vector)
+        do (let ((comparisons 0))
+             (flet ((counting (a b) (incf comparisons) (< a b)))
+               (selection-sort-vector (copy-seq input) #'counting)
+               (check (= comparisons (/ (* n (max 0 (1- n))) 2)))
+               (setf comparisons 0)
+               (binary-insertion-sort-vector (copy-seq input) #'counting)
+               (check (<= comparisons (loop for i from 1 below n
+                                            sum (integer-length i))))))))
+```
+
+The counting predicate is a closure: a sort that accepts its order as an argument can be measured from outside, with no change to its code.
+
+### Stability
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun sorts-like-stable-sort-p (sorter items)
+  "Does SORTER agree with STABLE-SORT on ITEMS, a list of (key . tag) conses?"
+  (equalp (funcall sorter (coerce items 'vector) #'< :key #'car)
+          (stable-sort (coerce items 'vector) #'< :key #'car)))
+
+(deftest test-stability
+  (check (for-all ((keys (gen-list (gen-integer 0 3) :max-length 10)))
+           (let ((items (loop for k in keys for tag from 0 collect (cons k tag))))
+             (and (sorts-like-stable-sort-p #'bubble-sort-vector items)
+                  (sorts-like-stable-sort-p #'insertion-sort-vector items)
+                  (sorts-like-stable-sort-p #'binary-insertion-sort-vector items)))))
+  ;; Selection sort: the long exchange carries the first 2 past the second.
+  (let ((items '((2 . :a) (2 . :b) (1 . :c))))
+    (check (not (sorts-like-stable-sort-p #'selection-sort-vector items)))))
+```
+
+`stable-sort` is the oracle: for a given input there is only **one** stable result. On `(2a 2b 1c)`, selection sort exchanges `2a` with `1c` and yields `1c 2b 2a`.
+
+### Shell sort
+
+Shell sort runs insertion sort with large gaps first, so that elements cross long distances cheaply, and finishes with gap 1.
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun halving-gaps (n)
+  "Shell's original gaps: n/2, n/4, ..., 1."
+  (loop for h = (floor n 2) then (floor h 2)
+        while (> h 0)
+        collect h))
+
+(defun knuth-gaps (n)
+  "1, 4, 13, 40, ... below N, largest first."
+  (let ((gaps '()))
+    (loop for h = 1 then (1+ (* 3 h))
+          while (< h n)
+          do (push h gaps))
+    gaps))
+
+(defun ciura-gaps (n)
+  "Ciura's experimentally found gaps (at most 701) that are below N."
+  (remove-if (lambda (h) (>= h n)) '(701 301 132 57 23 10 4 1)))
+
+(defun shell-sort-vector (vector less &key (key #'identity) (gaps #'ciura-gaps))
+  "Sort in place with the gaps (GAPS length), which must end in 1. Returns
+(values VECTOR shifts). Not stable."
+  (let ((sequence (funcall gaps (length vector)))
+        (total 0))
+    (assert (or (< (length vector) 2) (eql (car (last sequence)) 1)))
+    (dolist (h sequence)
+      (incf total (nth-value 1 (insertion-sort-vector vector less :key key :gap h))))
+    (values vector total)))
+
+(defun h-sorted-p (vector h less)
+  (loop for i from h below (length vector)
+        never (funcall less (aref vector i) (aref vector (- i h)))))
+
+(deftest test-shell-sort
+  (check (equal (knuth-gaps 100) '(40 13 4 1)))
+  (check (equal (halving-gaps 20) '(10 5 2 1)))
+  ;; "Below N" means strictly below: a gap equal to N is left out.
+  (check (equal (knuth-gaps 40) '(13 4 1)))
+  (check (equal (ciura-gaps 57) '(23 10 4 1)))
+  ;; The checker must be able to say no.
+  (check (h-sorted-p #(3 1 4 2) 2 #'<))
+  (check (not (h-sorted-p #(3 1 4 2) 1 #'<)))
+  (check (for-all ((xs (gen-list (gen-integer -20 20) :max-length 60)))
+           (let ((expected (coerce (sort (copy-list xs) #'<) 'vector)))
+             (loop for gaps in (list #'halving-gaps #'knuth-gaps #'ciura-gaps)
+                   always (equalp (shell-sort-vector (coerce xs 'vector) #'< :gaps gaps)
+                                  expected)))))
+  ;; An h-sorted vector stays h-sorted after it is k-sorted.
+  (check (for-all ((xs (gen-list (gen-integer 0 30) :max-length 30))
+                   (h (gen-integer 1 7))
+                   (k (gen-integer 1 7)))
+           (let ((v (coerce xs 'vector)))
+             (insertion-sort-vector v #'< :gap h)
+             (insertion-sort-vector v #'< :gap k)
+             (and (h-sorted-p v h #'<) (h-sorted-p v k #'<)))))
+  ;; Not stable.
+  (check (not (sorts-like-stable-sort-p
+               (lambda (v less &key key)
+                 (shell-sort-vector v less :key key :gaps (lambda (n)
+                                                            (declare (ignore n))
+                                                            '(2 1))))
+               '((2 . :a) (2 . :b) (1 . :c))))))
+```
+
+The second property is the reason Shell sort works: later passes never undo the order made by earlier ones (Exercise 3).
+
+The choice of gaps matters enormously. Halving gaps have a bad case that is easy to build:
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun interleaved-halves (n)
+  "For even N: 0, N/2, 1, N/2+1, ... Each parity class is already sorted."
+  (coerce (loop for i below (floor n 2) collect i collect (+ (floor n 2) i)) 'vector))
+
+(deftest test-halving-gaps-bad-case
+  (dolist (n '(8 64 256 1024))
+    (let ((half (floor n 2)))
+      (check (= (nth-value 1 (shell-sort-vector (interleaved-halves n) #'<
+                                                :gaps #'halving-gaps))
+                (/ (* half (1- half)) 2))))))
+```
+
+When n is a power of two, every halving gap except the last is even, so elements never cross between even and odd positions until the final pass, which then faces all the inversions at once: 130,816 shifts for n = 1024.
+
+### Counting the work
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(defun shuffled-vector (n seed)
+  "0 .. N-1 in a pseudo-random order fixed by SEED (Fisher-Yates)."
+  (let ((v (coerce (loop for i below n collect i) 'vector))
+        (rng (make-rng seed)))
+    (loop for i from (1- n) downto 1
+          do (rotatef (aref v i) (aref v (random-below rng (1+ i)))))
+    v))
+
+(defun comparisons-used (sorter input)
+  (let ((count 0))
+    (funcall sorter (copy-seq input) (lambda (a b) (incf count) (< a b)))
+    count))
+
+(defun elementary-sort-comparisons (input)
+  (loop for sorter in (list #'selection-sort-vector #'bubble-sort-vector
+                            #'insertion-sort-vector #'binary-insertion-sort-vector
+                            #'shell-sort-vector)
+        collect (comparisons-used sorter input)))
+
+(deftest test-comparison-table
+  (check (equal (elementary-sort-comparisons (shuffled-vector 1000 1))
+                '(499500 499094 247623 8571 13079)))
+  (check (equal (elementary-sort-comparisons (coerce (loop for i below 1000 collect i) 'vector))
+                '(499500 999 999 7987 6771))))
+```
+
+| n = 1000, comparisons | Shuffled | Already sorted |
+|---|---|---|
+| selection | 499,500 | 499,500 |
+| bubble | 499,094 | 999 |
+| insertion | 247,623 | 999 |
+| binary insertion | 8,571 | 7,987 |
+| Shell, Ciura gaps | 13,079 | 6,771 |
+
+These are comparisons on two particular inputs, not running times. Binary insertion compares least and still moves about 250,000 elements on the shuffled input.
+
+### The standard functions
+
+```lisp
+;;; [tested] algorithms/ch56-sorting.lisp
+(deftest test-standard-sorting
+  (let* ((scores (list (cons "Ann" 82) (cons "Bo" 91) (cons "Cy" 82) (cons "Di" 91)))
+         ;; Sort a COPY, and keep the RESULT: the argument may be left in any state.
+         (ranked (stable-sort (copy-list scores) #'> :key #'cdr)))
+    (check (equal (mapcar #'car ranked) '("Bo" "Di" "Ann" "Cy")))
+    (check (equal (mapcar #'car scores) '("Ann" "Bo" "Cy" "Di")))))
+```
+
+In real programs use `sort` or `stable-sort`. Both are destructive: **always use the returned value**, and copy first if the original is still needed. Only `stable-sort` promises stability. To sort by two criteria, either sort stably by the minor one and then by the major one, or write a predicate that compares both.
+
+## 56.9 Correctness
+
+Each sort only exchanges or rotates elements, so its output is a permutation of its input. It remains to show order.
+
+**Selection.** Invariant: before step i, positions below i hold the i smallest elements in order. The step moves a smallest remaining element to position i. ∎
+
+**Insertion.** Invariant: before step i, the first i positions are a sorted rearrangement of the original first i elements. The inner loop shifts exactly the elements greater than x, a suffix of that sorted part, and places x in the gap (Chapter 28). It does not shift equal elements, hence stability. ∎
+
+**Bubble.** A pass carries the largest element of its range to the range's end, because once reached it is exchanged with every smaller successor. So after k passes the last k positions are final. A clean pass means no neighbouring pair is out of order, which for a total preorder implies sortedness. Equal neighbours are never exchanged, hence stability. ∎
+
+**Exchange counts.** Bubble exchanges and insertion shifts each remove exactly one inversion, and the sorted result has none, so there are exactly as many as the input had. Selection sort, on distinct keys, puts one element into its final position with each real exchange, splitting it off its cycle, so c rises by one each time; it performs exactly **n − c**, the minimum possible. ∎
+
+**Bubble passes.** Let bⱼ count the larger elements to the left of element j. A pass lowers every positive bⱼ by exactly one: some larger element moves past j to its right. So max bⱼ passes exchange something, and one more is clean, unless the range runs out first after n − 1 passes. ∎
+
+**Shell.** The final gap is 1, so the result is sorted whatever the earlier gaps did.
+
+## 56.10 Complexity analysis
+
+| Sort | Best | Average | Worst | Exchanges or shifts | Stable |
+|---|---|---|---|---|---|
+| selection | Θ(n²) | Θ(n²) | Θ(n²) | ≤ n − 1 | no |
+| bubble | Θ(n) | Θ(n²) | Θ(n²) | inversions | yes |
+| insertion | Θ(n) | Θ(n²) | Θ(n²) | inversions | yes |
+| binary insertion | Θ(n log n) comparisons | Θ(n²) time | Θ(n²) time | inversions | yes |
+| Shell, halving gaps | Θ(n log n) | gap-dependent | Θ(n²) | | no |
+
+All use O(1) extra space, apart from the short list of gaps.
+
+**Nearly sorted input.** Suppose every element starts at most k positions from where it belongs. If positions i < j are inverted, element i belongs after element j, so their final positions satisfy i + k ≥ f(i) > f(j) ≥ j − k, giving j − i < 2k. Each position is therefore inverted with fewer than 2k later ones, and insertion sort runs in O(n(k + 1)).
+
+For Shell sort, the literature gives a worst case of O(n^{3/2}) for gaps of the form used by `knuth-gaps`. For Ciura's gaps no asymptotic bound is claimed; they were chosen by experiment. Both statements are cited, not tested here.
+
+## 56.11 Practical applications
+
+* **Small ranges inside faster sorts:** merge sort and quicksort implementations commonly switch to insertion sort below a few dozen elements.
+* **Data that arrives almost in order**, such as time-stamped events with small delays.
+* **Expensive writes:** selection sort, or better a cycle-following sort, moves each element few times.
+* **Memory-limited code:** Shell sort is short, in place and not recursive.
+
+## 56.12 Alternatives and comparisons
+
+Choose insertion sort among the quadratic methods unless moves dominate the cost, in which case choose selection sort. Bubble sort does the same exchanges as insertion sort and, on the shuffled input above, about twice the comparisons; its value is as a teaching example. For large general input use the O(n log n) sorts of the next three chapters, or the standard functions. When keys are small integers, Chapter 60 avoids comparisons altogether.
+
+## 56.13 Common mistakes
+
+* Calling `(sort list #'<)` and continuing to use `list` instead of the result.
+* Sorting a literal constant.
+* Passing `<=` as the order. The sorts expect a **strict** order; with `<=`, equal elements look out of order both ways, and stability is lost.
+* Expecting `sort` to be stable.
+* Using the lower bound in binary insertion sort.
+* Choosing Shell gaps that do not end in 1, or that share factors.
+
+## 56.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| the five sorts | **Functions.** The order and key are arguments. |
+| exchanging elements | **Use the standard macro `rotatef`.** It is a place operation, exactly what macros are for, and it already exists. |
+| a `define-sort` macro that inlines the predicate | **Rejected.** It buys speed only, unmeasured here, and costs the ability to pass the sort and its predicate as values. |
+
+## 56.15 Exercises
+
+1. *(Beginner)* Make selection sort stable by rotating the minimum into place instead of exchanging. What does it cost?
+2. *(Intermediate)* Sort a linked list by insertion, relinking the existing conses without allocating new ones.
+3. *(Advanced)* Prove that k-sorting an h-sorted vector leaves it h-sorted.
+4. *(Advanced)* A vector holds distinct reals. Compute, without sorting it in place, the fewest exchanges that will sort it.
+
+## 56.16 Further reading
+
+* Knuth, *The Art of Computer Programming*, Volume 3, sections 5.1 and 5.2.
+* Shell, "A high-speed sorting procedure," *Communications of the ACM* 2(7), 1959.
+* Ciura, "Best increments for the average case of Shellsort," *Fundamentals of Computation Theory*, 2001.
+* The Common Lisp HyperSpec entries for `sort`, `stable-sort` and `replace`.
+
+## 56.17 Chapter summary
+
+* **Inversions** measure disorder; adjacent exchanges remove one at a time, so such sorts are quadratic.
+* Insertion sort costs Θ(n + inversions): excellent on nearly sorted data.
+* Selection sort uses exactly n − c exchanges, the minimum.
+* Bubble and insertion sort are stable; selection and Shell sort are not.
+* Shell sort moves elements far early, and its cost depends on the gaps.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -30791,4 +31255,10 @@ Notes, for honesty:
   2. **Mutation testing** (`tools/algorithms-mutate.lisp`): 12 mutants. 1 survived the first run: the random test of interpolation search could not see a search that skips an element when narrowing from above. An exhaustive test over all key sets drawn from 0 to 10 replaced it; all 12 are then detected and the no-op control survives. Solution code was not mutated.
   3. **Not established.** Proofs are by hand; further-reading citations, Bentley's observation and the Perl-Itai-Avni average are from memory. No timing was measured, so no speed claim is made for the sentinel search.
 
-*End of installment 33. Next: Part V, Chapter 56 (see PROGRESS.md).*
+* **Installment 34 (chapter 56).** Environment: SBCL 2.2.9.debian. All three modes: 585 tests, 933715 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build **failed** 2 checks: the comparison counts in the draft were placeholders not yet measured. They were replaced with measured values in both the test and the table.
+  2. **Mutation testing:** 14 new mutants. 3 survived the first run (a gap exactly equal to the length was never tried, for two gap sequences; `h-sorted-p` was never asked about input that is not h-sorted). Tests were added; all 14 are then detected and the no-op control survives. Solution code was not mutated.
+  3. Two wrong chapter references in the draft were corrected before release (`rotatef` is Chapter 23; permutation cycles had no earlier chapter and are now defined in place).
+  4. **Not established.** Proofs are by hand. The Shell sort gap results and the further-reading citations are from memory. Comparison counts are for two fixed inputs; no timing was measured.
+
+*End of installment 34. Next: Part V, Chapter 57 (see PROGRESS.md).*

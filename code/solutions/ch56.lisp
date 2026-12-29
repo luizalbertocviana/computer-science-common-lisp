@@ -1,0 +1,56 @@
+(in-package :cs)
+
+(defun stable-selection-sort (vector less)
+  (loop for i below (1- (length vector))
+        do (let ((best i))
+             (loop for j from (1+ i) below (length vector)
+                   when (funcall less (aref vector j) (aref vector best))
+                     do (setf best j))
+             (let ((x (aref vector best)))
+               (replace vector vector :start1 (1+ i) :start2 i :end2 best)
+               (setf (aref vector i) x))))
+  vector)
+
+(defun insertion-sort-cells (list less &key (key #'identity))
+  "Stable. Destroys LIST and returns the new head, built from the same conses."
+  (let ((head (list nil)))
+    (loop while list
+          do (let ((cell list)
+                   (previous head))
+               (setf list (cdr list))
+               (loop while (and (cdr previous)
+                                (not (funcall less (funcall key (car cell))
+                                              (funcall key (cadr previous)))))
+                     do (setf previous (cdr previous)))
+               (setf (cdr cell) (cdr previous)
+                     (cdr previous) cell)))
+    (cdr head)))
+
+(defun minimum-exchanges (vector)
+  "VECTOR holds distinct reals; it is not modified."
+  (let ((sorted (sort (copy-seq vector) #'<)))
+    (- (length vector)
+       (cycle-count (map 'vector (lambda (x) (lower-bound sorted x)) vector)))))
+
+(deftest test-solutions-56
+  (check (for-all ((keys (gen-list (gen-integer 0 3) :max-length 10)))
+           (let* ((items (loop for k in keys for tag from 0 collect (cons k tag)))
+                  (expected (stable-sort (copy-list items) #'< :key #'car))
+                  (less (lambda (a b) (< (car a) (car b)))))
+             (and (equal (coerce (stable-selection-sort (coerce items 'vector) less) 'list)
+                         expected)
+                  (equal (insertion-sort-cells (copy-list items) #'< :key #'car)
+                         expected)))))
+  ;; The very same conses, relinked.
+  (let* ((list (list 3 1 2))
+         (cells (list list (cdr list) (cddr list)))
+         (sorted (insertion-sort-cells list #'<)))
+    (check (equal sorted '(1 2 3)))
+    (check (every (lambda (cell) (member cell (list sorted (cdr sorted) (cddr sorted))))
+                  cells)))
+  (map-permutations
+   (lambda (list)
+     (let ((v (coerce list 'vector)))
+       (check (= (minimum-exchanges v)
+                 (nth-value 1 (selection-sort-vector (copy-seq v) #'<))))))
+   '(10 20 30 40 50)))

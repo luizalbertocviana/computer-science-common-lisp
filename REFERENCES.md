@@ -122,3 +122,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Bentley, J. L., and Yao, A. C. "An almost optimal algorithm for unbounded searching." *Information Processing Letters* 5(3), 1976.
 * Bloch, J. "Extra, extra, read all about it: nearly all binary searches and mergesorts are broken." Google Research blog, 2006.
 * Perl, Y., Itai, A., and Avni, H. "Interpolation search: a log log N search." *Communications of the ACM* 21(7), 1978.
+* Ciura, M. "Best increments for the average case of Shellsort." *Fundamentals of Computation Theory*, 2001.
+* Shell, D. L. "A high-speed sorting procedure." *Communications of the ACM* 2(7), 1959.

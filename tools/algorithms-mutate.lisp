@@ -1,9 +1,9 @@
-;;;; Mutation test for code/algorithms/. usage: sbcl --script tools/algorithms-mutate.lisp [ch55 ...]
+;;;; Mutation test for code/algorithms/. usage: sbcl --script tools/algorithms-mutate.lisp [ch55 ch56 ...]
 ;;;; Run sh tools/build.sh first (it extracts the code).
 (let* ((root (merge-pathnames "../" (directory-namestring *load-truename*)))
        (code (merge-pathnames "code/" root))
        (manifest (with-open-file (in (merge-pathnames "MANIFEST.sexp" code)) (read in)))
-       (mine (remove-if-not (lambda (f) (or (search "algorithms/" f) (search "solutions/ch55" f)))
+       (mine (remove-if-not (lambda (f) (or (search "algorithms/" f) (search "solutions/ch55" f) (search "solutions/ch56" f)))
                             manifest)))
   (flet ((quietly (thunk)
            (let ((*standard-output* (make-broadcast-stream))
