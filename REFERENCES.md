@@ -124,3 +124,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Perl, Y., Itai, A., and Avni, H. "Interpolation search: a log log N search." *Communications of the ACM* 21(7), 1978.
 * Ciura, M. "Best increments for the average case of Shellsort." *Fundamentals of Computation Theory*, 2001.
 * Shell, D. L. "A high-speed sorting procedure." *Communications of the ACM* 2(7), 1959.
+* de Gouw, S., Rot, J., de Boer, F. S., Bubel, R., and Hähnle, R. "OpenJDK's java.utils.Collection.sort() is broken: the good, the bad and the worst case." *CAV*, 2015.
+* McIlroy, P. "Optimistic sorting and information theoretic complexity." *SODA*, 1993.

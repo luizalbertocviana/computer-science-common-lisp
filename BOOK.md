@@ -31051,6 +31051,399 @@ Choose insertion sort among the quadratic methods unless moves dominate the cost
 
 ---
 
+# Chapter 57: Merge Sort
+
+## 57.1 Learning objectives
+
+After this chapter you can:
+
+* merge two sorted runs stably using half as much extra space as the data;
+* write merge sort top-down, bottom-up and **natural**;
+* derive the exact best-case and worst-case comparison counts;
+* count inversions while sorting;
+* explain how data too large for memory is sorted.
+
+## 57.2 Motivation
+
+The sorts of Chapter 56 are quadratic. Merge sort guarantees O(n log n) on **every** input, is stable, and reads its data in order, which suits lists, files and caches. Knuth credits an early description of it to John von Neumann in 1945.
+
+## 57.3 Intuition
+
+Two piles of exam papers, each already in order, become one ordered pile quickly: compare the two top sheets, take the smaller, repeat. You never look deeper than the tops.
+
+A single paper is a sorted pile. So merge singles into pairs, pairs into fours, and so on. Each round handles every paper once, and there are about log₂n rounds.
+
+## 57.4 Formal definitions
+
+A **run** is a contiguous sorted part of a sequence. **Merging** two sorted runs produces a sorted permutation of their elements together. It is **stable** if, among equivalent elements, those of the first run come first, each run keeping its own order.
+
+## 57.5 Mathematical foundations
+
+Merge sort's worst-case comparisons obey
+
+W(1) = 0,  W(n) = W(⌊n/2⌋) + W(⌈n/2⌉) + n − 1,
+
+tabulated in Chapter 31 and solved by the master theorem as Θ(n log n). Here we want the **exact** solution:
+
+**W(n) = n⌈log₂n⌉ − 2^⌈log₂n⌉ + 1.**
+
+*Proof.* Let D(n) = W(n+1) − W(n). Writing the recurrence for n + 1 and n, with n = 2m or n = 2m + 1, everything cancels but one half: D(n) = D(⌊n/2⌋) + 1. Since D(1) = 1, D(n) is the number of bits of n, which is ⌈log₂(n+1)⌉. The closed form has the same differences and the same value at 1. ∎
+
+For sorted input a merge stops when the left run of ⌊n/2⌋ elements is used up:
+
+B(n) = B(⌊n/2⌋) + B(⌈n/2⌉) + ⌊n/2⌋.
+
+**B(n) is the total number of 1-bits in the numbers 0, 1, …, n − 1.** *Proof:* those numbers are the even ones 2j for j < ⌈n/2⌉, with as many 1-bits as j, and the odd ones 2j + 1 for j < ⌊n/2⌋, with one more than j. Adding them gives the recurrence. ∎
+
+## 57.6 How it works
+
+| Level | Top-down on `38 27 43 3 9 82 10` |
+|---|---|
+| split | `38 27 43` \| `3 9 82 10` |
+| split | `38` \| `27 43` \| `3 9` \| `82 10` |
+| merge | `38` \| `27 43` \| `3 9` \| `10 82` |
+| merge | `27 38 43` \| `3 9 10 82` |
+| merge | `3 9 10 27 38 43 82` |
+
+To merge adjacent runs inside one vector, copy only the **left** run aside. Then fill the vector from the start of that run, taking from the copy or from the right run.
+
+## 57.7 Pseudocode
+
+```text
+merge-sort(a, start, end):
+  if end - start >= 2:
+    mid = floor((start + end) / 2)
+    merge-sort(a, start, mid); merge-sort(a, mid, end)
+    copy a[start..mid) into buffer
+    repeatedly move to a[start...] the smaller head of buffer and a[mid..end),
+      preferring buffer on ties, until buffer is empty
+```
+
+## 57.8 Common Lisp implementation
+
+### The merge
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(in-package :cs)
+
+(defun merge-adjacent (vector start mid end buffer less key)
+  "Stably merge the sorted runs [START,MID) and [MID,END) of VECTOR. BUFFER needs room for
+MID - START elements. Returns the number of pairs inverted between the two runs."
+  (replace buffer vector :start2 start :end2 mid)
+  (let ((i 0)                  ; next unused element of BUFFER
+        (left (- mid start))
+        (j mid)                ; next unused element of the right run
+        (out start)
+        (inversions 0))
+    (loop while (and (< i left) (< j end))
+          do (if (funcall less (funcall key (aref vector j)) (funcall key (aref buffer i)))
+                 (progn (setf (aref vector out) (aref vector j))
+                        (incf j)
+                        (incf inversions (- left i)))
+                 (progn (setf (aref vector out) (aref buffer i))
+                        (incf i)))
+             (incf out))
+    ;; Left-overs of the left run go at the end; those of the right are already there.
+    (replace vector buffer :start1 out :start2 i :end2 left)
+    inversions))
+```
+
+The test asks whether the **right** element is strictly less. On a tie the left one is taken, and that single choice is what makes the sort stable. When a right element jumps ahead, it passes all `left − i` elements still waiting, each of which formed an inversion with it.
+
+### Top-down
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(defun merge-sort-vector (vector less &key (key #'identity) skip-sorted)
+  "Sort VECTOR in place, stably. Returns (values VECTOR inversions). With SKIP-SORTED, two
+runs already in order are not merged."
+  (let ((buffer (make-array (floor (length vector) 2))))
+    (labels ((walk (start end)
+               (if (< (- end start) 2)
+                   0
+                   (let* ((mid (floor (+ start end) 2))
+                          (below (+ (walk start mid) (walk mid end))))
+                     (if (and skip-sorted
+                              (not (funcall less (funcall key (aref vector mid))
+                                            (funcall key (aref vector (1- mid))))))
+                         below
+                         (+ below (merge-adjacent vector start mid end buffer less key)))))))
+      (values vector (walk 0 (length vector))))))
+```
+
+`labels` lets the recursion see the buffer, so it is allocated once, not at every level. The recursion depth is only about log₂n.
+
+### Bottom-up and natural
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(defun bottom-up-merge-sort (vector less &key (key #'identity))
+  "Merge runs of width 1, 2, 4, ... No recursion. Stable."
+  (let ((n (length vector)))
+    (loop with buffer = (make-array n)
+          for width = 1 then (* 2 width)
+          while (< width n)
+          do (loop for start from 0 below (- n width) by (* 2 width)
+                   do (merge-adjacent vector start (+ start width)
+                                      (min n (+ start width width)) buffer less key)))
+    vector))
+
+(defun run-boundaries (vector less &key (key #'identity))
+  "The starts of the maximal sorted runs of VECTOR, followed by its length."
+  (let ((n (length vector)))
+    (if (zerop n)
+        (list 0)
+        (cons 0 (loop for i from 1 to n
+                      when (or (= i n)
+                               (funcall less (funcall key (aref vector i))
+                                        (funcall key (aref vector (1- i)))))
+                        collect i)))))
+
+(defun natural-merge-sort (vector less &key (key #'identity))
+  "Merge the runs already present, neighbour with neighbour, until one is left. Stable."
+  (let ((bounds (run-boundaries vector less :key key))
+        (buffer (make-array (length vector))))
+    (loop while (cddr bounds)          ; at least two runs
+          do (setf bounds
+                   (loop for tail = bounds then (cddr tail)
+                         collect (first tail) into kept
+                         while (cddr tail)
+                         do (merge-adjacent vector (first tail) (second tail) (third tail)
+                                            buffer less key)
+                         finally (return
+                                   ;; An odd run is left over: keep the final boundary.
+                                   (if (rest tail)
+                                       (append kept (list (second tail)))
+                                       kept)))))
+    vector))
+```
+
+`run-boundaries` turns runs into positions: for `1 4 2 3 0` it gives `(0 2 4 5)`. Each round removes every other inner boundary.
+
+### Testing
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(defun skipping-merge-sort (vector less &key (key #'identity))
+  (merge-sort-vector vector less :key key :skip-sorted t))
+
+(deftest test-merge-sorts
+  (check (equal (run-boundaries #(1 4 2 3 0) #'<) '(0 2 4 5)))
+  (check (equal (run-boundaries #(1 1 1) #'<) '(0 3)))
+  (check (equal (run-boundaries #() #'<) '(0)))
+  (check (for-all ((keys (gen-list (gen-integer 0 6) :max-length 40)))
+           (let ((items (loop for k in keys for tag from 0 collect (cons k tag))))
+             (loop for sorter in (list #'merge-sort-vector #'skipping-merge-sort
+                                       #'bottom-up-merge-sort #'natural-merge-sort)
+                   always (sorts-like-stable-sort-p sorter items)))))
+  ;; Inversions, against the direct quadratic definition.
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 30))
+                   (skip (gen-integer 0 1)))
+           (= (nth-value 1 (merge-sort-vector (coerce xs 'vector) #'<
+                                              :skip-sorted (= skip 1)))
+              (inversion-count xs #'<)))))
+```
+
+`sorts-like-stable-sort-p` comes from Chapter 56. One oracle checks four sorts for order, permutation and stability at once.
+
+### The exact counts
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(defun merge-worst-formula (n)
+  (let ((k (integer-length (1- n))))            ; the ceiling of log2 n
+    (1+ (- (* n k) (expt 2 k)))))
+
+(defun merge-worst-input (n)
+  "A permutation of 0 .. N-1 that forces every merge to its maximum."
+  (labels ((unmerge (values)
+             (let ((size (length values)))
+               (if (< size 2)
+                   values
+                   ;; Deal alternately, so both runs hold one of the two largest.
+                   (concatenate 'vector
+                                (unmerge (coerce (loop for i from 1 below size by 2
+                                                       collect (svref values i))
+                                                 'simple-vector))
+                                (unmerge (coerce (loop for i from 0 below size by 2
+                                                       collect (svref values i))
+                                                 'simple-vector)))))))
+    (unmerge (coerce (loop for i below n collect i) 'simple-vector))))
+
+(deftest test-merge-comparison-theorems
+  (let ((table (merge-comparisons-table 300)))
+    (loop for n from 1 to 300
+          do (check (= (aref table n) (merge-worst-formula n)))
+             (check (= (comparisons-used #'merge-sort-vector (merge-worst-input n))
+                       (merge-worst-formula n)))
+             (check (= (comparisons-used #'merge-sort-vector
+                                         (coerce (loop for i below n collect i) 'vector))
+                       (loop for i below n sum (logcount i))))))
+  ;; No permutation of up to 7 elements costs more than the formula.
+  (loop for n from 1 to 7
+        do (let ((worst 0))
+             (map-permutations
+              (lambda (list)
+                (setf worst (max worst (comparisons-used #'merge-sort-vector
+                                                         (coerce list 'vector)))))
+              (loop for i below n collect i))
+             (check (= worst (merge-worst-formula n)))))
+  ;; Already sorted: the shortcuts need only n-1 comparisons.
+  (let ((sorted (coerce (loop for i below 1000 collect i) 'vector)))
+    (check (= (comparisons-used #'skipping-merge-sort sorted) 999))
+    (check (= (comparisons-used #'natural-merge-sort sorted) 999)))
+  ;; Natural merge sort with r runs: one scan, then at most ceiling(log2 r) rounds.
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 40)))
+           (let* ((v (coerce xs 'vector))
+                  (runs (1- (length (run-boundaries v #'<)))))
+             (<= (comparisons-used #'natural-merge-sort v)
+                 (+ (max 0 (1- (length v)))
+                    (* (length v) (integer-length (max 0 (1- runs))))))))))
+
+(deftest test-merge-comparison-table
+  (let ((v (shuffled-vector 1000 1)))
+    (check (equal (list (comparisons-used #'merge-sort-vector v)
+                        (comparisons-used #'skipping-merge-sort v)
+                        (comparisons-used #'bottom-up-merge-sort v)
+                        (comparisons-used #'natural-merge-sort v))
+                  '(8723 9409 8719 9247)))))
+```
+
+On the shuffled input of Chapter 56 (n = 1000), where insertion sort used 247,623 comparisons:
+
+| Variant | Comparisons |
+|---|---|
+| top-down | 8,723 |
+| top-down, skipping ordered runs | 9,409 |
+| bottom-up | 8,719 |
+| natural | 9,247 |
+
+The worst case W(1000) is 8,977. On shuffled data the shortcuts **cost** comparisons: ordered neighbours are rare, and looking for them is not free. These are counts on one input, not timings.
+
+### Lists
+
+Chapter 13, Exercise 7, merge-sorts a linked list by relinking its conses, with no buffer at all. Merging suits lists because it only ever looks at the heads. The standard does not require any particular algorithm of `stable-sort`.
+
+### Data larger than memory
+
+**External merge sort** first cuts the input into pieces that fit in memory, sorts each, and writes it out as a run. It then merges k runs at a time, holding only one block per run. Here lists stand for files, and the k-way merge is `merge-many` from Chapter 43.
+
+```lisp
+;;; [tested] algorithms/ch57-merge-sort.lisp
+(defun external-merge-sort (numbers memory fan-in)
+  "Simulate sorting reals with room for MEMORY of them, merging FAN-IN runs at a time.
+Returns (values sorted passes); a pass reads and writes all the data once."
+  (check-type memory (integer 1))
+  (check-type fan-in (integer 2))
+  (let ((runs (loop with rest = numbers
+                    while rest
+                    collect (sort (loop repeat memory
+                                        while rest
+                                        collect (pop rest))
+                                  #'<)))
+        (passes (if numbers 1 0)))
+    (loop while (rest runs)
+          do (incf passes)
+             (setf runs (loop while runs
+                              collect (merge-many (loop repeat fan-in
+                                                        while runs
+                                                        collect (pop runs))))))
+    (values (first runs) passes)))
+
+(deftest test-external-merge-sort
+  (check (for-all ((xs (gen-list (gen-integer 0 99) :max-length 60))
+                   (memory (gen-integer 1 8))
+                   (fan-in (gen-integer 2 5)))
+           (multiple-value-bind (sorted passes) (external-merge-sort xs memory fan-in)
+             (let ((initial (ceiling (length xs) memory)))
+               (and (equal sorted (sort (copy-list xs) #'<))
+                    (= passes (if (null xs)
+                                  0
+                                  (1+ (loop for p from 0
+                                            when (>= (expt fan-in p) initial)
+                                              return p))))))))))
+```
+
+With a memory of M items, fan-in k and N items, there are 1 + ⌈log_k⌈N/M⌉⌉ passes. A larger fan-in means fewer passes but smaller blocks per run, hence more seeks on a disk.
+
+## 57.9 Correctness
+
+**Merge.** Let the left run have L elements, of which i are used, and let j count those used from the right. The next write is at `start + i + j`, and the next unread right element is at `mid + j = start + L + j`. While i < L the write is strictly below it, so **no unread element is overwritten**. Each step writes the least remaining element, since both runs are sorted and their heads are their minima. ∎
+
+**Sort.** By induction on length: a range of fewer than two elements is sorted; otherwise both halves are sorted by hypothesis and merge combines them. Each merge preserves the order of equal elements, so the whole sort is stable. ∎
+
+**Skipping.** If the first element of the right run is not less than the last of the left, the concatenation is already sorted and no pair is inverted across it.
+
+**Inversions.** Every pair of positions is first brought into one range by exactly one merge. An inverted pair is counted there, and nowhere else. ∎
+
+**Natural.** Each round merges neighbouring runs, so r runs become ⌈r/2⌉, ending with one.
+
+## 57.10 Complexity analysis
+
+| Variant | Best comparisons | Worst comparisons | Extra space |
+|---|---|---|---|
+| top-down | Θ(n log n) | n⌈log₂n⌉ − 2^⌈log₂n⌉ + 1 | n/2 buffer + O(log n) stack |
+| top-down, skipping | n − 1 | the above plus n − 1 | the same |
+| bottom-up | Θ(n log n) | O(n log n) | n buffer |
+| natural | n − 1 | O(n log r), r runs | n buffer + boundaries |
+
+All take Θ(n log n) time in the worst case. Without the shortcuts, every element still moves at every level, even on sorted input.
+
+The information-theoretic bound ⌈log₂ n!⌉ is about n log₂n − 1.44 n (Chapter 34), so merge sort is within a linear term of optimal.
+
+## 57.11 Practical applications
+
+* **Stable sorting** of records in standard libraries of many languages.
+* **Databases:** sorting and sort-merge joins over tables larger than memory.
+* **Parallel sorting:** the two halves are independent.
+* **Counting disagreement** between two rankings, which is an inversion count.
+
+## 57.12 Alternatives and comparisons
+
+Insertion sort is better for tiny or nearly ordered ranges. Quicksort (Chapter 58) sorts in place and is often faster on arrays, but is not stable and has a quadratic worst case. Heapsort (Chapter 59) is in place and O(n log n), but not stable. Choose merge sort when stability, a guaranteed bound or sequential access matters and O(n) extra space is acceptable.
+
+**Timsort** is a natural merge sort with many refinements: it extends short runs by insertion sort and controls which runs are merged when. That control is subtle: in 2015 de Gouw and colleagues found by formal verification that the Java implementation could break its own invariant.
+
+## 57.13 Common mistakes
+
+* Taking the right element on ties (`<=` instead of testing right < left).
+* Allocating a new buffer in every recursive call.
+* Forgetting the leftover left elements.
+* Forgetting the unpaired last run in bottom-up or natural variants.
+* Using `subseq` in the recursion, which copies at every level.
+
+## 57.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `merge-adjacent` and the sorts | **Functions.** |
+| the two branches of the merge loop | **Left written out.** A macro to merge them would hide which side wins a tie, the one line that matters. |
+| `walk` | **A local function** (`labels`), to share the buffer. |
+
+## 57.15 Exercises
+
+1. *(Intermediate)* Make merge sort switch to insertion sort for ranges of at most `cutoff` elements.
+2. *(Intermediate)* Merge-sort a list bottom-up without ever computing its length, using an array of pending runs that behaves like a binary counter.
+3. *(Advanced)* Count the pairs i < j with a[i] > 2 a[j] in O(n log n).
+4. *(Advanced)* Merge two adjacent runs stably with no buffer, using rotations.
+
+## 57.16 Further reading
+
+* Knuth, *The Art of Computer Programming*, Volume 3, sections 5.2.4 (merging) and 5.4 (external sorting).
+* McIlroy, "Optimistic sorting and information theoretic complexity," *SODA*, 1993.
+* de Gouw, Rot, de Boer, Bubel and Hähnle, "OpenJDK's java.utils.Collection.sort() is broken," *CAV*, 2015.
+* Peters, the `listsort.txt` notes in the CPython sources.
+
+## 57.17 Chapter summary
+
+* Merge two runs by comparing heads; prefer the left on ties.
+* Worst case: n⌈log₂n⌉ − 2^⌈log₂n⌉ + 1 comparisons. Sorted input: the 1-bits of 0 … n−1.
+* Counting what jumps ahead counts inversions.
+* Natural merge sort exploits existing order; external merge sort exploits sequential access.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -31261,4 +31654,9 @@ Notes, for honesty:
   3. Two wrong chapter references in the draft were corrected before release (`rotatef` is Chapter 23; permutation cycles had no earlier chapter and are now defined in place).
   4. **Not established.** Proofs are by hand. The Shell sort gap results and the further-reading citations are from memory. Comparison counts are for two fixed inputs; no timing was measured.
 
-*End of installment 34. Next: Part V, Chapter 57 (see PROGRESS.md).*
+* **Installment 35 (chapter 57).** Environment: SBCL 2.2.9.debian. All three modes: 590 tests, 934634 checks, 0 failures; the kit is unchanged at 19 tests, 223 checks.
+  1. The duplicate-name check **failed** an early build: the solution redefined `reverse-range` from chapter 38. The copy was removed and the chapter 38 function is reused.
+  2. **Mutation testing:** 15 mutants tried. 14 are detected and the no-op control survives. The other (a full-size merge buffer in place of a half-size one) changes memory use but no result, so tests of output cannot see it; it was removed from the mutant file. Solution code was not mutated.
+  3. **Not established.** Proofs are by hand. The history of merge sort, the Timsort finding and the further-reading citations are from memory. The half-size buffer is argued, not measured. No timing was measured.
+
+*End of installment 35. Next: Part V, Chapter 58 (see PROGRESS.md).*
