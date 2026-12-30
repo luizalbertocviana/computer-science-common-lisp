@@ -32240,6 +32240,294 @@ Choose merge sort for stability, quicksort or introsort for general array sortin
 
 ---
 
+# Chapter 60: Counting Sort
+
+## 60.1 Learning objectives
+
+After this chapter you can:
+
+* sort small-range integer keys in Θ(n + k) time without comparing them;
+* explain why the n log n lower bound does not apply;
+* write the stable version and say why stability matters;
+* sort in place when stability is not needed;
+* use the same counting technique to group data.
+
+## 60.2 Motivation
+
+Chapters 57-59 cannot beat about n log₂n comparisons (Chapter 34). But sorting a million exam scores from 0 to 100 need not compare any two of them: count how many there are of each, and write them out. Seward described counting sort in 1954, as part of a radix sort.
+
+## 60.3 Intuition
+
+A mail room has one pigeonhole per department. Each letter goes straight into its hole; no letter is ever held against another. Emptying the holes from first to last gives the letters in department order, and letters for one department stay in the order they arrived.
+
+## 60.4 Formal definitions
+
+Let each element x have an integer **key** κ(x) with low ≤ κ(x) ≤ high, and let k = high − low + 1 be the size of the **key range**. The **start** of key j is the number of elements with a smaller key. In a sorted arrangement the elements with key j occupy exactly the positions [start(j), start(j + 1)).
+
+## 60.5 Mathematical foundations
+
+If c(j) counts the elements with key j, then start(j) is the **prefix sum** c(low) + … + c(j − 1) (Chapter 38). One pass computes all the counts and one pass all the sums.
+
+**Why the lower bound does not apply.** Chapter 34's bound counts yes/no comparisons. Using a key as an array index has k possible outcomes in one step, which the decision-tree model does not allow.
+
+## 60.6 How it works
+
+Sorting the scores `3 1 3 0 1` with keys 0 to 3.
+
+| Stage | j = 0 | 1 | 2 | 3 | end |
+|---|---|---|---|---|---|
+| count of key j | 1 | 2 | 0 | 2 | |
+| start of key j | 0 | 1 | 3 | 3 | 5 |
+
+Now read the input from left to right. Each element goes to the current start of its key, which then moves up one: 3 to position 3, 1 to position 1, 3 to position 4, 0 to position 0, 1 to position 2. Result: `0 1 1 3 3`.
+
+## 60.7 Pseudocode
+
+```text
+counting-sort(a, low, high):
+  count the keys
+  turn counts into starting positions
+  for x in a, in order:
+    output[next[key(x)]] = x;  next[key(x)] += 1
+```
+
+## 60.8 Common Lisp implementation
+
+### Keys alone
+
+If the elements **are** the keys, they need not be moved at all, only counted and written again.
+
+```lisp
+;;; [tested] algorithms/ch60-counting-sort.lisp
+(in-package :cs)
+
+(defun counting-sort-integers (vector high)
+  "A new vector: the integers of VECTOR, each in [0, HIGH], in order."
+  (let ((counts (make-array (1+ high) :initial-element 0))
+        (result (make-array (length vector)))
+        (out 0))
+    (loop for x across vector
+          do (incf (aref counts x)))
+    (loop for value from 0 to high
+          do (loop repeat (aref counts value)
+                   do (setf (aref result out) value)
+                      (incf out)))
+    result))
+```
+
+This is useless for records: it writes new integers and loses whatever travelled with each key.
+
+### The stable sort
+
+```lisp
+;;; [tested] algorithms/ch60-counting-sort.lisp
+(defun count-starts (vector key low high)
+  "A vector S of length HIGH-LOW+2: S[j] counts the elements whose key is below LOW+j."
+  (let ((starts (make-array (+ (- high low) 2) :initial-element 0)))
+    (loop for x across vector
+          do (let ((k (funcall key x)))
+               (unless (and (integerp k) (<= low k high))
+                 (error "Key ~S is not an integer in [~D, ~D]." k low high))
+               (incf (aref starts (1+ (- k low))))))
+    (loop for j from 1 below (length starts)
+          do (incf (aref starts j) (aref starts (1- j))))
+    starts))
+
+(defun counting-sort (vector &key (key #'identity) low high)
+  "A new vector holding the elements of VECTOR in order of their integer keys. Stable.
+LOW and HIGH default to the least and greatest key present. VECTOR is not modified."
+  (if (zerop (length vector))
+      (vector)
+      (let* ((low (or low (loop for x across vector minimize (funcall key x))))
+             (high (or high (loop for x across vector maximize (funcall key x))))
+             (next (count-starts vector key low high))
+             (result (make-array (length vector))))
+        (loop for x across vector
+              do (let ((j (- (funcall key x) low)))
+                   (setf (aref result (aref next j)) x)
+                   (incf (aref next j))))
+        result)))
+```
+
+Two details deserve notice. The counts are stored **one place to the right**, so that the running sum directly yields starting positions. And the placing pass reads left to right, so equal keys keep their order. Many textbooks instead compute end positions and read backwards; both are stable.
+
+The function reports a bad key with an error rather than indexing outside the table. `key` is called more than once per element, so it should be cheap and always give the same answer.
+
+### Testing
+
+```lisp
+;;; [tested] algorithms/ch60-counting-sort.lisp
+(defun counting-sorter (vector less &key (key #'identity))
+  "COUNTING-SORT with the argument list of the comparison sorts; LESS is ignored."
+  (declare (ignore less))
+  (counting-sort vector :key key))
+
+(deftest test-counting-sort
+  (check (equalp (count-starts #(3 1 3 0 1) #'identity 0 3) #(0 1 3 3 5)))
+  (check (equalp (counting-sort #()) #()))
+  (check (equalp (counting-sort-integers #() 5) #()))
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 30)))
+           (let ((expected (coerce (sort (copy-list xs) #'<) 'vector))
+                 (input (coerce xs 'vector)))
+             (and (equalp (counting-sort-integers input 9) expected)
+                  (equalp (counting-sort input) expected)
+                  (equalp (counting-sort input :low -3 :high 12) expected)
+                  (equalp input (coerce xs 'vector))))))       ; untouched
+  ;; Stability, with negative keys.
+  (check (for-all ((keys (gen-list (gen-integer -4 4) :max-length 30)))
+           (sorts-like-stable-sort-p
+            #'counting-sorter (loop for k in keys for tag from 0 collect (cons k tag)))))
+  ;; Keys outside the stated range, or not integers, are refused BY OUR CHECK:
+  ;; SIMPLE-ERROR, not whatever an out-of-bounds array access would signal.
+  (dolist (bad (list (lambda () (counting-sort #(1 5) :low 0 :high 4))
+                     (lambda () (counting-sort #(-1 2) :low 0 :high 4))
+                     (lambda () (counting-sort #(1 3/2 2)))))
+    (check (handler-case (progn (funcall bad) nil) (simple-error () t)))))
+```
+
+### In place: American flag sort
+
+The result vector can be avoided. Count first, so that each key's final block is known; then carry elements into their blocks by exchanging. McIlroy, Bostic and McIlroy named this **American flag sort**, after the stripes.
+
+```lisp
+;;; [tested] algorithms/ch60-counting-sort.lisp
+(defun american-flag-sort (vector low high &key (key #'identity))
+  "Sort VECTOR in place by integer keys in [LOW, HIGH]. Not stable.
+Returns (values VECTOR exchanges)."
+  (let* ((starts (count-starts vector key low high))
+         (next (copy-seq starts))
+         (exchanges 0))
+    (loop for block from 0 to (- high low)
+          do (loop while (< (aref next block) (aref starts (1+ block)))
+                   do (let* ((here (aref next block))
+                             (home (- (funcall key (aref vector here)) low)))
+                        (cond ((= home block)
+                               (incf (aref next block)))
+                              (t
+                               (rotatef (aref vector here) (aref vector (aref next home)))
+                               (incf (aref next home))
+                               (incf exchanges))))))
+    (values vector exchanges)))
+
+(deftest test-american-flag-sort
+  (check (for-all ((keys (gen-list (gen-integer -3 6) :max-length 30)))
+           (let ((items (coerce (loop for k in keys for tag from 0 collect (cons k tag))
+                                'vector)))
+             (multiple-value-bind (v exchanges)
+                 (american-flag-sort (copy-seq items) -3 6 :key #'car)
+               (and (equal (map 'list #'car v) (sort (copy-list keys) #'<))
+                    ;; The same records, none lost or duplicated.
+                    (equalp (counting-sort v :key #'cdr) items)
+                    (<= exchanges (length keys)))))))
+  ;; Nothing to move, and one pair to swap.
+  (check (= (nth-value 1 (american-flag-sort (vector 0 0 1 2) 0 2)) 0))
+  (check (= (nth-value 1 (american-flag-sort (vector 1 0) 0 1)) 1))
+  (check (not (for-all ((keys (gen-list (gen-integer 0 2) :max-length 8)))
+                (sorts-like-stable-sort-p
+                 (lambda (v less &key key)
+                   (declare (ignore less))
+                   (values (american-flag-sort v 0 2 :key key)))
+                 (loop for k in keys for tag from 0 collect (cons k tag)))))))
+```
+
+Each exchange puts one element into its own block, where it is never touched again, so there are at most n exchanges.
+
+### Counting to group: compact adjacency lists
+
+The starting positions are valuable in themselves. A directed graph on vertices 0 to n − 1 can be stored as two flat vectors (Chapter 52 discussed representations): `targets`, holding every edge's head, grouped by tail, and `starts`, saying where each group begins.
+
+```lisp
+;;; [tested] algorithms/ch60-counting-sort.lisp
+(defun adjacency-rows (vertex-count edges)
+  "EDGES is a list of (from . to). Returns (values STARTS TARGETS): the successors of V
+are TARGETS from (AREF STARTS V) below (AREF STARTS (1+ V)), in the order given."
+  (let ((edges (coerce edges 'vector)))
+    (values (count-starts edges #'car 0 (1- vertex-count))
+            (map 'vector #'cdr
+                 (counting-sort edges :key #'car :low 0 :high (1- vertex-count))))))
+
+(deftest test-adjacency-rows
+  (multiple-value-bind (starts targets)
+      (adjacency-rows 4 '((2 . 0) (0 . 1) (2 . 3) (0 . 2)))
+    (check (equalp starts #(0 2 2 4 4)))
+    (check (equalp targets #(1 2 0 3))))
+  (multiple-value-bind (starts targets) (adjacency-rows 3 '())
+    (check (equalp starts #(0 0 0 0)))
+    (check (equalp targets #()))))
+```
+
+Building it costs Θ(n + m) for m edges. The same shape appears in sparse matrices, under the name *compressed sparse row*.
+
+## 60.9 Correctness
+
+**Positions.** After the counting pass, entry j + 1 holds c(low + j). After the running sum, entry j holds the number of elements with keys below low + j. So the blocks [start(j), start(j + 1)) are disjoint, cover [0, n), and each has exactly the size its key needs.
+
+**Stable sort.** Invariant of the placing pass: `next[j]` is the start of block j plus the number of elements with that key already placed. So the t-th element with a key, in input order, lands at offset t of its block: every position is written once, keys come out in order, and equal keys keep their order. ∎
+
+**American flag sort.** Invariant: in each block, positions before `next` hold elements that belong there. An exchange happens only when the element at `here` belongs to another block `home`. That block is then not yet full, so `next[home]` is inside it. When the loop for a block ends, the block is full of its own elements; blocks already finished are never chosen as `home`, because no element of theirs remains outside. ∎
+
+Each step of the inner loop advances some `next`, and their total advance is bounded by n, so it terminates.
+
+## 60.10 Complexity analysis
+
+| | Time | Extra space | Stable |
+|---|---|---|---|
+| `counting-sort-integers` | Θ(n + k) | Θ(k) and the result | not applicable |
+| `counting-sort` | Θ(n + k) | Θ(n + k) | yes |
+| `american-flag-sort` | Θ(n + k) | Θ(k) | no |
+
+The k term is real. Sorting ten numbers spread over a range of a million creates a table of a million entries and reads all of it. Counting sort is linear **in n** only when k = O(n). Also, when `low` and `high` are omitted, one extra pass finds each of them.
+
+## 60.11 Practical applications
+
+* **A pass of radix sort**, which is why stability matters (Chapter 61).
+* **Ages, grades, bytes, characters** and other small ranges.
+* **Building indexes:** compact graphs, sparse matrices, bucketing records by category.
+* **Histograms**, which are the counting pass on its own.
+
+## 60.12 Alternatives and comparisons
+
+Use a comparison sort when keys are not small integers or k is far larger than n. Use radix sort when keys are large integers that split into small digits. When keys are few but not integers, count with a hash table and sort the distinct keys.
+
+## 60.13 Common mistakes
+
+* A table of size `high` rather than `high − low + 1`, or forgetting negative keys.
+* Off-by-one between "count of j" and "start of j".
+* Placing left to right with **end** positions, which reverses equal keys.
+* Using the keys-only version on records.
+* Trusting the key range of untrusted input: a single huge key makes a huge table.
+
+## 60.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| the sorts, `count-starts` | **Functions.** |
+| the counting loop | **`loop ... across`**, part of the standard. |
+| a `define-counting-sort` macro specialised to one key type | **Rejected.** Type declarations in an ordinary function serve the same end. |
+
+## 60.15 Exercises
+
+1. *(Beginner)* Return the distinct values of a vector of integers in [0, k) in order, using one bit per possible value.
+2. *(Intermediate)* Preprocess n integers in [0, k) so that "how many lie in [a, b]?" takes constant time.
+3. *(Intermediate)* Sort dates given as (month . day) using two passes of counting sort.
+4. *(Advanced)* Split the input into p chunks that could be counted by separate workers. Combine their counts so that the result is still stable.
+
+## 60.16 Further reading
+
+* Knuth, *The Art of Computer Programming*, Volume 3, section 5.2 (sorting by distribution counting).
+* Seward, "Information sorting in the application of electronic digital computers to business operations," MIT Digital Computer Laboratory report, 1954.
+* McIlroy, Bostic and McIlroy, "Engineering radix sort," *Computing Systems* 6(1), 1993.
+
+## 60.17 Chapter summary
+
+* Count the keys, take prefix sums, place each element.
+* Θ(n + k), outside the comparison lower bound.
+* The left-to-right placing pass is stable.
+* American flag sort needs no output vector but gives up stability.
+* The starting positions are a compact index by themselves.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -32466,4 +32754,9 @@ Notes, for honesty:
   2. **Mutation testing:** 10 mutants. 1 survived the first run: removing the heapsort fallback went unnoticed, because items the adversary never compared stayed equal and so looked sorted. The test now requires all the adversary's values to be distinct. The same guard was added to chapter 58's introsort test, with one further mutant there (13 in that chapter). All are then detected and the no-op controls survive. Solution code was not mutated.
   3. **Not established.** Proofs are by hand. Wegener's bounds, the remark about caches, history and citations are from memory. No timing was measured.
 
-*End of installment 37. Next: Part V, Chapter 60 (see PROGRESS.md).*
+* **Installment 38 (chapter 60).** Environment: SBCL 2.2.9.debian. All three modes: 608 tests, 935029 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed. One wrong chapter reference (graph representations) was found and corrected afterwards.
+  2. **Mutation testing:** 12 mutants. 5 survived the first run. Three showed weak tests (a bad key could pass by crashing on an array index, not by our check; the exchange count of American flag sort was only bounded). Tests were tightened. Two cannot change behaviour and were removed from the mutant file. The remaining 10 are detected and the no-op control survives. Solution code was not mutated.
+  3. **Not established.** Proofs are by hand. History and citations are from memory. No timing was measured.
+
+*End of installment 38. Next: Part V, Chapter 61 (see PROGRESS.md).*

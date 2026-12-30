@@ -134,3 +134,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Floyd, R. W. "Algorithm 245: Treesort 3." *Communications of the ACM* 7(12), 1964.
 * Wegener, I. "Bottom-up-heapsort, a new variant of heapsort beating, on an average, quicksort (if n is not very small)." *Theoretical Computer Science* 118(1), 1993.
 * Williams, J. W. J. "Algorithm 232: Heapsort." *Communications of the ACM* 7(6), 1964.
+* McIlroy, P. M., Bostic, K., and McIlroy, M. D. "Engineering radix sort." *Computing Systems* 6(1), 1993.
+* Seward, H. H. "Information sorting in the application of electronic digital computers to business operations." MIT Digital Computer Laboratory, 1954.
