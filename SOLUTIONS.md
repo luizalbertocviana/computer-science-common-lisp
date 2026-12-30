@@ -5633,3 +5633,204 @@ The maximum found by the test is 4.
               (loop for tail on xs
                     sum (count-if (lambda (y) (> (car tail) (* 2 y))) (cdr tail)))))))
 ```
+
+---
+
+## Chapter 58
+
+**58.1** It is stable, because each of the three lists keeps the order in which elements arrived. It uses Θ(n) new conses at every level.
+
+**58.2** The range processed next is the smaller one, at most half the current range. So each pending range lies under one at least half the size of the one before, and no more than log₂n can wait at once.
+
+**58.3** The adversary still forces quadratically many comparisons: a better rule changes the constant, not the fact.
+
+**58.4** Partition the bolts around a random nut, which also finds its bolt. Then partition the nuts around that bolt. Both sides now correspond, so recurse. This is quicksort with its pivot borrowed from the other set.
+
+```lisp
+;;; [tested] solutions/ch58.lisp
+(in-package :cs)
+
+(defun list-quicksort (list less &key (key #'identity))
+  (if (null (cdr list))
+      list
+      (let ((p (funcall key (nth (floor (length list) 2) list)))
+            (small '()) (same '()) (large '()))
+        (dolist (x list)
+          (let ((k (funcall key x)))
+            (cond ((funcall less k p) (push x small))
+                  ((funcall less p k) (push x large))
+                  (t (push x same)))))
+        (append (list-quicksort (nreverse small) less :key key)
+                (nreverse same)
+                (list-quicksort (nreverse large) less :key key)))))
+
+(defun stack-quicksort (vector less)
+  "Returns (values VECTOR greatest-stack-size)."
+  (let ((stack (list (cons 0 (length vector))))
+        (size 1)
+        (greatest 1))
+    (loop while stack
+          do (destructuring-bind (start . end) (pop stack)
+               (decf size)
+               (loop while (> (- end start) 1)
+                     do (multiple-value-bind (left-end right-start)
+                            (hoare-partition vector start end
+                                             (floor (+ start end) 2) less #'identity)
+                          (cond ((< (- left-end start) (- end right-start))
+                                 (push (cons right-start end) stack)
+                                 (setf end left-end))
+                                (t (push (cons start left-end) stack)
+                                   (setf start right-start)))
+                          (setf greatest (max greatest (incf size)))))))
+    (values vector greatest)))
+
+(defun ninther-pivot (vector start end less key)
+  (let ((step (floor (- end start) 8)))
+    (flet ((median (i j k) (median-index vector i j k less key)))
+      (if (zerop step)
+          (median-of-three-pivot vector start end less key)
+          (let ((mid (floor (+ start end) 2))
+                (last (1- end)))
+            (median (median start (+ start step) (+ start step step))
+                    (median (- mid step) mid (+ mid step))
+                    (median (- last step step) (- last step) last)))))))
+
+(defun match-nuts-and-bolts (nuts bolts)
+  "Sorts the vectors NUTS and BOLTS of reals, comparing only nut with bolt."
+  (let ((rng (make-rng 11)))
+    (labels ((split (vector start end size)
+               ;; (SIZE element) is negative, zero or positive: below, fits, above.
+               (let ((low start) (i start) (high end))
+                 (loop while (< i high)
+                       do (let ((sign (funcall size (aref vector i))))
+                            (cond ((minusp sign)
+                                   (rotatef (aref vector low) (aref vector i))
+                                   (incf low) (incf i))
+                                  ((plusp sign)
+                                   (decf high)
+                                   (rotatef (aref vector i) (aref vector high)))
+                                  (t (incf i)))))
+                 low))
+             (walk (start end)
+               (when (< start end)
+                 (let* ((nut (aref nuts (+ start (random-below rng (- end start)))))
+                        (m (split bolts start end (lambda (bolt) (signum (- bolt nut)))))
+                        (bolt (aref bolts m)))
+                   (split nuts start end (lambda (n) (signum (- n bolt))))
+                   (walk start m)
+                   (walk (1+ m) end)))))
+      (walk 0 (length nuts))))
+  (values nuts bolts))
+
+(deftest test-solutions-58
+  (check (for-all ((keys (gen-list (gen-integer 0 6) :max-length 40)))
+           (let ((items (loop for k in keys for tag from 0 collect (cons k tag))))
+             (and (equal (list-quicksort items #'< :key #'car)
+                         (stable-sort (copy-list items) #'< :key #'car))
+                  (multiple-value-bind (v greatest)
+                      (stack-quicksort (coerce keys 'vector) #'<)
+                    (and (equalp v (coerce (sort (copy-list keys) #'<) 'vector))
+                         (<= greatest (max 1 (integer-length (length keys))))))))))
+  (let ((sorter (quicksort-sorter #'hoare-partition #'ninther-pivot)))
+    (check (equalp (funcall sorter (shuffled-vector 500 3) #'<)
+                   (coerce (loop for i below 500 collect i) 'vector)))
+    (check (> (nth-value 1 (antiquicksort sorter 1000)) 50000)))
+  (loop for n from 0 to 40
+        do (multiple-value-bind (nuts bolts)
+               (match-nuts-and-bolts (shuffled-vector n 1) (shuffled-vector n 2))
+             (let ((sorted (coerce (loop for i below n collect i) 'vector)))
+               (check (equalp nuts sorted))
+               (check (equalp bolts sorted))))))
+```
+
+---
+
+## Chapter 59
+
+**59.1** Reversing the order makes the largest-first routine find the smallest, at the back; reversing the vector brings them to the front.
+
+**59.2** A node has d children, so a level costs d comparisons (d − 1 to find the largest, one against `x`) and there are log_d n levels. The product d / ln d is smallest near d = 3.
+
+**59.3** Break ties by original position. This needs Θ(n) extra space, losing the main attraction.
+
+**59.4** The next largest is always a child of one already taken. Keep those candidates in a priority queue (Chapter 43): each of k steps removes one and adds at most two.
+
+```lisp
+;;; [tested] solutions/ch59.lisp
+(in-package :cs)
+
+(defun sort-smallest (vector k less)
+  (sort-largest vector k (lambda (a b) (funcall less b a)))
+  (nreverse vector))
+
+(defun d-ary-heapsort (vector less d)
+  (check-type d (integer 2))
+  (flet ((sift (i size)
+           (let ((x (aref vector i)))
+             (loop for first-child = (1+ (* d i))
+                   while (< first-child size)
+                   do (let ((best first-child))
+                        (loop for c from (1+ first-child) below (min size (+ first-child d))
+                              when (funcall less (aref vector best) (aref vector c))
+                                do (setf best c))
+                        (unless (funcall less x (aref vector best))
+                          (return))
+                        (setf (aref vector i) (aref vector best)
+                              i best)))
+             (setf (aref vector i) x))))
+    (let ((n (length vector)))
+      (loop for i from (floor (- n 2) d) downto 0
+            do (when (> n 1) (sift i n)))
+      (loop for size from (1- n) downto 1
+            do (rotatef (aref vector 0) (aref vector size))
+               (sift 0 size))))
+  vector)
+
+(defun stable-heapsort (vector less &key (key #'identity))
+  (let ((tagged (coerce (loop for x across vector for i from 0 collect (cons i x))
+                        'vector)))
+    (heapsort-vector
+     tagged
+     (lambda (a b)
+       (let ((ka (funcall key (cdr a)))
+             (kb (funcall key (cdr b))))
+         (cond ((funcall less ka kb) t)
+               ((funcall less kb ka) nil)
+               (t (< (car a) (car b)))))))
+    (map-into vector #'cdr tagged)))
+
+(defun heap-kth-largest (vector k)
+  "The K-th largest (from 1) of a max-heap of reals, which is not modified."
+  (check-type k (integer 1))
+  (assert (<= k (length vector)))
+  (let ((candidates (make-bheap (lambda (i j) (> (aref vector i) (aref vector j)))
+                                '(0))))
+    (loop repeat (1- k)
+          do (let ((i (bheap-pop candidates)))
+               (loop for child from (1+ (* 2 i)) to (+ 2 (* 2 i))
+                     when (< child (length vector))
+                       do (bheap-push candidates child))))
+    (aref vector (bheap-peek candidates))))
+
+(deftest test-solutions-59
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 30))
+                   (k (gen-integer 0 30))
+                   (d (gen-integer 2 6)))
+           (let* ((sorted (sort (copy-list xs) #'<))
+                  (kept (min k (length xs)))
+                  (items (loop for x in xs for tag from 0 collect (cons x tag))))
+             (and (equal (coerce (subseq (sort-smallest (coerce xs 'vector) k #'<) 0 kept)
+                                 'list)
+                         (subseq sorted 0 kept))
+                  (equal (coerce (d-ary-heapsort (coerce xs 'vector) #'< d) 'list) sorted)
+                  (equalp (stable-heapsort (coerce items 'vector) #'< :key #'car)
+                          (coerce (stable-sort (copy-list items) #'< :key #'car) 'vector))))))
+  (check (for-all ((xs (gen-list (gen-integer 0 20) :max-length 30)))
+           (let ((heap (heapsort-range (coerce xs 'vector) 0 (length xs) #'< #'identity
+                                       :count 0)))
+             (and (equalp heap (heapsort-range (copy-seq heap) 0 (length xs)
+                                               #'< #'identity :count 0))
+                  (loop for k from 1
+                        for expected in (sort (copy-list xs) #'>)
+                        always (= (heap-kth-largest heap k) expected)))))))
+```

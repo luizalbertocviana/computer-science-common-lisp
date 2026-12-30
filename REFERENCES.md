@@ -126,3 +126,11 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Shell, D. L. "A high-speed sorting procedure." *Communications of the ACM* 2(7), 1959.
 * de Gouw, S., Rot, J., de Boer, F. S., Bubel, R., and Hähnle, R. "OpenJDK's java.utils.Collection.sort() is broken: the good, the bad and the worst case." *CAV*, 2015.
 * McIlroy, P. "Optimistic sorting and information theoretic complexity." *SODA*, 1993.
+* Bentley, J. L., and McIlroy, M. D. "Engineering a sort function." *Software: Practice and Experience* 23(11), 1993.
+* Hoare, C. A. R. "Quicksort." *The Computer Journal* 5(1), 1962.
+* McIlroy, M. D. "A killer adversary for quicksort." *Software: Practice and Experience* 29(4), 1999.
+* Musser, D. R. "Introspective sorting and selection algorithms." *Software: Practice and Experience* 27(8), 1997.
+* Sedgewick, R. "Implementing Quicksort programs." *Communications of the ACM* 21(10), 1978.
+* Floyd, R. W. "Algorithm 245: Treesort 3." *Communications of the ACM* 7(12), 1964.
+* Wegener, I. "Bottom-up-heapsort, a new variant of heapsort beating, on an average, quicksort (if n is not very small)." *Theoretical Computer Science* 118(1), 1993.
+* Williams, J. W. J. "Algorithm 232: Heapsort." *Communications of the ACM* 7(6), 1964.

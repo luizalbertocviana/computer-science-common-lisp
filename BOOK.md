@@ -31444,6 +31444,802 @@ Insertion sort is better for tiny or nearly ordered ranges. Quicksort (Chapter 5
 
 ---
 
+# Chapter 58: Quicksort
+
+## 58.1 Learning objectives
+
+After this chapter you can:
+
+* partition a vector in place in three ways and prove each correct;
+* choose a pivot rule, and know what each rule does **not** protect against;
+* handle duplicate keys without quadratic time;
+* build a worst-case input for any deterministic quicksort;
+* guarantee O(n log n) comparisons with **introsort**.
+
+## 58.2 Motivation
+
+Merge sort guarantees its bound but needs a buffer. Quicksort, published by Hoare in the early 1960s, sorts **in place** and its inner loop is very short. The price is a quadratic worst case that is easy to hit by accident and, as this chapter shows, easy to provoke on purpose.
+
+## 58.3 Intuition
+
+Pick one student and ask everyone shorter to stand on the left, everyone taller on the right. That student is now exactly where they belong, for good. Each side is a smaller copy of the same problem.
+
+Merge sort splits without looking and works when combining. Quicksort works when splitting and has nothing to combine.
+
+## 58.4 Formal definitions
+
+**Partitioning** a range around a pivot value p rearranges it into consecutive parts such that nothing in the first part is greater than p and nothing in the last part is less than p. Elements between the two parts are equivalent to p and are in their **final** positions.
+
+A pivot **rule** chooses the pivot's index. It is **deterministic** if its choice depends only on the outcomes of comparisons and on positions.
+
+## 58.5 Mathematical foundations
+
+If each partition of n elements leaves parts of sizes k and n − 1 − k,
+
+T(n) = T(k) + T(n − 1 − k) + Θ(n).
+
+Always k = 0 gives Θ(n²). Balanced parts give Θ(n log n). So does any **constant fraction**, such as 1 : 9, since the depth stays logarithmic. With a uniformly random pivot rank the expected comparisons are 2(n + 1)Hₙ − 4n (Chapters 30 and 33), about 1.39 n log₂n.
+
+## 58.6 How it works
+
+The first partition of `3 7 1 6 2 5 4`, pivot 4, by the scheme attributed to Lomuto. `[` marks the end of the "smaller" block.
+
+| Looking at | Smaller than 4? | Vector |
+|---|---|---|
+| 3 | yes | `3 [ 7 1 6 2 5 4` |
+| 7 | no | `3 [ 7 1 6 2 5 4` |
+| 1 | yes, exchange with 7 | `3 1 [ 7 6 2 5 4` |
+| 6 | no | `3 1 [ 7 6 2 5 4` |
+| 2 | yes, exchange with 7 | `3 1 2 [ 6 7 5 4` |
+| 5 | no | `3 1 2 [ 6 7 5 4` |
+| end | put the pivot at the border | `3 1 2 4 7 5 6` |
+
+## 58.7 Pseudocode
+
+```text
+quicksort(a, start, end):
+  while end - start > 1:
+    (left-end, right-start) = partition(a, start, end, choose-pivot())
+    recurse on the smaller of [start, left-end) and [right-start, end)
+    loop on the larger
+```
+
+## 58.8 Common Lisp implementation
+
+### Three partitions
+
+Each takes a range [start, end) and a pivot index, and returns two values: where the left part ends and where the right part starts.
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(in-package :cs)
+
+(defun lomuto-partition (vector start end pivot less key)
+  (rotatef (aref vector pivot) (aref vector (1- end)))
+  (let ((p (funcall key (aref vector (1- end))))
+        (store start))
+    (loop for i from start below (1- end)
+          when (funcall less (funcall key (aref vector i)) p)
+            do (rotatef (aref vector i) (aref vector store))
+               (incf store))
+    (rotatef (aref vector store) (aref vector (1- end)))
+    (values store (1+ store))))
+
+(defun hoare-partition (vector start end pivot less key)
+  "Two indexes moving toward each other (Sedgewick's form of Hoare's method)."
+  (rotatef (aref vector start) (aref vector pivot))
+  (let ((p (funcall key (aref vector start)))
+        (i start)
+        (j end))
+    (loop
+      (loop do (incf i)
+            while (and (< i end) (funcall less (funcall key (aref vector i)) p)))
+      ;; No bounds test: the pivot at START stops this scan.
+      (loop do (decf j)
+            while (funcall less p (funcall key (aref vector j))))
+      (when (>= i j) (return))
+      (rotatef (aref vector i) (aref vector j)))
+    (rotatef (aref vector start) (aref vector j))
+    (values j (1+ j))))
+
+(defun three-way-partition (vector start end pivot less key)
+  "Dijkstra's Dutch flag (Chapter 28): less than, equivalent to, greater than."
+  (let ((p (funcall key (aref vector pivot)))
+        (low start)
+        (i start)
+        (high end))
+    (loop while (< i high)
+          do (let ((k (funcall key (aref vector i))))
+               (cond ((funcall less k p)
+                      (rotatef (aref vector low) (aref vector i))
+                      (incf low)
+                      (incf i))
+                     ((funcall less p k)
+                      (decf high)
+                      (rotatef (aref vector i) (aref vector high)))
+                     (t (incf i)))))
+    (values low high)))
+```
+
+All three use `rotatef`, which is harmless when both places are the same. The pivot's **key** is read once, before anything moves.
+
+### Pivot rules
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun last-pivot (vector start end less key)
+  (declare (ignore vector start less key))
+  (1- end))
+
+(defun middle-pivot (vector start end less key)
+  (declare (ignore vector less key))
+  (floor (+ start end) 2))
+
+(defun median-index (vector i j k less key)
+  "Which of the indexes I, J, K holds the median of the three elements."
+  (flet ((before (a b)
+           (funcall less (funcall key (aref vector a)) (funcall key (aref vector b)))))
+    (if (before i j)
+        (cond ((before j k) j) ((before i k) k) (t i))
+        (cond ((before i k) i) ((before j k) k) (t j)))))
+
+(defun median-of-three-pivot (vector start end less key)
+  (median-index vector start (floor (+ start end) 2) (1- end) less key))
+
+(defun random-pivot-rule (seed)
+  "A new pivot rule drawing uniform indexes from a generator seeded with SEED."
+  (let ((rng (make-rng seed)))
+    (lambda (vector start end less key)
+      (declare (ignore vector less key))
+      (+ start (random-below rng (- end start))))))
+```
+
+All rules share one lambda list, so any can be passed to any sort. `random-pivot-rule` is a function that **returns** a rule, closing over its own generator state.
+
+### The sort
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun quicksort-vector (vector less &key (key #'identity)
+                                          (pivot #'median-of-three-pivot)
+                                          (partition #'hoare-partition))
+  "Sort VECTOR in place. Not stable. Returns VECTOR."
+  (labels ((walk (start end)
+             (loop while (> (- end start) 1)
+                   do (multiple-value-bind (left-end right-start)
+                          (funcall partition vector start end
+                                   (funcall pivot vector start end less key) less key)
+                        ;; Recurse into the smaller side, loop on the larger.
+                        (if (< (- left-end start) (- end right-start))
+                            (progn (walk start left-end)
+                                   (setf start right-start))
+                            (progn (walk right-start end)
+                                   (setf end left-end)))))))
+    (walk 0 (length vector)))
+  vector)
+```
+
+Recursing only into the smaller side keeps the stack O(log n) deep however bad the pivots are, as Chapter 36 measured. It does not improve the **time**.
+
+### Testing
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun quicksort-sorter (partition pivot)
+  "A sorter with the (VECTOR LESS &key KEY) interface of earlier chapters."
+  (lambda (vector less &key (key #'identity))
+    (quicksort-vector vector less :key key :partition partition
+                                  :pivot (if (eql pivot :random) (random-pivot-rule 7) pivot))))
+
+(deftest test-quicksorts
+  (check (for-all ((xs (gen-list (gen-integer 0 8) :max-length 40)))
+           (let ((expected (coerce (sort (copy-list xs) #'<) 'vector)))
+             (loop for partition in (list #'lomuto-partition #'hoare-partition
+                                          #'three-way-partition)
+                   always (loop for pivot in (list #'last-pivot #'middle-pivot
+                                                   #'median-of-three-pivot :random)
+                                always (equalp (funcall (quicksort-sorter partition pivot)
+                                                        (coerce xs 'vector) #'<)
+                                               expected))))))
+  ;; The median of three, on every arrangement including ties.
+  (dolist (values (all-lists '(1 2 3) 3))
+    (when (= (length values) 3)
+      (let* ((v (coerce values 'vector))
+             (m (median-index v 0 1 2 #'< #'identity)))
+        (check (= (aref v m) (second (sort (copy-list values) #'<)))))))
+  ;; None of the three is stable.
+  (dolist (partition (list #'lomuto-partition #'hoare-partition #'three-way-partition))
+    (check (not (for-all ((keys (gen-list (gen-integer 0 3) :max-length 8)))
+                  (sorts-like-stable-sort-p
+                   (quicksort-sorter partition #'middle-pivot)
+                   (loop for k in keys for tag from 0 collect (cons k tag))))))))
+```
+
+The last check asks the property tester to **fail**: it passes only if some input shows instability.
+
+### Exact behaviour
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun ranges-visited (split)
+  "The ranges QUICKSORT-VECTOR partitions, in order, when SPLIT dictates the parts.
+Both parts SPLIT returns must be smaller than the range, or the sort never ends."
+  (let ((visited '()))
+    (quicksort-vector (make-array 8 :initial-element 0) #'<
+                      :pivot #'last-pivot
+                      :partition (lambda (vector start end pivot less key)
+                                   (declare (ignore vector pivot less key))
+                                   (push (list start end) visited)
+                                   (funcall split start end)))
+    (reverse visited)))
+
+(deftest test-smaller-side-first
+  ;; A stand-in partition makes the order of the recursion visible.
+  (check (equal (ranges-visited (lambda (start end)
+                                  (values (min (1- end) (+ start 2)) (min end (+ start 3)))))
+                '((0 8) (0 2) (3 8) (6 8) (3 5))))
+  (check (equal (ranges-visited (lambda (start end)
+                                  (values (max start (- end 3)) (max (1+ start) (- end 2)))))
+                '((0 8) (6 8) (0 5) (3 5) (0 2)))))
+
+(deftest test-random-pivot-rule
+  (let* ((rule (random-pivot-rule 7))
+         (draws (loop repeat 200 collect (funcall rule #() 10 20 #'< #'identity))))
+    (check (every (lambda (i) (<= 10 i 19)) draws))
+    (check (= (length (remove-duplicates draws)) 10))))
+
+(deftest test-quicksort-exact-counts
+  ;; Averaged over all orders, Lomuto with the last pivot meets the formula exactly.
+  (loop for n from 1 to 7
+        for sorter = (quicksort-sorter #'lomuto-partition #'last-pivot)
+        do (let ((total 0)
+                 (orders 0))
+             (map-permutations
+              (lambda (list)
+                (incf orders)
+                (incf total (comparisons-used sorter (coerce list 'vector))))
+              (loop for i below n collect i))
+             (check (= (/ total orders) (quicksort-average-formula n)))))
+  ;; Sorted input, and input with all keys equal: quadratic for Lomuto.
+  (let ((sorter (quicksort-sorter #'lomuto-partition #'last-pivot))
+        (sorted (coerce (loop for i below 1000 collect i) 'vector))
+        (equal-keys (make-array 1000 :initial-element 5)))
+    (check (= (comparisons-used sorter sorted) 499500))
+    (check (= (comparisons-used sorter equal-keys) 499500))
+    ;; Three-way: one pass, two tests per element, finished.
+    (check (= (comparisons-used (quicksort-sorter #'three-way-partition #'last-pivot)
+                                equal-keys)
+              2000))))
+```
+
+The average is exact, not approximate: Lomuto's partition leaves each side in uniformly random order when the whole input was.
+
+### Counting on four inputs
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun quicksort-table-row (input)
+  (loop for partition in (list #'lomuto-partition #'hoare-partition #'three-way-partition)
+        collect (comparisons-used (quicksort-sorter partition #'median-of-three-pivot)
+                                  input)))
+
+(deftest test-quicksort-table
+  (check (equal (list (quicksort-table-row (shuffled-vector 1000 1))
+                      (quicksort-table-row (coerce (loop for i below 1000 collect i) 'vector))
+                      (quicksort-table-row (map 'vector (lambda (x) (mod x 4))
+                                                (shuffled-vector 1000 1)))
+                      (quicksort-table-row (make-array 1000 :initial-element 5)))
+                '((10511 12106 16990) (9032 10031 38452)
+                  (128984 10727 3511) (502497 10431 2003)))))
+```
+
+| n = 1000, comparisons (median of three) | Lomuto | Hoare | three-way |
+|---|---|---|---|
+| shuffled | 10,511 | 12,106 | 16,990 |
+| sorted | 9,032 | 10,031 | 38,452 |
+| four distinct keys | 128,984 | 10,727 | 3,511 |
+| all equal | 502,497 | 10,431 | 2,003 |
+
+The counts include those made while choosing pivots. A "comparison" is one call of the order; the three-way partition needs two calls to discover that an element is greater than or equal to the pivot, which is why it costs more when keys are distinct. It wins decisively when they repeat.
+
+### An adversary for any deterministic rule
+
+Median of three defeats sorted input. It does not defeat an opponent. McIlroy's idea: do not decide the input in advance. Start with every value **undecided**, and answer comparisons so that each pivot turns out to be small.
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun antiquicksort (sorter n)
+  "Run SORTER on the items 0 .. N-1, deciding their values as it compares them.
+Returns (values INPUT comparisons), where INPUT provokes that same run."
+  (let* ((undecided n)
+         (value (make-array n :initial-element undecided))
+         (frozen 0)
+         (candidate nil)
+         (comparisons 0))
+    (flet ((less (x y)
+             (incf comparisons)
+             (when (and (= (aref value x) undecided) (= (aref value y) undecided))
+               ;; One must be decided: the one that looks like a pivot.
+               (setf (aref value (if (eql x candidate) x y)) frozen)
+               (incf frozen))
+             (cond ((= (aref value x) undecided) (setf candidate x))
+                   ((= (aref value y) undecided) (setf candidate y)))
+             (< (aref value x) (aref value y))))
+      (funcall sorter (coerce (loop for i below n collect i) 'vector) #'less))
+    (values value comparisons)))
+
+(deftest test-antiquicksort
+  (dolist (partition (list #'lomuto-partition #'hoare-partition #'three-way-partition))
+    (dolist (pivot (list #'middle-pivot #'median-of-three-pivot :random))
+      (let ((sorter (quicksort-sorter partition pivot)))
+        (multiple-value-bind (input comparisons) (antiquicksort sorter 1000)
+          ;; The values are frozen into an ordinary input that replays the same run.
+          (check (= (comparisons-used sorter input) comparisons))
+          (check (> comparisons 100000)))))))
+```
+
+An item still undecided counts as larger than every decided one. The item that keeps appearing in comparisons against undecided items is probably the pivot, so it is given the next smallest value, and ends up near the bottom of its range. The answers are always consistent, because a decided value never changes.
+
+The test includes the **random** rule. That is not a contradiction: the rule is seeded, so the adversary sees the same choices every run. Randomness protects only against an input fixed **without knowledge of the random bits**. A sort whose seed an attacker can predict has no protection.
+
+### Introsort
+
+Musser's remedy is to watch the recursion depth and, past a limit of about 2 log₂n, hand the range to a sort with a guaranteed bound. The usual fallback is heapsort (Chapter 59). We use merge sort from Chapter 57, at the price of a buffer.
+
+```lisp
+;;; [tested] algorithms/ch58-quicksort.lisp
+(defun introspective-sort (vector less &key (key #'identity))
+  "Quicksort that falls back to merge sort when the recursion gets too deep."
+  (labels ((walk (start end depth)
+             (cond ((< (- end start) 2))
+                   ((zerop depth)
+                    (replace vector (merge-sort-vector (subseq vector start end) less :key key)
+                             :start1 start))
+                   (t (multiple-value-bind (left-end right-start)
+                          (hoare-partition
+                           vector start end
+                           (median-of-three-pivot vector start end less key) less key)
+                        (walk start left-end (1- depth))
+                        (walk right-start end (1- depth)))))))
+    (walk 0 (length vector) (* 2 (integer-length (length vector)))))
+  vector)
+
+(deftest test-introspective-sort
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 60)))
+           (equalp (introspective-sort (coerce xs 'vector) #'<)
+                   (coerce (sort (copy-list xs) #'<) 'vector))))
+  (multiple-value-bind (input comparisons) (antiquicksort #'introspective-sort 4096)
+    (check (= (comparisons-used #'introspective-sort input) comparisons))
+    ;; Every value got decided: the fallback really did compare the deep ranges.
+    (check (= (length (remove-duplicates input)) 4096))
+    (check (< comparisons (* 4 4096 12)))
+    ;; This input reaches the fallback, so check the RESULT there too.
+    ;; One item may stay undecided, so compare with a sorted copy, not with 0 .. n-1.
+    (check (equalp (introspective-sort (copy-seq input) #'<)
+                   (sort (copy-seq input) #'<))))
+  ;; The same attack on the unguarded sort costs far more.
+  (check (> (nth-value 1 (antiquicksort
+                          (quicksort-sorter #'hoare-partition #'median-of-three-pivot)
+                          4096))
+            (* 16 4096 12))))
+```
+
+The depth limit bounds both the stack and the total work, so no smaller-side trick is needed here.
+
+## 58.9 Correctness
+
+**Lomuto.** Invariant: positions [start, store) hold keys less than p, and [store, i) hold keys not less than p. Each step extends one of the two blocks. The final exchange places the pivot between them. ∎
+
+**Hoare.** Invariant at the top of the outer loop: positions (start, i] hold keys not greater than p, and [j, end) keys not less than p. The inner scans stop at an element that is on the wrong side. The downward scan cannot pass `start`, whose key is p. After the indexes cross, position j holds a key not greater than p, so exchanging it with the pivot is safe. ∎
+
+**Three-way.** The regions [start, low), [low, i) and [high, end) hold keys less than, equivalent to and greater than p; [i, high) is unexamined and shrinks by one at each step. ∎
+
+**Sort.** Each partition puts at least one element, the pivot, in its final position and excludes it from both sides, so ranges strictly shrink. By induction both sides are sorted, and everything left precedes everything right. ∎
+
+**Adversary.** Every answer agrees with the final values: a decided item keeps its value, an undecided one is reported larger than any decided value, and two undecided items are never compared without one being decided first. So a second run on those values receives the same answers. ∎
+
+## 58.10 Complexity analysis
+
+| | Expected (random pivot) | Worst | Extra space | Stable |
+|---|---|---|---|---|
+| quicksort, distinct keys | Θ(n log n) | Θ(n²) | O(log n) stack | no |
+| Lomuto, k distinct keys | about n²/2k for large n | Θ(n²) | O(log n) | no |
+| three-way, k distinct keys | O(n log k) | Θ(n²) | O(log n) | no |
+| introsort, merge fallback | Θ(n log n) | Θ(n log n) | O(n) | no |
+
+For introsort: each level of recursion costs O(n) in total and there are at most 2 log₂n levels, after which merge sort adds O(n log n) over disjoint ranges.
+
+## 58.11 Practical applications
+
+* **General array sorting** in many runtime libraries, usually as introsort or a relative.
+* **Partitioning** by itself: filtering in place, and selecting the k-th smallest (Chapter 85).
+* **Data with few distinct values**, such as sorting by category, with the three-way form.
+
+## 58.12 Alternatives and comparisons
+
+Choose merge sort for stability or for lists, quicksort for in-place array sorting where an occasional bad case is tolerable, and introsort when it is not. Standard Lisp `sort` is not promised to be any of these; its performance is the implementation's business.
+
+## 58.13 Common mistakes
+
+* A first or last pivot on data that may arrive sorted.
+* A two-way Lomuto partition on data with many equal keys.
+* Keeping the pivot's **index** instead of its key while elements move.
+* Recursing on a range that still contains the pivot, which may never shrink.
+* Moving the pivot away from `start` in the Hoare partition: the downward scan has no other stop.
+* Believing that a random or median rule with a predictable seed stops a hostile input.
+
+## 58.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| partitions, pivot rules | **Functions**, interchangeable because they share signatures. |
+| "recurse on the smaller side" | **Written out.** It occurs once. |
+| a `define-pivot-rule` macro to supply the `declare ignore` | **Rejected.** It would hide the lambda list, which is the interface. |
+
+## 58.15 Exercises
+
+1. *(Beginner)* Quicksort a list by building three new lists. Is it stable?
+2. *(Intermediate)* Replace the recursion with an explicit stack, always pushing the larger side. Show the stack never holds more than log₂n ranges.
+3. *(Intermediate)* The **ninther** takes the median of three medians of three. Write it as a pivot rule and attack it with `antiquicksort`.
+4. *(Advanced)* You have n nuts and n bolts of distinct sizes, matching one to one. You may compare a nut with a bolt, but not two nuts or two bolts. Match them in expected O(n log n) comparisons.
+
+## 58.16 Further reading
+
+* Hoare, "Quicksort," *The Computer Journal* 5(1), 1962.
+* Sedgewick, "Implementing Quicksort programs," *Communications of the ACM* 21(10), 1978.
+* Bentley and McIlroy, "Engineering a sort function," *Software: Practice and Experience* 23(11), 1993.
+* Musser, "Introspective sorting and selection algorithms," *Software: Practice and Experience* 27(8), 1997.
+* McIlroy, "A killer adversary for quicksort," *Software: Practice and Experience* 29(4), 1999.
+
+## 58.17 Chapter summary
+
+* Partition, then sort the sides; the pivot is finished.
+* Recurse into the smaller side to bound the stack.
+* Use three parts when keys repeat.
+* Every deterministic rule, and every predictable random one, has a quadratic input.
+* A depth limit with a fallback guarantees O(n log n).
+
+---
+
+# Chapter 59: Heapsort
+
+## 59.1 Learning objectives
+
+After this chapter you can:
+
+* sort a vector in place in O(n log n) comparisons in the **worst** case;
+* explain the bottom-up variant, which needs about half as many comparisons;
+* sort only the k largest elements;
+* complete introsort so that it needs no buffer.
+
+## 59.2 Motivation
+
+Chapter 57 guarantees O(n log n) but uses a buffer. Chapter 58 works in place but has a quadratic worst case. **Heapsort**, published by Williams in 1964, has both the guarantee and O(1) extra space.
+
+## 59.3 Intuition
+
+Run a knockout tournament so that the champion is at the top and every match winner sits above the players it beat. Remove the champion, and only the matches along one path need replaying to find the next one. Heapsort finds the largest, puts it at the end, repairs the tournament, and repeats.
+
+## 59.4 Formal definitions
+
+Index a range of n positions from 0. The **children** of i are 2i + 1 and 2i + 2, when below n, and its **parent** is ⌊(i − 1)/2⌋. The range is a **max-heap** if no element is less than either of its children. The root then holds a largest element.
+
+Chapter 43 built a priority queue on this shape. Here the heap lives inside the vector being sorted.
+
+## 59.5 Mathematical foundations
+
+A heap of m elements has height ⌊log₂m⌋. Positions ⌊n/2⌋ and beyond are leaves. Building a heap from the last parent upward costs O(n), not O(n log n), because most nodes are near the bottom (Chapter 43).
+
+## 59.6 How it works
+
+Sorting `3 9 2 8 5`; `|` separates the heap from the finished part.
+
+| Step | Vector |
+|---|---|
+| input | `3 9 2 8 5` |
+| heap built | `9 8 2 3 5` |
+| move 9 to the end, repair | `8 5 2 3 \| 9` |
+| move 8 | `5 3 2 \| 8 9` |
+| move 5 | `3 2 \| 5 8 9` |
+| move 3 | `2 \| 3 5 8 9` |
+
+## 59.7 Pseudocode
+
+```text
+heapsort(a, n):
+  for i from floor(n/2) - 1 down to 0: sift-down(a, i, n)
+  for size from n - 1 down to 1:
+    exchange a[0] and a[size]
+    sift-down(a, 0, size)
+```
+
+## 59.8 Common Lisp implementation
+
+### In-place heapsort
+
+The heap occupies `size` positions beginning at `base`, so that any subrange can be sorted.
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(in-package :cs)
+
+(defun sift-down-range (vector base i size less key)
+  "Restore the max-heap of SIZE elements at BASE below relative position I."
+  (let* ((x (aref vector (+ base i)))
+         (x-key (funcall key x)))
+    (loop for child = (1+ (* 2 i))
+          while (< child size)
+          do (when (and (< (1+ child) size)
+                        (funcall less (funcall key (aref vector (+ base child)))
+                                 (funcall key (aref vector (+ base child 1)))))
+               (incf child))
+             (unless (funcall less x-key (funcall key (aref vector (+ base child))))
+               (return))
+             (setf (aref vector (+ base i)) (aref vector (+ base child))
+                   i child))
+    (setf (aref vector (+ base i)) x)))
+
+(defun heapsort-range (vector start end less key &key (sift #'sift-down-range)
+                                                      (count (max 0 (- end start 1))))
+  "Heapsort [START,END) in place. After COUNT extractions, stop."
+  (let ((size (- end start)))
+    (loop for i from (1- (floor size 2)) downto 0
+          do (funcall sift vector start i size less key))
+    (loop repeat count
+          do (decf size)
+             (rotatef (aref vector start) (aref vector (+ start size)))
+             (funcall sift vector start 0 size less key)))
+  vector)
+
+(defun heapsort-vector (vector less &key (key #'identity))
+  "Sort VECTOR in place. Not stable."
+  (heapsort-range vector 0 (length vector) less key))
+
+(defun max-heap-p (vector less &key (key #'identity) (size (length vector)))
+  (loop for i from 1 below size
+        never (funcall less (funcall key (aref vector (floor (1- i) 2)))
+                       (funcall key (aref vector i)))))
+```
+
+`sift-down-range` does not exchange at every level. It holds `x` aside, moves larger children up into the gap, and writes `x` once. Each level costs at most **two** comparisons: one between the children and one against `x`.
+
+### Bottom-up heapsort
+
+The element exchanged to the root came from a leaf, so it usually belongs near the bottom again. So do not ask about it on the way down. Follow the larger children to a leaf, one comparison a level, then climb back to where `x` belongs.
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(defun leaf-search-sift (vector base i size less key)
+  "Like SIFT-DOWN-RANGE, but search down to a leaf first, then climb. With distinct
+keys the result is identical; equal keys may be arranged differently."
+  (let ((j i))
+    (loop for child = (1+ (* 2 j))
+          while (< child size)
+          do (when (and (< (1+ child) size)
+                        (funcall less (funcall key (aref vector (+ base child)))
+                                 (funcall key (aref vector (+ base child 1)))))
+               (incf child))
+             (setf j child))
+    (let* ((x (aref vector (+ base i)))
+           (x-key (funcall key x)))
+      (loop while (and (> j i)
+                       (funcall less (funcall key (aref vector (+ base j))) x-key))
+            do (setf j (floor (1- j) 2)))
+      ;; Put X at J and move each element of the path above it up one place.
+      (let ((carry (aref vector (+ base j))))
+        (setf (aref vector (+ base j)) x)
+        (loop while (> j i)
+              do (setf j (floor (1- j) 2))
+                 (rotatef carry (aref vector (+ base j))))))))
+
+(defun bottom-up-heapsort (vector less &key (key #'identity))
+  (heapsort-range vector 0 (length vector) less key :sift #'leaf-search-sift))
+```
+
+`heapsort-range` takes the sifting procedure as an argument, so the two variants share everything else.
+
+### Testing
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(deftest test-heapsorts
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 50)))
+           (let ((expected (coerce (sort (copy-list xs) #'<) 'vector)))
+             (and (equalp (heapsort-vector (coerce xs 'vector) #'<) expected)
+                  (equalp (bottom-up-heapsort (coerce xs 'vector) #'<) expected)))))
+  ;; A heap after building, and only then.
+  (check (max-heap-p #(9 8 2 3 5) #'<))
+  (check (not (max-heap-p #(3 9 2 8 5) #'<)))
+  (check (equalp (heapsort-range (vector 3 9 2 8 5) 0 5 #'< #'identity :count 0)
+                 #(9 8 2 3 5)))
+  ;; Only the requested range is touched, and the key is used.
+  (dolist (sift (list #'sift-down-range #'leaf-search-sift))
+    (check (equalp (heapsort-range (vector 9 7 5 3 1 8) 1 5 #'< #'identity :sift sift)
+                   #(9 1 3 5 7 8)))
+    (check (equalp (heapsort-range (vector '(:a . 2) '(:b . 1)) 0 2 #'< #'cdr :sift sift)
+                   #((:b . 1) (:a . 2)))))
+  ;; Not stable.
+  (dolist (sorter (list #'heapsort-vector #'bottom-up-heapsort))
+    (check (not (for-all ((keys (gen-list (gen-integer 0 2) :max-length 8)))
+                  (sorts-like-stable-sort-p
+                   sorter (loop for k in keys for tag from 0 collect (cons k tag))))))))
+
+(deftest test-sifts-agree-on-distinct-keys
+  (loop for seed from 1 to 200
+        for n = (mod seed 40)
+        do (check (equalp (heapsort-range (shuffled-vector n seed) 0 n #'< #'identity :count 0)
+                          (heapsort-range (shuffled-vector n seed) 0 n #'< #'identity
+                                          :count 0 :sift #'leaf-search-sift)))))
+```
+
+### Counting comparisons
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(defun heapsort-comparison-bound (n)
+  "2n to build, then two per level of a heap of m elements, for m below N."
+  (+ (* 2 n)
+     (* 2 (loop for m from 1 below n sum (1- (integer-length m))))))
+
+(deftest test-heapsort-counts
+  (check (for-all ((xs (gen-list (gen-integer 0 40) :max-length 120)))
+           (let ((v (coerce xs 'vector)))
+             (and (<= (comparisons-used #'heapsort-vector v)
+                      (heapsort-comparison-bound (length v)))
+                  (<= (comparisons-used #'bottom-up-heapsort v)
+                      (heapsort-comparison-bound (length v)))))))
+  ;; All keys equal: every sift stops at once.
+  (check (<= (comparisons-used #'heapsort-vector (make-array 1000 :initial-element 5))
+             3000))
+  (check (equal (loop for input in (list (shuffled-vector 1000 1)
+                                         (coerce (loop for i below 1000 collect i) 'vector)
+                                         (make-array 1000 :initial-element 5))
+                      collect (list (comparisons-used #'heapsort-vector input)
+                                    (comparisons-used #'bottom-up-heapsort input)))
+                '((16793 10323) (17583 10379) (2994 10458)))))
+```
+
+| n = 1000, comparisons | heapsort | bottom-up |
+|---|---|---|
+| shuffled | 16,793 | 10,323 |
+| sorted | 17,583 | 10,379 |
+| all equal | 2,994 | 10,458 |
+
+On the same shuffled input, merge sort used 8,723 (Chapter 57) and quicksort with Hoare's partition 12,106 (Chapter 58). Plain heapsort is the most expensive of these; bottom-up falls between merge sort and quicksort. With all keys equal the order reverses: bottom-up always travels to a leaf and back, while the plain version stops immediately. These count comparisons only, not moves or memory behaviour.
+
+### Sorting only the largest
+
+After k extractions the k largest elements stand, sorted, at the end. Stop there.
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(defun sort-largest (vector k less &key (key #'identity))
+  "Rearrange VECTOR so that its last K elements are the K largest, in order."
+  (heapsort-range vector 0 (length vector) less key
+                  :count (max 0 (min k (1- (length vector))))))
+
+(deftest test-sort-largest
+  (check (for-all ((xs (gen-list (gen-integer 0 30) :max-length 30))
+                   (k (gen-integer 0 35)))
+           (let* ((v (sort-largest (coerce xs 'vector) k #'<))
+                  (kept (min k (length xs))))
+             (and (equal (coerce (subseq v (- (length v) kept)) 'list)
+                         (nthcdr (- (length xs) kept) (sort (copy-list xs) #'<)))
+                  (equal (sort (coerce v 'list) #'<) (sort (copy-list xs) #'<))))))
+  (check (< (comparisons-used (lambda (v less) (sort-largest v 10 less))
+                              (shuffled-vector 1000 1))
+            2500)))
+```
+
+This costs O(n + k log n). Chapter 43's `k-largest` exercise solves the same problem for a **stream**, keeping only k elements in memory.
+
+### Introsort without a buffer
+
+Chapter 58 fell back to merge sort. Heapsort is the standard choice.
+
+```lisp
+;;; [tested] algorithms/ch59-heapsort.lisp
+(defun in-place-introsort (vector less &key (key #'identity))
+  "Quicksort that hands deep ranges to heapsort. No buffer; not stable."
+  (labels ((walk (start end depth)
+             (cond ((< (- end start) 2))
+                   ((zerop depth) (heapsort-range vector start end less key))
+                   (t (multiple-value-bind (left-end right-start)
+                          (hoare-partition
+                           vector start end
+                           (median-of-three-pivot vector start end less key) less key)
+                        (walk start left-end (1- depth))
+                        (walk right-start end (1- depth)))))))
+    (walk 0 (length vector) (* 2 (integer-length (length vector)))))
+  vector)
+
+(deftest test-in-place-introsort
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 60)))
+           (equalp (in-place-introsort (coerce xs 'vector) #'<)
+                   (coerce (sort (copy-list xs) #'<) 'vector))))
+  ;; The adversary drives it into the fallback: check the result and the cost.
+  (multiple-value-bind (input comparisons) (antiquicksort #'in-place-introsort 4096)
+    (check (= (comparisons-used #'in-place-introsort input) comparisons))
+    ;; Every value got decided: the fallback really did compare the deep ranges.
+    (check (= (length (remove-duplicates input)) 4096))
+    (check (< comparisons (* 5 4096 12)))
+    (check (equalp (in-place-introsort (copy-seq input) #'<)
+                   (sort (copy-seq input) #'<)))))
+```
+
+## 59.9 Correctness
+
+**Sifting.** Suppose both subtrees below i are max-heaps. While `x` is less than the larger child, that child moves up; it is not less than its sibling, so the order above is preserved. The loop stops where no child exceeds `x`, or at a leaf. ∎
+
+**Leaf search.** The path of larger children is non-increasing from top to bottom. Climbing stops at the deepest j on it whose element is not less than `x`, or at i. Everything on the path above j is then not less than `x`, and the larger child of j, if any, is less than `x`. So shifting the path above j up and writing `x` at j yields a heap. ∎
+
+**Building.** Processing positions from the last parent downward, both subtrees of i are already heaps when i is sifted.
+
+**Extraction.** Invariant: the range is a max-heap of `size` elements followed by the rest in sorted order, none less than any heap element. The root is a largest of the heap, so moving it to position `size − 1` extends the sorted part; its subtrees are still heaps, so one sift restores the invariant. ∎
+
+## 59.10 Complexity analysis
+
+Building costs at most 2n comparisons. Extracting from a heap that then holds m elements costs at most 2⌊log₂m⌋, giving about 2n log₂n in all. The test checks this bound for both variants.
+
+| | Comparisons | Extra space | Stable |
+|---|---|---|---|
+| heapsort, worst | about 2n log₂n | O(1) | no |
+| heapsort, all keys equal | O(n) | O(1) | |
+| `sort-largest` | O(n + k log n) | O(1) | no |
+| in-place introsort, worst | O(n log n) | O(log n) stack | no |
+
+Wegener analysed bottom-up heapsort and showed that it needs about n log₂n + O(n) comparisons on average, and at most about 1.5 n log₂n + O(n). These are cited results; the test checks only the weaker common bound.
+
+Heapsort jumps between position i and position 2i. On large vectors those accesses are far apart, which works against the processor's caches, and is the usual reason given for quicksort being faster in practice. No timing was measured here.
+
+## 59.11 Practical applications
+
+* **The fallback** inside introsort.
+* **Memory-constrained** or hard-bound settings, where a quadratic case or a large buffer is unacceptable.
+* **Partial sorting:** the top few results of a search.
+
+## 59.12 Alternatives and comparisons
+
+Choose merge sort for stability, quicksort or introsort for general array sorting, heapsort when both the worst-case bound and constant space matter. For only the single largest element, one linear scan is enough; for the k-th largest without sorting them, see selection (Chapter 85).
+
+## 59.13 Common mistakes
+
+* Using a min-heap and then expecting ascending order in place.
+* Children at 2i and 2i + 1: that is the formula for indexes starting at 1.
+* Sifting with the old size after the exchange, which pulls the extracted element back.
+* Building from the first position downward.
+* Forgetting the offset `base` when sorting a subrange.
+
+## 59.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| the sifts and sorts | **Functions.** The sifting strategy is passed as one. |
+| `left-child`, `parent` as macros | **Rejected.** If wanted for readability, write inline functions. |
+
+## 59.15 Exercises
+
+1. *(Beginner)* Put the k **smallest** elements, in order, at the front of a vector.
+2. *(Intermediate)* Write heapsort on a d-ary heap. How do the comparisons change with d?
+3. *(Intermediate)* Make heapsort stable. What does it cost?
+4. *(Advanced)* Find the k-th largest element of a max-heap in O(k log k), without modifying it.
+
+## 59.16 Further reading
+
+* Williams, "Algorithm 232: Heapsort," *Communications of the ACM* 7(6), 1964.
+* Floyd, "Algorithm 245: Treesort 3," *Communications of the ACM* 7(12), 1964, for linear-time construction.
+* Wegener, "Bottom-up-heapsort, a new variant of heapsort beating, on an average, quicksort," *Theoretical Computer Science* 118(1), 1993.
+* Musser, "Introspective sorting and selection algorithms," 1997.
+
+## 59.17 Chapter summary
+
+* Build a max-heap, then repeatedly move the root to the end.
+* O(n log n) comparisons in the worst case, in constant space, not stable.
+* Searching to a leaf first roughly halves the comparisons on typical input.
+* Stopping after k steps sorts just the largest k.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -31659,4 +32455,15 @@ Notes, for honesty:
   2. **Mutation testing:** 15 mutants tried. 14 are detected and the no-op control survives. The other (a full-size merge buffer in place of a half-size one) changes memory use but no result, so tests of output cannot see it; it was removed from the mutant file. Solution code was not mutated.
   3. **Not established.** Proofs are by hand. The history of merge sort, the Timsort finding and the further-reading citations are from memory. The half-size buffer is argued, not measured. No timing was measured.
 
-*End of installment 35. Next: Part V, Chapter 58 (see PROGRESS.md).*
+* **Installment 36 (chapter 58).** Environment: SBCL 2.2.9.debian. All three modes: 598 tests, 934788 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed.
+  2. **Mutation testing:** 14 mutants tried. 5 survived the first run. Three showed real gaps: the order of recursion (smaller side first) was never observed, the random pivot rule was never checked to vary, and the **output** of introsort's fallback path was never checked. Tests were added. The other two (the adversary freezing the other item; a depth limit one level deeper) change no property the tests claim and were removed from the mutant file. The remaining 12 are detected and the no-op control survives. Solution code was not mutated.
+  3. Two added tests were first **wrong**: a stand-in partition did not shrink small ranges and exhausted memory, and one expected value assumed the adversary's values were exactly 0 to n-1. Both were corrected; the book's sorting code did not change.
+  4. **Not established.** Proofs are by hand. History, the further-reading citations and the large-n estimate for Lomuto with few distinct keys are from memory or by rough argument. Counts are for fixed inputs; no timing was measured.
+
+* **Installment 37 (chapter 59).** Environment: SBCL 2.2.9.debian. All three modes: 604 tests, 935011 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. An early build **failed** one check. It showed that bottom-up heapsort can place equal keys differently from plain heapsort, so the docstring claiming the "same effect" was wrong. The claim is now limited to distinct keys and tested.
+  2. **Mutation testing:** 10 mutants. 1 survived the first run: removing the heapsort fallback went unnoticed, because items the adversary never compared stayed equal and so looked sorted. The test now requires all the adversary's values to be distinct. The same guard was added to chapter 58's introsort test, with one further mutant there (13 in that chapter). All are then detected and the no-op controls survive. Solution code was not mutated.
+  3. **Not established.** Proofs are by hand. Wegener's bounds, the remark about caches, history and citations are from memory. No timing was measured.
+
+*End of installment 37. Next: Part V, Chapter 60 (see PROGRESS.md).*

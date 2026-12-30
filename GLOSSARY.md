@@ -216,6 +216,9 @@
 **Stable sort.** One that keeps equal keys in their original order (Ch. 56).
 **h-sorted.** No element is less than the one h positions before it (Ch. 56).
 **External sorting.** Sorting data too large for memory by merging sorted runs on storage (Ch. 57).
+**Introsort.** Quicksort that switches to a guaranteed sort when recursion gets too deep (Ch. 58).
+**Partitioning.** Rearranging a range into parts below and above a pivot (Ch. 58).
+**Max-heap.** An array-shaped tree in which no element is less than its children (Ch. 59).
 **Run.** A contiguous, already sorted part of a sequence (Ch. 57).
 **Sentinel.** A dummy node that removes special cases at the ends of a linked structure (Ch. 39).
 **Binary heap.** A complete binary tree, stored in a vector, in which no child is better than its parent (Ch. 43).

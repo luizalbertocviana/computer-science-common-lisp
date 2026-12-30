@@ -27,6 +27,7 @@
  "structures/ch53-sketches.lisp" "structures/ch54-hamt.lisp"
  "structures/cap-define-adt.lisp" "algorithms/ch55-searching.lisp"
  "algorithms/ch56-sorting.lisp" "algorithms/ch57-merge-sort.lisp"
+ "algorithms/ch58-quicksort.lisp" "algorithms/ch59-heapsort.lisp"
  "solutions/ch01.lisp" "solutions/ch02.lisp" "solutions/ch03.lisp"
  "solutions/ch04.lisp" "solutions/ch05.lisp" "solutions/ch06.lisp"
  "solutions/ch07.lisp" "solutions/ch08.lisp" "solutions/ch09.lisp"
@@ -46,4 +47,5 @@
  "solutions/ch48.lisp" "solutions/ch49.lisp" "solutions/ch50.lisp"
  "solutions/ch51.lisp" "solutions/ch52.lisp" "solutions/ch53.lisp"
  "solutions/ch54.lisp" "solutions/cap4.lisp" "solutions/ch55.lisp"
- "solutions/ch56.lisp" "solutions/ch57.lisp")
+ "solutions/ch56.lisp" "solutions/ch57.lisp" "solutions/ch58.lisp"
+ "solutions/ch59.lisp")
