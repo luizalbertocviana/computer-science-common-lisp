@@ -5912,3 +5912,85 @@ The maximum found by the test is 4.
   (check (equalp (sort-dates '((3 . 9) (1 . 31) (3 . 1) (12 . 2) (1 . 4)))
                  #((1 . 4) (1 . 31) (3 . 1) (3 . 9) (12 . 2)))))
 ```
+
+**60.5** Each key is two digits in radix n: two counting passes.
+
+**60.6** Pass over the positions from last to first.
+
+**60.7** Least significant field first; each range is small and known.
+
+**60.8** This is `three-way-partition` from Chapter 58 with the digit as the key, repeated on three parts. Only the equal part moves to the next character, and not when that "character" is the end of the string.
+
+```lisp
+;;; [tested] solutions/ch60.lisp
+(in-package :cs)
+
+(defun sort-below-square (vector)
+  (let ((n (length vector)))
+    (counting-sort (counting-sort vector :key (lambda (x) (mod x n)) :low 0 :high (1- n))
+                   :key (lambda (x) (floor x n)) :low 0 :high (1- n))))
+
+(defun lsd-sort-fixed-strings (vector width)
+  (let ((result vector))
+    (loop for position from (1- width) downto 0
+          do (setf result (counting-sort result
+                                         :key (lambda (s) (char-code (char s position)))
+                                         :low 0 :high 255)))
+    result))
+
+(defun sort-times (times)
+  (let ((result (coerce times 'vector)))
+    (loop for (field limit) in (list (list #'third 59) (list #'second 59) (list #'first 23))
+          do (setf result (counting-sort result :key field :low 0 :high limit)))
+    result))
+
+(defun string-quicksort (vector)
+  "Sort a vector of strings in place."
+  (labels ((walk (start end position)
+             (when (> (- end start) 1)
+               (let ((digit (lambda (s) (string-digit s position)))
+                     (middle (floor (+ start end) 2)))
+                 (multiple-value-bind (low high)
+                     (three-way-partition vector start end middle #'< digit)
+                   ;; The equal part is [LOW, HIGH); it shares this digit.
+                   (let ((pivot (funcall digit (aref vector low))))
+                     (walk start low position)
+                     (when (plusp pivot)
+                       (walk low high (1+ position)))
+                     (walk high end position)))))))
+    (walk 0 (length vector) 0))
+  vector)
+
+(deftest test-solutions-60-radix
+  (loop for n from 1 to 30
+        for v = (random-keys n (* n n) n)
+        do (check (equalp (sort-below-square v) (sort (copy-seq v) #'<))))
+  (let ((words (vector "cab" "abc" "bca" "aab" "abc")))
+    (check (equalp (lsd-sort-fixed-strings words 3) (sort (copy-seq words) #'string<))))
+  (check (equalp (sort-times '((23 0 1) (0 59 59) (23 0 0) (1 0 0)))
+                 #((0 59 59) (1 0 0) (23 0 0) (23 0 1))))
+  (loop for seed from 1 to 60
+        for words = (random-words (mod (* 11 seed) 70) seed)
+        do (check (equalp (string-quicksort (copy-seq words))
+                          (sort (copy-seq words) #'string<)))))
+```
+
+**60.9** If x = u² with u uniform, then √x is uniform, so choose the bucket by √x. Sorting inside a bucket still compares the original values.
+
+```lisp
+;;; [tested] solutions/ch60.lisp
+(defun sort-squares-of-uniform (vector)
+  (bucket-sort vector :spread #'sqrt))
+
+(deftest test-solutions-60-bucket
+  (let ((v (map 'vector (lambda (u) (expt (/ u 100000d0) 2)) (random-keys 2000 100000 4))))
+    (flet ((comparisons (spread)
+             (let ((count 0))
+               (check (equalp (bucket-sort v :spread spread
+                                             :less (lambda (a b) (incf count) (< a b)))
+                              (sort (copy-seq v) #'<)))
+               count)))
+      (check (equalp (sort-squares-of-uniform v) (sort (copy-seq v) #'<)))
+      (check (< (comparisons #'sqrt) 2000))
+      (check (> (comparisons #'identity) (* 2 (comparisons #'sqrt)))))))
+```

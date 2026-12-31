@@ -220,6 +220,8 @@
 **Partitioning.** Rearranging a range into parts below and above a pivot (Ch. 58).
 **Max-heap.** An array-shaped tree in which no element is less than its children (Ch. 59).
 **Prefix sum.** The running total of a sequence; in counting sort it gives each key its starting position (Ch. 60).
+**Bucket sort.** Dealing values into ranges, then sorting each range (Ch. 60).
+**Radix sort.** Sorting by one digit at a time (Ch. 60).
 **Run.** A contiguous, already sorted part of a sequence (Ch. 57).
 **Sentinel.** A dummy node that removes special cases at the ends of a linked structure (Ch. 39).
 **Binary heap.** A complete binary tree, stored in a vector, in which no child is better than its parent (Ch. 43).

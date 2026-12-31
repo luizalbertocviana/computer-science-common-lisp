@@ -32240,7 +32240,7 @@ Choose merge sort for stability, quicksort or introsort for general array sortin
 
 ---
 
-# Chapter 60: Counting Sort
+# Chapter 60: Counting, Radix and Bucket Sort
 
 ## 60.1 Learning objectives
 
@@ -32250,25 +32250,53 @@ After this chapter you can:
 * explain why the n log n lower bound does not apply;
 * write the stable version and say why stability matters;
 * sort in place when stability is not needed;
-* use the same counting technique to group data.
+* use the same counting technique to group data;
+* sort large integers by their digits, from either end, and choose a radix;
+* sort evenly spread real numbers by dealing them into buckets.
 
 ## 60.2 Motivation
 
 Chapters 57-59 cannot beat about n log₂n comparisons (Chapter 34). But sorting a million exam scores from 0 to 100 need not compare any two of them: count how many there are of each, and write them out. Seward described counting sort in 1954, as part of a radix sort.
 
+Counting needs a table as large as the key range, which is hopeless for 32-bit keys. **Radix sort** applies it digit by digit, an idea used by punched-card sorting machines long before electronic computers. **Bucket sort** applies the same dealing step to real numbers.
+
 ## 60.3 Intuition
 
 A mail room has one pigeonhole per department. Each letter goes straight into its hole; no letter is ever held against another. Emptying the holes from first to last gives the letters in department order, and letters for one department stay in the order they arrived.
 
+**Radix.** To order a stack of dated papers, sort them by day; then, **without disturbing the order within ties**, by month; then by year. Papers of the same year end up ordered by month, and those of the same month by day. The last sort is the most important, so it is done last.
+
+**Buckets.** To file test results from 0 to 100, make a tray for each band of ten, drop every paper into its tray, then tidy each small tray.
+
 ## 60.4 Formal definitions
 
 Let each element x have an integer **key** κ(x) with low ≤ κ(x) ≤ high, and let k = high − low + 1 be the size of the **key range**. The **start** of key j is the number of elements with a smaller key. In a sorted arrangement the elements with key j occupy exactly the positions [start(j), start(j + 1)).
+
+Write a non-negative key in **radix** R as digits d₀ (least significant) to d_{p−1}. Then x < y exactly when at the **highest** position where they differ, x has the smaller digit.
+
+**LSD** radix sort makes one stable pass per digit, from d₀ upward. **MSD** radix sort splits by the highest digit and then sorts each group by the remaining ones.
+
+With R = 2^r, a digit is a field of r bits, which `ldb` extracts.
+
+For reals in [low, high], **bucket** i of b holds the values whose position ⌊b (x − low)/(high − low)⌋ is i, with `high` itself in the last bucket.
 
 ## 60.5 Mathematical foundations
 
 If c(j) counts the elements with key j, then start(j) is the **prefix sum** c(low) + … + c(j − 1) (Chapter 38). One pass computes all the counts and one pass all the sums.
 
 **Why the lower bound does not apply.** Chapter 34's bound counts yes/no comparisons. Using a key as an array index has k possible outcomes in one step, which the decision-tree model does not allow.
+
+**Digits.** Keys of b bits have p = ⌈b/r⌉ digits. Each pass is a counting sort, so the total is
+
+**Θ(p · (n + R)) = Θ(⌈b/r⌉ (n + 2^r)).**
+
+A larger r means fewer passes but a larger table. The minimum lies near r ≈ log₂n. If keys are below nᶜ for a constant c, choosing R = n gives c passes and **linear** time. In general b can be anything, and the bound is linear in the total number of digits, not in n alone.
+
+**Buckets.** Let n independent keys each fall into one of n buckets with equal probability, and let nᵢ be the size of bucket i. Each nᵢ is binomial with p = 1/n, so E[nᵢ²] = Var(nᵢ) + E[nᵢ]² = (1 − 1/n) + 1. Summed over the buckets,
+
+**E[Σ nᵢ²] = 2n − 1.**
+
+Sorting every bucket by a quadratic method therefore costs O(n) in expectation.
 
 ## 60.6 How it works
 
@@ -32281,6 +32309,22 @@ Sorting the scores `3 1 3 0 1` with keys 0 to 3.
 
 Now read the input from left to right. Each element goes to the current start of its key, which then moves up one: 3 to position 3, 1 to position 1, 3 to position 4, 0 to position 0, 1 to position 2. Result: `0 1 1 3 3`.
 
+**LSD radix sort** on `329 457 657 839 436 720 355`, radix 10.
+
+| input | by units | by tens | by hundreds |
+|---|---|---|---|
+| 329 | 720 | 720 | 329 |
+| 457 | 355 | 329 | 355 |
+| 657 | 436 | 436 | 436 |
+| 839 | 457 | 839 | 457 |
+| 436 | 657 | 355 | 657 |
+| 720 | 329 | 457 | 720 |
+| 355 | 839 | 657 | 839 |
+
+In the tens pass, 355 and 457 and 657 all have a 5. They stay in the order the units pass gave them, which is exactly what is needed.
+
+**Bucket sort.** With four buckets over [0, 1], the values `.72 .17 .39 .26 .78` are dealt as `.17` | `.39 .26` | `.72` | `.78`. Sorting the one bucket that holds two gives the result.
+
 ## 60.7 Pseudocode
 
 ```text
@@ -32289,6 +32333,16 @@ counting-sort(a, low, high):
   turn counts into starting positions
   for x in a, in order:
     output[next[key(x)]] = x;  next[key(x)] += 1
+
+lsd(a):   for each digit from least to most significant: stable-sort a by that digit
+
+msd(a, position):
+  group a by the digit at position (stably)
+  for each group of two or more whose keys continue: msd(group, position + 1)
+
+bucket-sort(a, b):
+  deal each x into bucket floor(b * (x - low) / (high - low))
+  sort each bucket; concatenate
 ```
 
 ## 60.8 Common Lisp implementation
@@ -32458,6 +32512,279 @@ are TARGETS from (AREF STARTS V) below (AREF STARTS (1+ V)), in the order given.
 
 Building it costs Θ(n + m) for m edges. The same shape appears in sparse matrices, under the name *compressed sparse row*.
 
+### Least significant digit first
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(in-package :cs)
+
+(defun lsd-radix-sort (vector &key (key #'identity) (bits 8))
+  "A new vector: VECTOR's elements in order of their integer keys, digits of BITS bits.
+Stable. Returns (values RESULT passes)."
+  (check-type bits (integer 1 20))
+  (let ((result (map 'simple-vector #'identity vector))
+        (passes 0))
+    (when (plusp (length result))
+      (let* ((low (loop for x across result minimize (funcall key x)))
+             (span (- (loop for x across result maximize (funcall key x)) low)))
+        ;; Sort the offsets KEY - LOW, which are never negative.
+        (loop for shift from 0 by bits below (integer-length span)
+              do (setf result
+                       (counting-sort result
+                                      :key (lambda (x)
+                                             (ldb (byte bits shift) (- (funcall key x) low)))
+                                      :low 0
+                                      :high (1- (ash 1 bits))))
+                 (incf passes))))
+    (values result passes)))
+```
+
+Subtracting the least key handles negative numbers, and also **skips digits that cannot matter**: keys between 1,000,000 and 1,000,200 need one pass, not three. Bignums work unchanged; they simply have more digits.
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(defun random-keys (n bound seed)
+  (let ((rng (make-rng seed)))
+    (coerce (loop repeat n collect (random-below rng bound)) 'vector)))
+
+(deftest test-lsd-radix-sort
+  (check (for-all ((xs (gen-list (gen-integer -500 500) :max-length 40))
+                   (bits (gen-integer 1 9)))
+           (equalp (lsd-radix-sort (coerce xs 'vector) :bits bits)
+                   (coerce (sort (copy-list xs) #'<) 'vector))))
+  (check (for-all ((keys (gen-list (gen-integer 0 40) :max-length 30)))
+           (sorts-like-stable-sort-p
+            (lambda (v less &key key)
+              (declare (ignore less))
+              (values (lsd-radix-sort v :key key :bits 2)))
+            (loop for k in keys for tag from 0 collect (cons k tag)))))
+  ;; Passes depend on the SPREAD of the keys.
+  (check (= (nth-value 1 (lsd-radix-sort #(1000200 1000000 1000007))) 1))
+  (check (= (nth-value 1 (lsd-radix-sort #(0 256))) 2))
+  (check (= (nth-value 1 (lsd-radix-sort #(7 7 7))) 0))
+  (check (equalp (lsd-radix-sort #()) #()))
+  ;; Keys far beyond a machine word.
+  (let ((v (random-keys 200 (expt 10 30) 5)))
+    (check (equalp (lsd-radix-sort v) (sort (copy-seq v) #'<)))))
+```
+
+### Most significant digit first: strings
+
+Strings differ in length and often differ early, so go left to right. A string that has ended gets digit 0, which sorts before every character, as in a dictionary.
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(defun string-digit (string position)
+  "0 past the end; otherwise one more than the character code, which must be below 256."
+  (if (< position (length string))
+      (let ((code (char-code (char string position))))
+        (unless (< code 256)
+          (error "Character ~S is outside the radix." (char string position)))
+        (1+ code))
+      0))
+
+(defun msd-radix-sort-strings (vector &key (key #'identity) (cutoff 16))
+  "A new vector ordered by STRING< on the keys. Stable. Groups smaller than CUTOFF are
+finished by STABLE-SORT."
+  (let ((result (map 'simple-vector #'identity vector)))
+    (labels ((walk (start end position)
+               (if (< (- end start) (max 2 cutoff))
+                   (replace result (stable-sort (subseq result start end) #'string< :key key)
+                            :start1 start)
+                   (flet ((digit (x) (string-digit (funcall key x) position)))
+                     (let* ((part (subseq result start end))
+                            (starts (count-starts part #'digit 0 256)))
+                       (replace result (counting-sort part :key #'digit :low 0 :high 256)
+                                :start1 start)
+                       ;; Group 0 holds strings that have ended: all equal, so finished.
+                       (loop for d from 1 to 256
+                             do (let ((from (+ start (aref starts d)))
+                                      (to (+ start (aref starts (1+ d)))))
+                                  (when (> (- to from) 1)
+                                    (walk from to (1+ position))))))))))
+      (walk 0 (length result) 0))
+    result))
+```
+
+Each group pays for a table of 258 entries however small it is. That is why small groups are handed to a comparison sort.
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(defun random-words (n seed)
+  "N strings of length 0 to 6 over a small alphabet, so that prefixes and repeats occur."
+  (let ((rng (make-rng seed)))
+    (coerce (loop repeat n
+                  collect (coerce (loop repeat (random-below rng 7)
+                                        collect (char "abAZ" (random-below rng 4)))
+                                  'string))
+            'vector)))
+
+(deftest test-msd-radix-sort
+  (check (equalp (msd-radix-sort-strings #("b" "ab" "a" "" "abc") :cutoff 1)
+                 #("" "a" "ab" "abc" "b")))
+  ;; Character code 0 is a character, not the end of the string.
+  (let ((with-nul (coerce (list #\a (code-char 0)) 'string)))
+    (check (equalp (msd-radix-sort-strings (vector with-nul "a") :cutoff 1)
+                   (vector "a" with-nul))))
+  (loop for seed from 1 to 60
+        for words = (random-words (mod (* 7 seed) 90) seed)
+        do (dolist (cutoff '(1 4 16))
+             (check (equalp (msd-radix-sort-strings words :cutoff cutoff)
+                            (stable-sort (copy-seq words) #'string<))))
+           ;; Records: equal keys keep their order.
+           (let ((records (map 'vector #'cons words
+                               (loop for i below (length words) collect i))))
+             (check (equalp (msd-radix-sort-strings records :key #'car :cutoff 3)
+                            (stable-sort (copy-seq records) #'string< :key #'car)))))
+  (check (handler-case (progn (msd-radix-sort-strings
+                               (vector (string (code-char 300)) "a") :cutoff 1)
+                              nil)
+           (simple-error () t))))
+```
+
+### In place, most significant first
+
+American flag sort groups without an output vector. A **displaced array** lets it work on one segment of the vector: it is a window on the same storage, not a copy.
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(defun radix-sort-in-place (vector &key (bits 8))
+  "Sort non-negative integers in place, most significant digit first."
+  (check-type bits (integer 1 20))
+  (assert (every (lambda (x) (typep x '(integer 0))) vector))
+  (labels ((walk (start end shift)
+             (let* ((window (make-array (- end start)
+                                        :element-type (array-element-type vector)
+                                        :displaced-to vector
+                                        :displaced-index-offset start))
+                    (high (1- (ash 1 bits))))
+               (flet ((digit (x) (ldb (byte bits shift) x)))
+                 (american-flag-sort window 0 high :key #'digit)
+                 (when (plusp shift)
+                   (let ((starts (count-starts window #'digit 0 high)))
+                     (loop for d from 0 to high
+                           do (let ((from (+ start (aref starts d)))
+                                    (to (+ start (aref starts (1+ d)))))
+                                (when (> (- to from) 1)
+                                  (walk from to (- shift bits)))))))))))
+    (when (> (length vector) 1)
+      (let ((top (integer-length (reduce #'max vector))))
+        (walk 0 (length vector) (* bits (floor (max 0 (1- top)) bits))))))
+  vector)
+
+(deftest test-radix-sort-in-place
+  (check (for-all ((xs (gen-list (gen-integer 0 2000) :max-length 40))
+                   (bits (gen-integer 1 9)))
+           (equalp (radix-sort-in-place (coerce xs 'vector) :bits bits)
+                   (coerce (sort (copy-list xs) #'<) 'vector))))
+  (let ((v (random-keys 300 (expt 2 40) 9)))
+    (check (equalp (radix-sort-in-place (copy-seq v)) (sort (copy-seq v) #'<))))
+  (check (handler-case (progn (radix-sort-in-place (vector 3 -1)) nil)
+           (error () t))))
+```
+
+### Choosing the radix
+
+The cost model of the radix foundations above can simply be evaluated.
+
+```lisp
+;;; [tested] algorithms/ch60-radix-sort.lisp
+(defun radix-work (n key-bits r)
+  "Model cost of sorting N keys of KEY-BITS bits with R-bit digits."
+  (* (ceiling key-bits r) (+ n (ash 1 r))))
+
+(defun best-radix-bits (n key-bits)
+  (let ((best 1))
+    (loop for r from 2 to (min key-bits 30)
+          when (< (radix-work n key-bits r) (radix-work n key-bits best))
+            do (setf best r))
+    best))
+
+(deftest test-radix-choice
+  (check (= (radix-work 1000 32 8) 5024))
+  (check (equal (loop for n in '(100 1000 1000000)
+                      collect (best-radix-bits n 32))
+                '(5 8 16))))
+```
+
+| n (32-bit keys) | best r | passes |
+|---|---|---|
+| 100 | 5 | 7 |
+| 1,000 | 8 | 4 |
+| 1,000,000 | 16 | 2 |
+
+These are optima of the **model**, which counts each table entry and each element as one unit. Real machines penalise large tables that do not fit in cache, so measure before using 16-bit digits.
+
+### Bucket sort: reals spread over a range
+
+Keys that are not integers have no digits to count, but they can still be **dealt into buckets** by value: bucket i receives the i-th slice of the range. Each bucket is then sorted, and the buckets are already in order. The dealing is a counting sort on the bucket number.
+
+```lisp
+;;; [tested] algorithms/ch60-bucket-sort.lisp
+(in-package :cs)
+
+(defun bucket-sort (vector &key (low 0) (high 1) (spread #'identity) (less #'<)
+                                 (buckets (max 1 (length vector))))
+  "A new vector: the reals of VECTOR in order. SPREAD must be non-decreasing and map
+every element into [LOW, HIGH]; it is used only to choose the bucket."
+  (check-type buckets (integer 1))
+  (assert (< low high))
+  (flet ((bucket (x)
+           (let ((s (funcall spread x)))
+             (unless (<= low s high)
+               (error "~S is outside [~S, ~S]." s low high))
+             (min (1- buckets) (floor (* buckets (- s low)) (- high low))))))
+    (let* ((result (counting-sort vector :key #'bucket :low 0 :high (1- buckets)))
+           (starts (count-starts result #'bucket 0 (1- buckets))))
+      (loop for b below buckets
+            for start = (aref starts b)
+            for size = (- (aref starts (1+ b)) start)
+            when (> size 1)
+              do (insertion-sort-vector
+                  (make-array size :displaced-to result :displaced-index-offset start)
+                  less))
+      result)))
+
+(defun sum-of-squared-bucket-sizes (assignment n)
+  "ASSIGNMENT lists a bucket number in [0, N) for each element."
+  (let ((sizes (make-array n :initial-element 0)))
+    (dolist (b assignment)
+      (incf (aref sizes b)))
+    (loop for s across sizes sum (* s s))))
+
+(deftest test-bucket-sort
+  ;; Exact rationals, several bucket counts, both ends of the range included.
+  (check (for-all ((xs (gen-list (gen-integer 0 20) :max-length 30))
+                   (buckets (gen-integer 1 25)))
+           (let ((reals (mapcar (lambda (x) (/ x 20)) xs)))
+             (equalp (bucket-sort (coerce reals 'vector) :buckets buckets)
+                     (coerce (sort (copy-list reals) #'<) 'vector)))))
+  ;; Floating point, another range.
+  (let ((v (map 'vector (lambda (x) (- (/ x 7d0) 50)) (random-keys 500 700 3))))
+    (check (equalp (bucket-sort v :low -50 :high 50) (sort (copy-seq v) #'<))))
+  (check (equalp (bucket-sort #()) #()))
+  (check (handler-case (progn (bucket-sort #(2)) nil) (simple-error () t)))
+  ;; All values crowded into one bucket, in reverse order: quadratic.
+  (let ((comparisons 0)
+        (v (coerce (loop for i from 100 downto 1 collect (/ i 100000)) 'vector)))
+    (bucket-sort v :less (lambda (a b) (incf comparisons) (< a b)))
+    (check (= comparisons 4950)))
+  ;; Over ALL ways of putting n elements in n buckets, the mean of the sum is 2n - 1.
+  (loop for n from 1 to 5
+        do (let ((total 0)
+                 (ways 0))
+             (labels ((each (assignment left)
+                        (if (zerop left)
+                            (progn (incf ways)
+                                   (incf total (sum-of-squared-bucket-sizes assignment n)))
+                            (dotimes (b n)
+                              (each (cons b assignment) (1- left))))))
+               (each '() n))
+             (check (= (/ total ways) (1- (* 2 n)))))))
+```
+
+`spread` matters when the values are not uniform. Choosing the bucket by a transformed value evens out the buckets, while the order **within** a bucket is still decided on the original numbers.
+
 ## 60.9 Correctness
 
 **Positions.** After the counting pass, entry j + 1 holds c(low + j). After the running sum, entry j holds the number of elements with keys below low + j. So the blocks [start(j), start(j + 1)) are disjoint, cover [0, n), and each has exactly the size its key needs.
@@ -32468,6 +32795,16 @@ Building it costs Θ(n + m) for m edges. The same shape appears in sparse matric
 
 Each step of the inner loop advances some `next`, and their total advance is bounded by n, so it terminates.
 
+**LSD.** Claim: after pass i, the elements are sorted by their lowest i digits, and elements equal in those digits are in input order. It holds for i = 0. Pass i + 1 orders by digit i + 1; among equal digits, stability keeps the previous order, which by hypothesis is by the lower digits, then by input position. That is the claim for i + 1. After the last pass all digits are covered. ∎
+
+Stability is essential. With an unstable pass the work of earlier passes may be destroyed.
+
+**MSD.** Grouping places all keys with a smaller digit first. Keys in one group agree on all digits so far, so their order is decided by later ones, by induction on the remaining length. A string that has ended precedes every extension of itself, and ended strings in one group are equal. ∎
+
+**In place.** American flag sort is not stable, but MSD never needs it to be: the elements are bare integers, and equal ones are indistinguishable.
+
+**Bucket sort.** The bucket number is non-decreasing in x, since `spread`, subtraction, multiplication by a positive number and `floor` all preserve order. So an element in an earlier bucket is not greater than one in a later bucket, and sorting inside each bucket finishes the job. ∎
+
 ## 60.10 Complexity analysis
 
 | | Time | Extra space | Stable |
@@ -32475,19 +32812,36 @@ Each step of the inner loop advances some `next`, and their total advance is bou
 | `counting-sort-integers` | Θ(n + k) | Θ(k) and the result | not applicable |
 | `counting-sort` | Θ(n + k) | Θ(n + k) | yes |
 | `american-flag-sort` | Θ(n + k) | Θ(k) | no |
+| `lsd-radix-sort` | Θ(p (n + R)) | Θ(n + R) | yes |
+| `msd-radix-sort-strings` | O(D + tables), D = characters examined | Θ(n + R) per level | yes |
+| `radix-sort-in-place` | O(p · n + tables) | Θ(R) per level | no |
+| `bucket-sort`, uniform keys | Θ(n) expected | Θ(n + b) | yes |
+| `bucket-sort`, worst case | Θ(n²) | Θ(n + b) | yes |
 
 The k term is real. Sorting ten numbers spread over a range of a million creates a table of a million entries and reads all of it. Counting sort is linear **in n** only when k = O(n). Also, when `low` and `high` are omitted, one extra pass finds each of them.
 
+MSD stops as soon as a group has one element, so it may examine only a fraction of each string. Its recursion is as deep as the longest **shared prefix** that keeps a group at or above the cutoff: long, nearly identical strings can exhaust the stack.
+
+Comparing strings costs time proportional to their common prefix, a cost the n log n comparison count hides.
+
+The expected bound for bucket sort assumes keys that are evenly spread. It is a statement about the input, not something the algorithm can guarantee.
+
 ## 60.11 Practical applications
 
-* **A pass of radix sort**, which is why stability matters (Chapter 61).
+* **A pass of radix sort**, which is why stability matters.
 * **Ages, grades, bytes, characters** and other small ranges.
 * **Building indexes:** compact graphs, sparse matrices, bucketing records by category.
 * **Histograms**, which are the counting pass on its own.
+* **Fixed-width keys** in large numbers: identifiers, timestamps, addresses.
+* **Building suffix arrays** (Chapter 90) and sorting short strings.
+* **Parallel hardware**, where counting passes divide well (Exercise 4).
+* **Measurements and scores** known to lie in a range: bucket sort.
 
 ## 60.12 Alternatives and comparisons
 
-Use a comparison sort when keys are not small integers or k is far larger than n. Use radix sort when keys are large integers that split into small digits. When keys are few but not integers, count with a hash table and sort the distinct keys.
+Use a comparison sort when the order is not given by digits, when n is small, or when keys are long relative to log₂n. Use LSD for fixed-width integers when a buffer is available; MSD for strings; three-way radix quicksort (Exercise 8) for strings with a large alphabet.
+
+Among the three here: counting sort for small integer ranges, radix sort for long integers and strings, bucket sort for evenly spread reals. When keys are few but not integers, count with a hash table and sort the distinct keys.
 
 ## 60.13 Common mistakes
 
@@ -32496,14 +32850,24 @@ Use a comparison sort when keys are not small integers or k is far larger than n
 * Placing left to right with **end** positions, which reverses equal keys.
 * Using the keys-only version on records.
 * Trusting the key range of untrusted input: a single huge key makes a huge table.
+* An unstable digit pass in LSD.
+* Going from the most significant digit downward **without** grouping.
+* Forgetting negative numbers: `ldb` returns two's-complement digits, which put negatives last.
+* Treating the end of a string like a character instead of smaller than all of them.
+* A huge radix for a small input: the table dominates.
+* Bucket sort on clustered data.
+* A bucket number that reaches b for x = `high`.
 
 ## 60.14 Macro Verdict
 
 | Construct | Verdict |
 |---|---|
-| the sorts, `count-starts` | **Functions.** |
+| the sorts, `count-starts` | **Functions;** radix and bucket sort are built on counting sort. |
 | the counting loop | **`loop ... across`**, part of the standard. |
 | a `define-counting-sort` macro specialised to one key type | **Rejected.** Type declarations in an ordinary function serve the same end. |
+| `digit` | **A local function** that closes over the shift or position. |
+| digit extraction | **Use `ldb` and `byte`,** already standard. |
+| `bucket` | **A local function** closing over the range. |
 
 ## 60.15 Exercises
 
@@ -32511,12 +32875,19 @@ Use a comparison sort when keys are not small integers or k is far larger than n
 2. *(Intermediate)* Preprocess n integers in [0, k) so that "how many lie in [a, b]?" takes constant time.
 3. *(Intermediate)* Sort dates given as (month . day) using two passes of counting sort.
 4. *(Advanced)* Split the input into p chunks that could be counted by separate workers. Combine their counts so that the result is still stable.
+5. *(Beginner)* Sort n integers in [0, n²) in Θ(n).
+6. *(Intermediate)* Sort strings of one common length by LSD passes over character positions.
+7. *(Intermediate)* Sort times given as (hours minutes seconds) with one counting pass per field, each with its own range.
+8. *(Advanced)* **Three-way radix quicksort:** partition strings by one character into less, equal and greater, and advance the position only in the equal part.
+9. *(Intermediate)* Values are the squares of uniform random numbers, so they crowd near 0. Make bucket sort linear again without changing its result.
 
 ## 60.16 Further reading
 
 * Knuth, *The Art of Computer Programming*, Volume 3, section 5.2 (sorting by distribution counting).
 * Seward, "Information sorting in the application of electronic digital computers to business operations," MIT Digital Computer Laboratory report, 1954.
 * McIlroy, Bostic and McIlroy, "Engineering radix sort," *Computing Systems* 6(1), 1993.
+* Bentley and Sedgewick, "Fast algorithms for sorting and searching strings," *SODA*, 1997.
+* Knuth, Volume 3, section 5.2.5 (radix sorting).
 
 ## 60.17 Chapter summary
 
@@ -32525,6 +32896,11 @@ Use a comparison sort when keys are not small integers or k is far larger than n
 * The left-to-right placing pass is stable.
 * American flag sort needs no output vector but gives up stability.
 * The starting positions are a compact index by themselves.
+* LSD: stable passes from the lowest digit upward.
+* MSD: group by the leading digit, then recurse.
+* Cost Θ(⌈b/r⌉(n + 2^r)); choose r near log₂n.
+* Linear in n only when the number of digits is bounded.
+* Bucket sort is linear in expectation on evenly spread keys and quadratic on crowded ones.
 
 ---
 
@@ -32759,4 +33135,10 @@ Notes, for honesty:
   2. **Mutation testing:** 12 mutants. 5 survived the first run. Three showed weak tests (a bad key could pass by crashing on an array index, not by our check; the exchange count of American flag sort was only bounded). Tests were tightened. Two cannot change behaviour and were removed from the mutant file. The remaining 10 are detected and the no-op control survives. Solution code was not mutated.
   3. **Not established.** Proofs are by hand. History and citations are from memory. No timing was measured.
 
-*End of installment 38. Next: Part V, Chapter 61 (see PROGRESS.md).*
+* **Installment 39 (chapter 60 completed).** Environment: SBCL 2.2.9.debian. All three modes: 615 tests, 935392 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. **An error in installment 38.** The table of contents names chapter 60 "Counting, Radix, Bucket Sort", but it was released with counting sort only, and the next task was wrongly recorded as "Chapter 61: Radix Sort" (chapter 61 is the comparison-sort lower bound). Radix sort and bucket sort are now part of chapter 60, under one template.
+  2. Wrong forward references were corrected: selection is chapter 62 (cited as 85 in chapters 58 and 59); suffix arrays are chapter 90.
+  3. **Mutation testing:** 13 further mutants for radix and bucket sort (23 for the chapter). One survived and showed a real gap: no test string contained character code 0. A test was added. One other mutant (a looser character check) was removed, since counting sort's range check rejects the same input. All 23 are detected and the no-op control survives. The mutation runner now searches every file of a chapter; before, it looked only at the first. Solution code was not mutated.
+  4. **Not established.** Proofs are by hand. The radix cost model is a model, not a measurement. History and citations are from memory.
+
+*End of installment 39. Next: Part V, Chapter 61 (see PROGRESS.md).*

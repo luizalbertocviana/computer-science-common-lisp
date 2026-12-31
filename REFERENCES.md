@@ -136,3 +136,4 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Williams, J. W. J. "Algorithm 232: Heapsort." *Communications of the ACM* 7(6), 1964.
 * McIlroy, P. M., Bostic, K., and McIlroy, M. D. "Engineering radix sort." *Computing Systems* 6(1), 1993.
 * Seward, H. H. "Information sorting in the application of electronic digital computers to business operations." MIT Digital Computer Laboratory, 1954.
+* Bentley, J. L., and Sedgewick, R. "Fast algorithms for sorting and searching strings." *SODA*, 1997.

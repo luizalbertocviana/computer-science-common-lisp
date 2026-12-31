@@ -65,6 +65,8 @@
                (:file "algorithms/ch58-quicksort")
                (:file "algorithms/ch59-heapsort")
                (:file "algorithms/ch60-counting-sort")
+               (:file "algorithms/ch60-radix-sort")
+               (:file "algorithms/ch60-bucket-sort")
                (:file "solutions/ch01")
                (:file "solutions/ch02")
                (:file "solutions/ch03")
