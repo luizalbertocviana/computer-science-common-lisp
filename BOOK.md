@@ -31852,7 +31852,7 @@ For introsort: each level of recursion costs O(n) in total and there are at most
 ## 58.11 Practical applications
 
 * **General array sorting** in many runtime libraries, usually as introsort or a relative.
-* **Partitioning** by itself: filtering in place, and selecting the k-th smallest (Chapter 85).
+* **Partitioning** by itself: filtering in place, and selecting the k-th smallest (Chapter 62).
 * **Data with few distinct values**, such as sorting by category, with the three-way form.
 
 ## 58.12 Alternatives and comparisons
@@ -32200,7 +32200,7 @@ Heapsort jumps between position i and position 2i. On large vectors those access
 
 ## 59.12 Alternatives and comparisons
 
-Choose merge sort for stability, quicksort or introsort for general array sorting, heapsort when both the worst-case bound and constant space matter. For only the single largest element, one linear scan is enough; for the k-th largest without sorting them, see selection (Chapter 85).
+Choose merge sort for stability, quicksort or introsort for general array sorting, heapsort when both the worst-case bound and constant space matter. For only the single largest element, one linear scan is enough; for the k-th largest without sorting them, see selection (Chapter 62).
 
 ## 59.13 Common mistakes
 
