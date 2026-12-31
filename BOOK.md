@@ -33201,6 +33201,386 @@ Counting leaves is short and general but can fall short of the truth, as merging
 
 ---
 
+# Chapter 62: Selection and Order Statistics
+
+## 62.1 Learning objectives
+
+After this chapter you can:
+
+* find the k-th smallest element in expected linear time, without sorting;
+* state the exact expected number of comparisons;
+* guarantee linear time with the **median of medians**;
+* find the second largest with the fewest comparisons;
+* compute a weighted median.
+
+## 62.2 Motivation
+
+The median response time, the 99th percentile, the top hundred results: each asks for one position in the sorted order. Sorting to get it does far more work than needed.
+
+## 62.3 Intuition
+
+Partition around a pivot, as quicksort does. The pivot lands at some position p. If you want position k < p, the answer is on the left and the whole right side can be **forgotten**; if k > p, the reverse. Quicksort must pursue both sides. Selection pursues one.
+
+## 62.4 Formal definitions
+
+The **order statistic of rank k** (counting from 0) of n elements is the element at position k after sorting. The **lower median** has rank ⌊(n − 1)/2⌋.
+
+For positive weights with total W, the **weighted median** is the least value v such that the elements not greater than v weigh at least W/2.
+
+## 62.5 Mathematical foundations
+
+If each step kept a fixed fraction α < 1 of the range, the work would be
+
+n + αn + α²n + … < n / (1 − α),
+
+a geometric series: **linear**. A random pivot achieves this on average. A bad pivot removes only one element, which gives n + (n − 1) + … = Θ(n²).
+
+With a uniformly random input order, the expected comparisons to find the element of rank k (here counted from **1**) are
+
+C(n, k) = 2 [(n+1)Hₙ − (n+3−k)H₍ₙ₊₁₋ₖ₎ − (k+2)Hₖ + n + 3],
+
+where Hₙ is the harmonic number. This is Knuth's analysis of Hoare's algorithm. For the median it is about 2(1 + ln 2) n ≈ 3.39 n.
+
+## 62.6 How it works
+
+Find rank 3 of `3 7 1 6 2 5 4`, whose answer is 4.
+
+| Range | Pivot | After partition | Keep |
+|---|---|---|---|
+| all seven | 6 | `3 1 2 5 4 | 6 | 7` | left, positions 0-4 |
+| `3 1 2 5 4` | 2 | `1 | 2 | 5 4 3` | right, positions 2-4 |
+| `5 4 3` | 4 | `3 | 4 | 5` | position 3 is the pivot: done |
+
+## 62.7 Pseudocode
+
+```text
+quickselect(a, k):
+  start, end = 0, length(a)
+  while end - start > 1:
+    (left-end, right-start) = partition(a, start, end, pivot)
+    if k < left-end:          end = left-end
+    else if k >= right-start: start = right-start
+    else: return a[k]
+  return a[k]
+```
+
+## 62.8 Common Lisp implementation
+
+### Quickselect
+
+The partitions and pivot rules of Chapter 58 are reused as they are.
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(in-package :cs)
+
+(defun gen-non-empty-list (element max-length)
+  "Like GEN-LIST, with at least one element."
+  (let ((rest (gen-list element :max-length (1- max-length))))
+    (lambda (rng)
+      (cons (funcall element rng) (funcall rest rng)))))
+
+(defun quickselect (vector k less &key (key #'identity)
+                                       (pivot #'median-of-three-pivot)
+                                       (partition #'three-way-partition)
+                                       (start 0) (end (length vector)))
+  "Return the element of VECTOR that sorting [START,END) would put at index K.
+DESTRUCTIVE: rearranges the range; afterwards nothing left of K is greater than it and
+nothing right of K is smaller."
+  (assert (and (<= start k) (< k end)))
+  (loop while (> (- end start) 1)
+        do (multiple-value-bind (left-end right-start)
+               (funcall partition vector start end
+                        (funcall pivot vector start end less key) less key)
+             (cond ((< k left-end) (setf end left-end))
+                   ((>= k right-start) (setf start right-start))
+                   (t (return)))))
+  (aref vector k))
+
+(defun partitioned-at-p (vector k less)
+  (let ((x (aref vector k)))
+    (and (loop for i below k never (funcall less x (aref vector i)))
+         (loop for i from (1+ k) below (length vector)
+               never (funcall less (aref vector i) x)))))
+
+(deftest test-quickselect
+  (check (for-all ((xs (gen-non-empty-list (gen-integer 0 9) 40))
+                   (r (gen-integer 0 1000)))
+           (let ((k (mod r (length xs)))
+                 (sorted (sort (copy-list xs) #'<)))
+             (loop for partition in (list #'lomuto-partition #'hoare-partition
+                                          #'three-way-partition)
+                   always (let* ((v (coerce xs 'vector))
+                                 (x (quickselect v k #'< :partition partition)))
+                            (and (= x (nth k sorted))
+                                 (partitioned-at-p v k #'<)
+                                 (equal (sort (coerce v 'list) #'<) sorted)))))))
+  (check (handler-case (progn (quickselect (vector 1 2) 2 #'<) nil) (simple-error () t))))
+```
+
+### The exact average
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun quickselect-average (n k)
+  "Knuth's expected comparisons to select rank K (from 1) of N."
+  (* 2 (+ (* (1+ n) (harmonic-number n))
+          (- (* (- (+ n 3) k) (harmonic-number (- (1+ n) k))))
+          (- (* (+ k 2) (harmonic-number k)))
+          n 3)))
+
+(deftest test-quickselect-average
+  (loop for n from 1 to 7
+        do (loop for k from 1 to n
+                 do (let ((total 0)
+                          (orders 0))
+                      (map-permutations
+                       (lambda (list)
+                         (incf orders)
+                         (incf total
+                               (comparisons-used
+                                (lambda (v less)
+                                  (quickselect v (1- k) less :partition #'lomuto-partition
+                                                             :pivot #'last-pivot))
+                                (coerce list 'vector))))
+                       (loop for i below n collect i))
+                      (check (= (/ total orders) (quickselect-average n k)))))))
+```
+
+Summed over every order, the program and the formula agree **exactly**, as rationals, for every n up to 7 and every k.
+
+### Median of medians
+
+To guarantee linear time, choose a pivot that is certainly not extreme. Blum, Floyd, Pratt, Rivest and Tarjan: split the range into groups of five, take each group's median, then find the median **of those medians** by the same method.
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun median-of-medians-pivot (vector start end less key)
+  "A pivot rule. Moves the group medians to the front of the range and returns the
+index of their lower median."
+  (let ((medians 0))
+    (loop for group from start below end by 5
+          do (let ((size (min 5 (- end group))))
+               (insertion-sort-vector
+                (make-array size :element-type (array-element-type vector)
+                                 :displaced-to vector :displaced-index-offset group)
+                less :key key)
+               (rotatef (aref vector (+ start medians))
+                        (aref vector (+ group (floor (1- size) 2))))
+               (incf medians)))
+    (let ((target (+ start (floor (1- medians) 2))))
+      (quickselect vector target less :key key :pivot #'median-of-medians-pivot
+                                      :start start :end (+ start medians))
+      target)))
+
+(defun deterministic-select (vector k less &key (key #'identity))
+  "QUICKSELECT with a worst case linear in the length. Destructive."
+  (quickselect vector k less :key key :pivot #'median-of-medians-pivot))
+```
+
+The two functions call each other. The pivot rule has the same signature as those of Chapter 58, so nothing else changes. Writing a median into position `start + medians` disturbs only groups already processed.
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun larger-side-after-pivot (vector rule)
+  "Choose a pivot by RULE, partition a copy of VECTOR, and return the larger side."
+  (let* ((v (copy-seq vector))
+         (n (length v)))
+    (multiple-value-bind (left-end right-start)
+        (three-way-partition v 0 n (funcall rule v 0 n #'< #'identity) #'< #'identity)
+      (max left-end (- n right-start)))))
+
+(deftest test-median-of-medians
+  (check (for-all ((xs (gen-non-empty-list (gen-integer 0 30) 80))
+                   (r (gen-integer 0 1000)))
+           (let ((k (mod r (length xs))))
+             (= (deterministic-select (coerce xs 'vector) k #'<)
+                (nth k (sort (copy-list xs) #'<))))))
+  ;; The guarantee: neither side exceeds 7n/10 + 2.
+  (loop for n from 1 to 600
+        do (dolist (input (list (shuffled-vector n n)
+                                (coerce (loop for i below n collect i) 'vector)
+                                (coerce (loop for i from n downto 1 collect i) 'vector)))
+             (check (<= (larger-side-after-pivot input #'median-of-medians-pivot)
+                        (+ (floor (* 7 n) 10) 2))))))
+```
+
+### What the guarantee costs
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun median-selector (pivot)
+  "A function of (VECTOR LESS) that finds the lower median using the PIVOT rule."
+  (lambda (vector less)
+    (quickselect vector (floor (1- (length vector)) 2) less :pivot pivot)))
+
+(defun selection-costs (input)
+  (list (comparisons-used #'merge-sort-vector input)
+        (comparisons-used (median-selector #'median-of-three-pivot) input)
+        (comparisons-used (median-selector #'median-of-medians-pivot) input)))
+
+(deftest test-selection-costs
+  (check (equal (selection-costs (shuffled-vector 1001 1)) '(8671 5637 4908)))
+  ;; An adversary (Chapter 58) against each rule.
+  (multiple-value-bind (input cheap)
+      (antiquicksort (median-selector #'median-of-three-pivot) 2000)
+    (declare (ignore input))
+    (check (> cheap (* 100 2000))))
+  (multiple-value-bind (input guaranteed)
+      (antiquicksort (median-selector #'median-of-medians-pivot) 2000)
+    (check (= (comparisons-used (median-selector #'median-of-medians-pivot) input)
+              guaranteed))
+    (check (< guaranteed (* 30 2000))))
+  ;; The same promise, through the function callers use.
+  (check (< (nth-value 1 (antiquicksort
+                          (lambda (vector less) (deterministic-select vector 999 less))
+                          2000))
+            (* 30 2000))))
+```
+
+On the shuffled vector of 1,001 elements:
+
+| Method | Comparisons |
+|---|---|
+| merge sort, then index | 8,671 |
+| quickselect, median of three | 5,637 |
+| quickselect, median of medians | 4,908 |
+
+Both selections beat sorting. On this input median of medians even makes the fewest comparisons, because on shuffled data its pivot is very close to the true median. That is one input, and comparisons are not time: the method also sorts many small groups, moves elements and recurses twice, and its proven constant is large. The three-way partition calls the order up to twice per element, so these counts cannot be set against the formula of section 62.5. What the guarantee buys is the **worst case**: against the adversary, median of three becomes quadratic and median of medians does not.
+
+### The second largest
+
+Chapter 34 showed by a tournament that n + ⌈log₂n⌉ − 2 comparisons suffice. In code:
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun second-largest (vector less)
+  "The second largest of at least two elements, by knockout tournament."
+  (assert (>= (length vector) 2))
+  ;; A player is (value . values-it-has-beaten).
+  (let ((players (map 'list #'list vector)))
+    (loop while (rest players)
+          do (setf players
+                   (loop for (a b) on players by #'cddr
+                         collect (cond ((null b) a)
+                                       ((funcall less (car a) (car b))
+                                        (push (car a) (cdr b))
+                                        b)
+                                       (t (push (car b) (cdr a))
+                                          a)))))
+    ;; The runner-up lost to the champion, so it is among those it beat.
+    (let ((beaten (cdr (first players))))
+      (reduce (lambda (x y) (if (funcall less x y) y x)) beaten))))
+
+(deftest test-second-largest
+  (loop for n from 2 to 200
+        do (let ((input (shuffled-vector n n))
+                 (comparisons 0))
+             (check (= (second-largest input (lambda (a b) (incf comparisons) (< a b)))
+                       (- n 2)))
+             (check (<= comparisons (+ n (ceiling-log2 n) -2)))))
+  (check (= (second-largest #(5 5 1) #'<) 5)))
+```
+
+### Weighted median
+
+```lisp
+;;; [tested] algorithms/ch62-selection.lisp
+(defun weighted-median (items)
+  "ITEMS is a non-empty list of (value . positive-weight). By sorting: O(n log n)."
+  (let ((half (/ (reduce #'+ items :key #'cdr) 2))
+        (sum 0))
+    (loop for (value . weight) in (sort (copy-list items) #'< :key #'car)
+          do (incf sum weight)
+          when (>= sum half)
+            return value)))
+
+(deftest test-weighted-median
+  (check (= (weighted-median '((10 . 1) (20 . 1) (30 . 5))) 30))
+  (check (= (weighted-median '((3 . 1) (1 . 1))) 1))
+  ;; With unit weights it is the lower median.
+  (check (for-all ((xs (gen-non-empty-list (gen-integer 0 20) 30)))
+           (= (weighted-median (mapcar (lambda (x) (cons x 1)) xs))
+              (nth (floor (1- (length xs)) 2) (sort (copy-list xs) #'<))))))
+```
+
+For the median of a **stream**, keep two heaps: see `running-medians` in the solutions to Chapter 43.
+
+## 62.9 Correctness
+
+**Quickselect.** Invariant: the element of rank k lies at an index in [start, end) once that range is sorted; everything before the range is not greater than anything in it, and everything after is not smaller. Partitioning preserves this for whichever part contains k. If k falls between the parts, position k holds a pivot-equivalent element in its final place. Each step removes at least the pivot, so it terminates. ∎
+
+**The median-of-medians bound.** Let m = ⌈n/5⌉. The pivot is the lower median of the m group medians, so at least ⌊m/2⌋ + 1 medians are not less than it. Every full group among them contributes three elements not less than the pivot, and at most one group is short, contributing at least one. That makes at least 3⌊m/2⌋ + 1, so at most n − 3⌊m/2⌋ − 1 ≤ 7n/10 + 1/2 elements are smaller. Similarly at least ⌈m/2⌉ medians are not greater, giving at least 3⌈m/2⌉ − 2 elements and at most 7n/10 + 2 larger ones. ∎
+
+**Second largest.** An element that lost to anyone other than the champion is smaller than two elements, so it cannot be second. ∎
+
+## 62.10 Complexity analysis
+
+The median-of-medians method satisfies
+
+T(n) ≤ T(n/5) + T(7n/10 + 2) + cn.
+
+Since 1/5 + 7/10 < 1, induction gives T(n) = O(n): the work per level shrinks geometrically.
+
+| | Expected | Worst | Extra space |
+|---|---|---|---|
+| quickselect, random pivot | Θ(n) | Θ(n²) | O(1) |
+| `deterministic-select` | Θ(n) | Θ(n) | O(log n) stack |
+| `second-largest` | | n + ⌈log₂n⌉ − 2 comparisons | Θ(n) |
+| `weighted-median` as written | | O(n log n) | Θ(n) |
+
+`second-largest` pays in memory for its saving: it records every match.
+
+## 62.11 Practical applications
+
+* **Percentiles** in monitoring.
+* **Top-k results:** select rank n − k, then sort only those.
+* **Splitting data evenly**, as when building a k-d tree.
+* **Weighted median** for placing a facility to minimize total weighted distance on a line.
+
+## 62.12 Alternatives and comparisons
+
+Sort if many ranks will be asked of the same data. Use quickselect for one rank of an array, with a fallback to median of medians when inputs may be hostile (Exercise 2). Use a heap (Chapter 43) when data arrives as a stream and only the top k matter.
+
+## 62.13 Common mistakes
+
+* Recursing on both sides.
+* Mixing ranks counted from 0 and from 1.
+* Forgetting that selection **rearranges** the vector.
+* Groups of three in median of medians: the fractions add to 1 and the linear bound is lost.
+* Assuming that the two sides of the answer are sorted. They are only separated.
+
+## 62.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `quickselect` | **A function** taking the partition and pivot rule. |
+| `median-of-medians-pivot` | **A function** with the same signature as the other rules. |
+| a macro to share the loop with quicksort | **Rejected.** The loops differ in the one thing that matters. |
+
+## 62.15 Exercises
+
+1. *(Beginner)* Return the k smallest elements, in any order, in expected linear time.
+2. *(Intermediate)* **Introselect:** use median of three, but switch to median of medians after about 2 log₂n partitions.
+3. *(Intermediate)* Find the weighted median in expected linear time.
+4. *(Advanced)* Does median of medians stay linear with groups of seven? With groups of three?
+
+## 62.16 Further reading
+
+* Blum, Floyd, Pratt, Rivest and Tarjan, "Time bounds for selection," *Journal of Computer and System Sciences* 7(4), 1973.
+* Hoare, "Algorithm 65: Find," *Communications of the ACM* 4(7), 1961.
+* Knuth, "Mathematical analysis of algorithms," *IFIP Congress*, 1971.
+* Floyd and Rivest, "Expected time bounds for selection," *Communications of the ACM* 18(3), 1975.
+
+## 62.17 Chapter summary
+
+* Partition, then follow only the side holding rank k.
+* Expected linear; about 3.39 n comparisons for the median.
+* Median of medians guarantees linear time at a high constant.
+* The second largest costs n + ⌈log₂n⌉ − 2.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -33444,4 +33824,11 @@ Notes, for honesty:
   3. Chapter 61 cites chapter 34 for the worst-case bound and two adversaries and does not repeat them.
   4. **Not established.** Proofs are by hand. The adversary is run only for n up to 7. Yao's principle, Ben-Or's result and the citations are from memory.
 
-*End of installment 40. Next: Part V, Chapter 62 (see PROGRESS.md).*
+* **Installment 41 (chapter 62).** Environment: SBCL 2.2.9.debian. All three modes: 628 tests, 938799 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build **failed**: the new tests passed `:min-length` to `gen-list`, which has no such option. A small non-empty generator was added.
+  2. A draft sentence saying median of medians costs as much as sorting was **contradicted by the measurement** and replaced.
+  3. **Mutation testing:** 11 mutants. 2 survived the first run (a range check satisfied by any error; the worst-case guarantee never tested through `deterministic-select`). Tests were tightened; all 11 are then detected and the no-op control survives. Solution code was not mutated.
+  4. The running median of chapter 43's solutions is cited, not rewritten.
+  5. **Not established.** Proofs are by hand. The average formula is checked exactly only to n = 7. The asymptotic remarks and citations are from memory. Counts are comparisons on fixed inputs, not timings.
+
+*End of installment 41. Next: Part V, Chapter 63 (see PROGRESS.md).*

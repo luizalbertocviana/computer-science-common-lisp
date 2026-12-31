@@ -138,3 +138,6 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Seward, H. H. "Information sorting in the application of electronic digital computers to business operations." MIT Digital Computer Laboratory, 1954.
 * Bentley, J. L., and Sedgewick, R. "Fast algorithms for sorting and searching strings." *SODA*, 1997.
 * Yao, A. C. "Probabilistic computations: toward a unified measure of complexity." *FOCS*, 1977.
+* Blum, M., Floyd, R. W., Pratt, V., Rivest, R. L., and Tarjan, R. E. "Time bounds for selection." *Journal of Computer and System Sciences* 7(4), 1973.
+* Floyd, R. W., and Rivest, R. L. "Expected time bounds for selection." *Communications of the ACM* 18(3), 1975.
+* Hoare, C. A. R. "Algorithm 65: Find." *Communications of the ACM* 4(7), 1961.

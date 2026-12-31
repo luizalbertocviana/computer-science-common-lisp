@@ -125,4 +125,21 @@
  ("ch61" "(ceiling-log2 (multinomial counts))" "(ceiling-log2 (1+ (multinomial counts)))")
  ("ch61" "(multiset-sorting-bound (list m n))" "(multiset-sorting-bound (list m (1+ n)))")
  ("ch61" "(dotimes (i (length vector) vector)" "(dotimes (i (1- (length vector)) vector)")
+ ("ch62" "((< k left-end) (setf end left-end))" "((<= k left-end) (setf end left-end))")
+ ("ch62" "((>= k right-start) (setf start right-start))" "((> k right-start) (setf start right-start))")
+ ("ch62" "(assert (and (<= start k) (< k end)))" "(assert (<= start k))")
+ ("ch62" "(harmonic-number (- (1+ n) k))" "(harmonic-number (- n k))")
+ ("ch62" "by 5
+" "by 7
+")
+ ("ch62" "(+ group (floor (1- size) 2))" "group")
+ ("ch62" "(target (+ start (floor (1- medians) 2)))" "(target start)")
+ ("ch62" "(push (car a) (cdr b))" "(push (car b) (cdr b))")
+ ("ch62" "(if (funcall less x y) y x)" "(if (funcall less x y) x y)")
+ ("ch62" "when (>= sum half)" "when (> sum half)")
+ ("ch62" "(defun deterministic-select (vector k less &key (key #'identity))
+  \"QUICKSELECT with a worst case linear in the length. Destructive.\"
+  (quickselect vector k less :key key :pivot #'median-of-medians-pivot))" "(defun deterministic-select (vector k less &key (key #'identity))
+  \"QUICKSELECT with a worst case linear in the length. Destructive.\"
+  (quickselect vector k less :key key :pivot #'last-pivot))")
 )

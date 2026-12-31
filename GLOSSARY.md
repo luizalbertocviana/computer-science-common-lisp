@@ -223,6 +223,7 @@
 **Bucket sort.** Dealing values into ranges, then sorting each range (Ch. 60).
 **Radix sort.** Sorting by one digit at a time (Ch. 60).
 **External path length.** The sum of the depths of a tree's leaves (Ch. 61).
+**Order statistic.** The element at a given rank in sorted order (Ch. 62).
 **Run.** A contiguous, already sorted part of a sequence (Ch. 57).
 **Sentinel.** A dummy node that removes special cases at the ends of a linked structure (Ch. 39).
 **Binary heap.** A complete binary tree, stored in a vector, in which no child is better than its parent (Ch. 43).
