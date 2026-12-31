@@ -32904,6 +32904,303 @@ Among the three here: counting sort for small integer ranges, radix sort for lon
 
 ---
 
+# Chapter 61: The Comparison-Sort Lower Bound
+
+## 61.1 Learning objectives
+
+After this chapter you can:
+
+* prove the lower bound for the **average** and for **randomized** sorts, not only the worst case;
+* adjust the bound when the input is known to have duplicates or sorted runs;
+* build an adversary that forces any comparison sort to meet the bound;
+* transfer the bound to other problems by reduction.
+
+## 61.2 Motivation
+
+Chapter 34 showed that a comparison sort needs ⌈log₂ n!⌉ comparisons on **some** input. That leaves loopholes. Could a sort be fast on almost every input? Could tossing coins help? Does the bound still hold if there are only a few distinct values? This chapter answers all three.
+
+## 61.3 Intuition
+
+Sorting is identifying which of the n! arrangements you were handed. Each yes/no comparison gives at most one bit. So the question is always: **how many possibilities are there to tell apart?** Promises about the input reduce that number, and the bound with it.
+
+## 61.4 Formal definitions
+
+A deterministic comparison sort on inputs of size n is a binary decision tree (Chapter 34). The **external path length** of a tree is the sum of the depths of its leaves. Divided by the number of leaves, it is the average number of comparisons when every leaf is equally likely.
+
+A **randomized** comparison sort chooses a decision tree at random, then runs it.
+
+## 61.5 Mathematical foundations
+
+Let E(L) be the least external path length of a binary tree with L leaves, and h = ⌊log₂L⌋. Then
+
+**E(L) = L(h + 2) − 2^(h+1).**
+
+*Proof.* In a best tree no leaf is two or more levels above another. Otherwise take two sibling leaves at the greatest depth d, delete them, and give their parent's two places to a leaf at depth e ≤ d − 2, which gets two children. The path length changes by −(d + 1) + (e + 2) < 0. So all leaves are at depths h and h + 1. If a are at depth h and b at depth h + 1, then a + b = L and a + b/2 = 2^h. Hence b = 2L − 2^(h+1), and the path length is Lh + b. ∎
+
+## 61.6 How it works
+
+For n = 3 there are L = 6 orders, h = 2 and E = 6 · 4 − 8 = 16: two leaves at depth 2 and four at depth 3, an average of 8/3. The tree drawn in Chapter 34 is exactly such a tree.
+
+Three results follow from counting alone.
+
+**Average case.** The leaves reached by the n! orders are distinct, so their total depth is at least E(n!). The average is at least E(n!)/n!, which is never less than log₂ n!. A sort cannot be fast on most inputs.
+
+**Randomized sorts.** Fix the random choices: what remains is a tree, whose average over all inputs is at least E(n!)/n!. Now average over the random choices and exchange the two averages. The average **over inputs** of the **expected** comparisons is at least E(n!)/n!, so some input has an expected cost at least that large. Coins do not help. This exchange of averages is the easy direction of Yao's principle.
+
+**Duplicates.** Suppose the input is a rearrangement of a known multiset, with value i occurring nᵢ times. There are n!/(n₁!⋯n_k!) such inputs. A leaf rearranges positions in one fixed way, and two different inputs cannot become the same sorted sequence by the same rearrangement. So each needs its own leaf.
+
+## 61.7 Pseudocode
+
+```text
+adversary:
+  alive = all n! assignments of ranks to items
+  on "is x before y?":
+    split alive by the true answer
+    keep the larger part and give its answer
+```
+
+## 61.8 Common Lisp implementation
+
+### The formula, checked against exhaustive search
+
+```lisp
+;;; [tested] algorithms/ch61-lower-bound.lisp
+(in-package :cs)
+
+(defun min-external-path-length (leaves)
+  (let ((h (1- (integer-length leaves))))
+    (- (* leaves (+ h 2)) (expt 2 (1+ h)))))
+
+(defun best-split-path-length (leaves)
+  "The same number by brute force over every way to divide the leaves at the root."
+  (let ((memo (make-array (1+ leaves) :initial-element 0)))
+    (loop for m from 2 to leaves
+          do (setf (aref memo m)
+                   (+ m (loop for left from 1 below m
+                              minimize (+ (aref memo left) (aref memo (- m left)))))))
+    (aref memo leaves)))
+
+(deftest test-external-path-length
+  (loop for leaves from 1 to 300
+        do (check (= (min-external-path-length leaves) (best-split-path-length leaves))))
+  (check (= (min-external-path-length 6) 16)))
+```
+
+### The average of real sorts
+
+```lisp
+;;; [tested] algorithms/ch61-lower-bound.lisp
+(defun total-comparisons (sorter n)
+  "Comparisons SORTER makes, summed over all orders of 0 .. N-1."
+  (let ((total 0))
+    (map-permutations
+     (lambda (list)
+       (incf total (comparisons-used sorter (coerce list 'vector))))
+     (loop for i below n collect i))
+    total))
+
+(deftest test-average-bound
+  (let ((sorters (list #'merge-sort-vector #'binary-insertion-sort-vector
+                       #'heapsort-vector #'insertion-sort-vector)))
+    (loop for n from 2 to 7
+          for bound = (min-external-path-length (factorial n))
+          do (dolist (sorter sorters)
+               (check (>= (total-comparisons sorter n) bound)))))
+  ;; Both reach the minimum for three elements.
+  (check (= (total-comparisons #'merge-sort-vector 3) 16))
+  (check (= (total-comparisons #'binary-insertion-sort-vector 3) 16))
+  (check (equal (loop for n from 3 to 7
+                      collect (list (min-external-path-length (factorial n))
+                                    (total-comparisons #'merge-sort-vector n)
+                                    (total-comparisons #'binary-insertion-sort-vector n)))
+                '((16 16 16) (112 112 112) (832 860 848)
+                  (6896 7080 7008) (62368 64176 63456)))))
+```
+
+| n | orders | bound on the total | merge sort | binary insertion |
+|---|---|---|---|---|
+| 3 | 6 | 16 | 16 | 16 |
+| 4 | 24 | 112 | 112 | 112 |
+| 5 | 120 | 832 | 860 | 848 |
+| 6 | 720 | 6,896 | 7,080 | 7,008 |
+| 7 | 5,040 | 62,368 | 64,176 | 63,456 |
+
+Divide by the number of orders for the average. No entry is below the bound. Both sorts meet it up to n = 4; from n = 5 binary insertion comes slightly closer than merge sort.
+
+### An adversary for every sort
+
+Chapter 58's adversary defeated quicksorts. This one defeats **any** comparison sort, because it needs no knowledge of the algorithm: it keeps the list of all inputs that fit its answers so far, and always gives the answer that keeps more of them.
+
+```lisp
+;;; [tested] algorithms/ch61-lower-bound.lisp
+(defun force-comparisons (sorter n)
+  "Run SORTER on the items 0 .. N-1 against the majority adversary (small N only).
+Returns (values comparisons INPUT survivors)."
+  (let ((alive (mapcar (lambda (order) (coerce order 'simple-vector))
+                       (all-orderings (loop for i below n collect i))))
+        (comparisons 0))
+    (flet ((less (x y)
+             (incf comparisons)
+             (let (yes no)
+               (dolist (ranks alive)
+                 (if (< (svref ranks x) (svref ranks y))
+                     (push ranks yes)
+                     (push ranks no)))
+               (let ((answer (>= (length yes) (length no))))
+                 (setf alive (if answer yes no))
+                 answer))))
+      (funcall sorter (coerce (loop for i below n collect i) 'vector) #'less))
+    (values comparisons (coerce (first alive) 'vector) (length alive))))
+
+(deftest test-majority-adversary
+  (dolist (sorter (list #'merge-sort-vector #'binary-insertion-sort-vector
+                        #'heapsort-vector #'insertion-sort-vector #'bubble-sort-vector
+                        (quicksort-sorter #'hoare-partition #'median-of-three-pivot)
+                        (lambda (vector less) (sort vector less))))
+    (loop for n from 1 to 7
+          do (multiple-value-bind (comparisons input survivors) (force-comparisons sorter n)
+               ;; The sort had to narrow n! inputs down to one.
+               (check (= survivors 1))
+               (check (>= comparisons (ceiling-log2 (factorial n))))
+               ;; And that one input replays the very same run.
+               (check (= (comparisons-used sorter input) comparisons))))))
+```
+
+The last item in the list is the implementation's own `sort`. The adversary does not know or care what algorithm it is.
+
+### Duplicates and runs
+
+```lisp
+;;; [tested] algorithms/ch61-lower-bound.lisp
+(defun multiset-sorting-bound (counts)
+  "Worst-case comparisons needed to sort a multiset with these multiplicities."
+  (ceiling-log2 (multinomial counts)))
+
+(defun optimal-merge-bound (m n)
+  "The counting bound for merging sorted runs of lengths M and N."
+  (multiset-sorting-bound (list m n)))
+
+(deftest test-refined-bounds
+  (check (= (multiset-sorting-bound '(1 1 1 1 1)) 7))  ; all distinct: log2 5!
+  (check (= (multiset-sorting-bound '(10)) 0))         ; all equal: nothing to learn
+  (check (= (multiset-sorting-bound '(500 500)) 995))
+  ;; No sort of 0s and 1s beats it, even a three-way quicksort.
+  (let ((sorter (quicksort-sorter #'three-way-partition #'middle-pivot)))
+    (loop for zeros from 0 to 8
+          do (let ((worst 0))
+               (dotimes (bits 256)
+                 (when (= (logcount bits) (- 8 zeros))
+                   (let ((v (coerce (loop for i below 8 collect (ldb (byte 1 i) bits))
+                                    'vector)))
+                     (setf worst (max worst (comparisons-used sorter v))))))
+               (check (>= worst (multiset-sorting-bound (list zeros (- 8 zeros))))))))
+  ;; Merging: one element into n is a binary search; equal halves need nearly 2n.
+  (loop for n from 1 to 100
+        do (check (= (optimal-merge-bound 1 n) (integer-length n)))
+           (check (<= (optimal-merge-bound n n) (1- (* 2 n))))))
+```
+
+Sorting 500 zeros and 500 ones needs at least 995 comparisons **in the two-way model**, although a counting sort, which reads the values, needs none. For **runs**: with r sorted runs of lengths n₁ … n_r the same multinomial counts the ways they can interleave, giving a bound of about n·H, where H is the entropy of the run lengths (Chapter 10). That is at most n log₂r, which natural merge sort achieves (Chapter 57).
+
+For merging, the counting bound at m = n is below the exact answer 2n − 1 that Chapter 34's adversary argument gives. Counting is not always sharp.
+
+### Reductions: the bound travels
+
+If a fast solution to problem B would sort, then B cannot be fast. A priority queue is the standard example: insert everything, then remove the minimum until it is empty.
+
+```lisp
+;;; [tested] algorithms/ch61-lower-bound.lisp
+(defun priority-queue-sort (vector less)
+  "Sort by way of the priority queue of Chapter 43. No comparisons of its own."
+  (let ((queue (make-bheap less)))
+    (loop for x across vector
+          do (bheap-push queue x))
+    (dotimes (i (length vector) vector)
+      (setf (aref vector i) (bheap-pop queue)))))
+
+(deftest test-reduction-to-priority-queue
+  (check (for-all ((xs (gen-list (gen-integer 0 9) :max-length 30)))
+           (equalp (priority-queue-sort (coerce xs 'vector) #'<)
+                   (coerce (sort (copy-list xs) #'<) 'vector))))
+  (loop for n from 1 to 7
+        do (check (>= (force-comparisons #'priority-queue-sort n)
+                      (ceiling-log2 (factorial n))))))
+```
+
+Therefore no comparison-based priority queue can do both insertion and removal of the minimum in o(log n): n of each would sort in o(n log n). The same argument shows that building a binary search tree by comparisons needs Ω(n log n), since an in-order walk then sorts with no further comparisons.
+
+## 61.9 Correctness
+
+**Average.** Distinct input orders reach distinct leaves. Removing unreached leaves cannot lengthen any path, so the total depth over the n! inputs is at least E(n!). ∎
+
+**E(L)/L ≥ log₂L.** Write L = 2^h · t with 1 ≤ t < 2. Then E(L)/L = h + 2 − 2/t, and log₂L = h + log₂t. The difference E(L)/L − log₂L = 2 − 2/t − log₂t is zero at t = 1 and t = 2. As a function of t it is concave (its second derivative is −4/t³ + 1/(t² ln 2) < 0 on [1, 2]), so it is not negative between them. ∎
+
+**Adversary.** It keeps at least half of the candidates at each question, so after c questions at least n!/2^c remain. A correct sort cannot stop while two remain, since they need different rearrangements. Hence 2^c ≥ n!. Its answers are all true of every survivor, so the survivor is a genuine input. ∎
+
+**Duplicates.** Given the rearrangement chosen at a leaf and the sorted multiset, the input is determined by undoing the rearrangement. So one leaf serves only one input. ∎
+
+## 61.10 Complexity analysis
+
+| Situation | Lower bound (comparisons) | Met, to leading order, by |
+|---|---|---|
+| distinct keys, worst case | ⌈log₂ n!⌉ | merge sort |
+| distinct keys, average or randomized | E(n!)/n! ≥ log₂ n! | merge sort |
+| multiplicities n₁ … n_k | ⌈log₂ (n!/∏nᵢ!)⌉ | |
+| r sorted runs | about n · H(run lengths) | natural merge sort, within O(n) when runs are equal |
+| merge m with n | ⌈log₂ C(m+n, m)⌉ | binary insertion when m = 1 |
+
+`force-comparisons` holds all n! candidates, so it is only practical up to n of about 8. The **argument** works for every n; the code demonstrates it on small ones.
+
+## 61.11 Practical applications
+
+* **Knowing when to stop** optimizing comparisons.
+* **Deciding to leave the model:** with structured keys, use the methods of Chapter 60.
+* **Judging designs:** a claimed comparison-based structure with impossibly good costs is wrong.
+* **Adaptive sorting:** the refined bounds say how much existing order can save.
+
+## 61.12 Alternatives and comparisons
+
+Counting leaves is short and general but can fall short of the truth, as merging shows. Adversaries can be exact but must be designed for each problem. Reductions reuse a bound already proved. Stronger models, such as algebraic decision trees, allow arithmetic on the values; for element distinctness Ben-Or showed that Ω(n log n) still holds there.
+
+## 61.13 Common mistakes
+
+* Saying "no algorithm can sort faster than n log n": the statement is about **comparisons**.
+* Believing randomization beats the bound.
+* Applying the distinct-key bound to data with few distinct values.
+* Taking a lower bound on the worst case to hold for every input: a sorted vector needs only n − 1.
+* Confusing a counting bound with an achievable cost.
+
+## 61.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| the adversary | **A closure** over the surviving candidates. |
+| `priority-queue-sort` | **A function;** a reduction is ordinary composition. |
+| instrumenting sorts | **Not needed:** every sort takes its order as an argument. |
+
+## 61.15 Exercises
+
+1. *(Beginner)* Show that checking whether n values are sorted needs n − 1 comparisons, and write a checker that uses no more.
+2. *(Intermediate)* Binary insertion sort uses at most Σ ⌈log₂(i+1)⌉ comparisons. Compare this with ⌈log₂ n!⌉.
+3. *(Intermediate)* Every element is at most k positions from its place. Show that Ω(n log k) comparisons are still needed.
+4. *(Advanced)* Sort five elements with at most seven comparisons.
+
+## 61.16 Further reading
+
+* Knuth, *The Art of Computer Programming*, Volume 3, section 5.3.
+* Yao, "Probabilistic computations: toward a unified measure of complexity," *FOCS*, 1977.
+* Ford and Johnson, "A tournament problem," *American Mathematical Monthly* 66, 1959.
+* Ben-Or, "Lower bounds for algebraic computation trees," *STOC*, 1983.
+
+## 61.17 Chapter summary
+
+* The average, and the expectation of any randomized sort, are also at least log₂ n!.
+* The bound counts **the inputs that must be told apart**; promises shrink it.
+* A majority adversary forces any sort to meet it.
+* Reductions carry the bound to priority queues and search trees.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -33141,4 +33438,10 @@ Notes, for honesty:
   3. **Mutation testing:** 13 further mutants for radix and bucket sort (23 for the chapter). One survived and showed a real gap: no test string contained character code 0. A test was added. One other mutant (a looser character check) was removed, since counting sort's range check rejects the same input. All 23 are detected and the no-op control survives. The mutation runner now searches every file of a chapter; before, it looked only at the first. Solution code was not mutated.
   4. **Not established.** Proofs are by hand. The radix cost model is a model, not a measurement. History and citations are from memory.
 
-*End of installment 39. Next: Part V, Chapter 61 (see PROGRESS.md).*
+* **Installment 40 (chapter 61).** Environment: SBCL 2.2.9.debian. All three modes: 621 tests, 936558 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build **failed** (143 checks): the new code assumed the existing `iota-list` counts from 0; it counts from 1. The new code now builds its own 0-based lists.
+  2. **Mutation testing:** 10 mutants. 9 are detected and the no-op control survives. The other cannot change behaviour and was removed from the mutant file. Solution code was not mutated.
+  3. Chapter 61 cites chapter 34 for the worst-case bound and two adversaries and does not repeat them.
+  4. **Not established.** Proofs are by hand. The adversary is run only for n up to 7. Yao's principle, Ben-Or's result and the citations are from memory.
+
+*End of installment 40. Next: Part V, Chapter 62 (see PROGRESS.md).*

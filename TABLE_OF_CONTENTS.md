@@ -78,7 +78,7 @@ flowchart TD
 
 ## Part V: Fundamental Algorithms
 
-✅ 55-60
+✅ 55-61
 
 55 Linear and Binary Search · 56 Elementary Sorts · 57 Merge Sort · 58 Quicksort · 59 Heapsort · 60 Counting, Radix, Bucket Sort · 61 The Comparison-Sort Lower Bound · 62 Selection and Order Statistics · 63 Tree Traversals · 64 Hashing Algorithms
 

@@ -9,7 +9,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 1 Architecture (TOC, dependencies, conventions, repository, tooling) | **done** |
 | 2 Foundations | **Part I complete (10 of 10 chapters)**; Part II (Common Lisp as a language workbench) chapters 11-26 and the capstone `csbook-kit` done |
 | 3 Core computer science | **Part III written: chapters 27-36 and capstone** |
-| 4 Advanced computer science | planned (Part V started: chapters 55-60) |
+| 4 Advanced computer science | planned (Part V started: chapters 55-61) |
 | 5 Integration | planned |
 | 6 Final review | planned |
 
@@ -80,6 +80,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 58 | Quicksort | done | verified | three partitions against `sort`; exact average over all orders to n = 7; adversarial inputs; 13 mutants | 4 exercises; all tested |
 | 59 | Heapsort | done | verified | against `sort`; comparison bound; adversarial input into the fallback; 10 mutants | 4 exercises; all tested |
 | 60 | Counting, Radix, Bucket Sort | done | verified | against `sort`; stability; key validation; 23 mutants | 9 exercises; all tested |
+| 61 | The Comparison-Sort Lower Bound | done | verified | external path length by brute force; adversary against seven sorts to n = 7; 9 mutants | 4 exercises; all tested |
 
 ## Quality log
 
@@ -135,9 +136,11 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * **Chapter numbers and titles come from TABLE_OF_CONTENTS.md, not from the original prompt, which numbers them differently.** Read the entry before writing a chapter or citing one. Chapter 60 was first released without radix and bucket sort for this reason.
 
+* Chapter 61: `iota-list` counts from 1. Read a helper before reusing it.
+
 ## Next exact task
 
-**Part V, Chapter 61: The Comparison-Sort Lower Bound**, then 62 (Selection and Order Statistics), 63 (Tree Traversals), 64 (Hashing Algorithms), one chapter at a time, in `code/algorithms/`. Chapter 34 already proves lower bounds: read it first and do not repeat it. Add each new solutions file to `tools/algorithms-mutate.lisp` and mutants to `tools/mutants/algorithms.sexp`. The full build takes close to 5 minutes: run it as its own command, and run mutants separately, one chapter at a time. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
+**Part V, Chapter 62: Selection and Order Statistics**, then 63 (Tree Traversals) and 64 (Hashing Algorithms), one chapter at a time, in `code/algorithms/`. Read the table of contents entry and search the code first: partitioning is in chapter 58, `k-largest` in chapter 43, `sort-largest` in chapter 59, the tournament argument in chapter 34. Add each new solutions file to `tools/algorithms-mutate.lisp` and mutants to `tools/mutants/algorithms.sexp`. The full build takes close to 5 minutes: run it as its own command, and run mutants separately, one chapter at a time. Still open: audit older chapters for stale chapter numbers; a read of each chapter against the template; HyperSpec check of Chapter 26's table; EXERCISE_INDEX; appendices.
 
 Lessons from Chapters 21-26: (1) never call `check` while `*failures*` is rebound; (2) a test that passes under `load` may fail after `compile-file`, and the ASDF mode is stricter still: run all three modes after every change; (3) test both outcomes of anything that reports success or failure; (4) a new test can duplicate the text a mutant targets and make it INVALID, so rerun the sweep after editing tests; (5) do not put deliberately wrong code in a `[tested]` block unless it only misbehaves when called; (6) a generator or helper needs its own check that it varies (a coverage count per construct, not one count); (7) a compiler macro defined in a file also runs on later calls in that file; (8) probe before explaining: a first explanation was wrong twice; (9) **test helpers are code and have bugs**: a helper that catches a broad class of conditions (`condition-signaled`) broke when a later chapter used it in a new way; (10) every fragment of Markdown that ends in a code block must end with its closing fence, or the next fragment is swallowed; (11) **a property test of a function that has a compiler macro tests the macro, not the function, when the call has a constant argument**: call the function through a non-constant or call the internal entry point directly; (12) **test your own reader or macro function, not the standard one you meant to imitate**; (13) never state the cause of a difference before minimizing the case; (14) a mutation runner that loads a preloaded core and runs only the new chapter's tests takes about 15 s per mutant (10 per command), against about 60 s with `tools/mutate.lisp`, and gives the same verdicts; its list is stored in the standard `tools/mutants/chN.sexp` format; a mutant that makes the tests loop or crash is detected, but only by the timeout, so it deserves a look. Run mutants with `tools/mutate.lisp`: about 30 s each, at most 8 per command (the limit of one command is 300 s). `tools/build.sh` runs load, compile and ASDF modes, about 2 minutes.
 
