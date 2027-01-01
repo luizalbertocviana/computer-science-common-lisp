@@ -1,9 +1,9 @@
-;;;; Mutation test for code/algorithms/. usage: sbcl --script tools/algorithms-mutate.lisp [ch55 ... ch62]
+;;;; Mutation test for code/algorithms/. usage: sbcl --script tools/algorithms-mutate.lisp [ch55 ... ch63]
 ;;;; Run sh tools/build.sh first (it extracts the code).
 (let* ((root (merge-pathnames "../" (directory-namestring *load-truename*)))
        (code (merge-pathnames "code/" root))
        (manifest (with-open-file (in (merge-pathnames "MANIFEST.sexp" code)) (read in)))
-       (mine (remove-if-not (lambda (f) (or (search "algorithms/" f) (search "solutions/ch55" f) (search "solutions/ch56" f) (search "solutions/ch57" f) (search "solutions/ch58" f) (search "solutions/ch59" f) (search "solutions/ch60" f) (search "solutions/ch61" f) (search "solutions/ch62" f)))
+       (mine (remove-if-not (lambda (f) (or (search "algorithms/" f) (search "solutions/ch55" f) (search "solutions/ch56" f) (search "solutions/ch57" f) (search "solutions/ch58" f) (search "solutions/ch59" f) (search "solutions/ch60" f) (search "solutions/ch61" f) (search "solutions/ch62" f) (search "solutions/ch63" f)))
                             manifest)))
   (flet ((quietly (thunk)
            (let ((*standard-output* (make-broadcast-stream))
@@ -29,7 +29,7 @@
               (format t "control: ~:[REPORTED KILLED (bad harness)~;survived, as it should~]~%"
                       (quietly (lambda () (funcall originals) (funcall (intern "RUN-TESTS" "CS")))))
               (let* ((file (find-if (lambda (f)
-                                        (and (search "algorithms/" f) (search chapter f)
+                                        (and (or (search "algorithms/" f) (search "solutions/" f)) (search chapter f)
                                              (with-open-file (in (merge-pathnames f code)
                                                                  :external-format :utf-8)
                                                (let ((s (make-string (file-length in))))

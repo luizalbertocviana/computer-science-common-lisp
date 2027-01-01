@@ -141,3 +141,5 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Blum, M., Floyd, R. W., Pratt, V., Rivest, R. L., and Tarjan, R. E. "Time bounds for selection." *Journal of Computer and System Sciences* 7(4), 1973.
 * Floyd, R. W., and Rivest, R. L. "Expected time bounds for selection." *Communications of the ACM* 18(3), 1975.
 * Hoare, C. A. R. "Algorithm 65: Find." *Communications of the ACM* 4(7), 1961.
+* Morris, J. M. "Traversing binary trees simply and cheaply." *Information Processing Letters* 9(5), 1979.
+* Perlis, A. J., and Thornton, C. "Symbol manipulation by threaded lists." *Communications of the ACM* 3(4), 1960.

@@ -33581,6 +33581,718 @@ Sort if many ranks will be asked of the same data. Use quickselect for one rank 
 
 ---
 
+# Chapter 63: Tree Traversals
+
+## 63.1 Learning objectives
+
+After this chapter you can:
+
+* write preorder, in-order, postorder and level-order traversals, recursively and with an explicit stack or queue;
+* see the three depth-first orders as one walk that stops three times at each node;
+* turn a traversal into a **cursor** that yields one key at a time;
+* traverse in constant extra space with **Morris threading**, and restore the tree even when the walk is abandoned;
+* say which traversals determine a tree, and rebuild it from them.
+
+## 63.2 Motivation
+
+To print a search tree in order, copy it, free it, save it to a file or evaluate a syntax tree, a program must visit every node. The *order* of the visits decides which of these jobs it can do. Evaluating an expression needs the children before the parent; copying needs the parent before the children; listing a search tree in sorted order needs the parent between them.
+
+## 63.3 Intuition
+
+Imagine walking around the outline of a drawn tree, starting to the left of the root and keeping the tree on your left. You pass each node three times: on the way **down**, when coming back **from the left**, and when leaving **upwards**. Write the key at the first pass and you get preorder; at the second, in-order; at the third, postorder. Level order is different: it reads the drawing like a page, row by row.
+
+```mermaid
+flowchart TD
+    n5((5)) --> n3((3))
+    n5 --> n8((8))
+    n3 --> n1((1))
+    n3 --> n4((4))
+    n8 --> x((" "))
+    n8 --> n9((9))
+```
+
+| Order | Rule | Keys of the tree above | Typical use |
+|---|---|---|---|
+| preorder | node, left, right | 5 3 1 4 8 9 | copy, serialize |
+| in-order | left, node, right | 1 3 4 5 8 9 | sorted listing of a search tree |
+| postorder | left, right, node | 1 4 3 9 8 5 | evaluate, free, compute sizes |
+| level order | by depth, left to right | 5 / 3 8 / 1 4 9 | nearest-first search, drawing |
+
+## 63.4 Formal definitions
+
+A **binary tree** is empty, or a node with a key, a left binary tree and a right binary tree. Write pre(t), in(t), post(t) for the sequences of keys. All three are empty for the empty tree, and for a node with key k and subtrees L and R:
+
+* pre = k · pre(L) · pre(R)
+* in = in(L) · k · in(R)
+* post = post(L) · post(R) · k
+
+The **depth** of the root is 1. The **height** h is the greatest depth (0 for the empty tree). The **level order** lists keys by increasing depth and, within one depth, from left to right.
+
+## 63.5 Mathematical foundations
+
+A definition by cases on the shape of a tree gives a proof method, **structural induction** (Chapter 3): show a claim for the empty tree, and show that it holds for a node whenever it holds for both subtrees.
+
+The same shape gives a program, the **fold**: choose a value for the empty tree and a function of (key, left result, right result). Size, height, the three orders and mirroring are all folds.
+
+There are Cₙ binary tree shapes with n nodes, the Catalan numbers of Chapter 8. That makes "every tree with at most 8 nodes" a finite test set of 2,056 trees, which this chapter uses throughout.
+
+## 63.6 How it works
+
+An explicit stack replaces the recursion. For in-order on the tree above: push while going left, then pop, visit, and turn right.
+
+| Step | Stack (top first) | Visited |
+|---|---|---|
+| go left from 5 | 1 3 5 | |
+| pop 1 | 3 5 | 1 |
+| pop 3, turn right, push 4 | 4 5 | 1 3 |
+| pop 4 | 5 | 1 3 4 |
+| pop 5, turn right, push 8 | 8 | 1 3 4 5 |
+| pop 8, turn right, push 9 | 9 | 1 3 4 5 8 |
+| pop 9 | | 1 3 4 5 8 9 |
+
+Morris traversal needs no stack. Before going down to the left of node v, it finds v's **predecessor** (the rightmost node of the left subtree), whose right child is empty, and points that empty field back at v. This **thread** is the way home. When the walk arrives at the predecessor's right again it finds the thread already there, so the left subtree is finished: it removes the thread, visits v and turns right.
+
+## 63.7 Pseudocode
+
+```text
+inorder-with-stack(root):            level-order(root):
+  node = root                          queue = [root]
+  loop:                                while queue is not empty:
+    if node: push node                   node = remove from front
+             node = node.left            visit node
+    else if stack not empty:             add its children at the back
+             node = pop
+             visit node
+             node = node.right
+    else: stop
+
+morris-inorder(root):
+  node = root
+  while node:
+    if node.left is empty: visit node; node = node.right
+    else:
+      p = rightmost node of node.left, not following a thread back to node
+      if p.right is empty: p.right = node; node = node.left
+      else:                p.right = empty; visit node; node = node.right
+```
+
+## 63.8 Common Lisp implementation
+
+### Three recursive mappers
+
+The trees are the `bnode` trees of Chapter 44. Each mapper takes the function first, like `mapcar`, and one helper turns any mapper into a list.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(in-package :cs)
+
+(defun map-bst-preorder (function tree)
+  (when tree
+    (funcall function (bnode-key tree))
+    (map-bst-preorder function (bnode-left tree))
+    (map-bst-preorder function (bnode-right tree)))
+  nil)
+
+(defun map-bst-inorder (function tree)
+  (when tree
+    (map-bst-inorder function (bnode-left tree))
+    (funcall function (bnode-key tree))
+    (map-bst-inorder function (bnode-right tree)))
+  nil)
+
+(defun map-bst-postorder (function tree)
+  (when tree
+    (map-bst-postorder function (bnode-left tree))
+    (map-bst-postorder function (bnode-right tree))
+    (funcall function (bnode-key tree)))
+  nil)
+
+(defun traversal-keys (mapper tree)
+  "The keys in the order in which MAPPER visits them."
+  (let ((keys '()))
+    (funcall mapper (lambda (key) (push key keys)) tree)
+    (nreverse keys)))
+
+(defun shape->bst (shape)
+  "A search tree with keys 1, 2, ... from a Chapter 8 tree shape: NIL or (LEFT RIGHT)."
+  (let ((next 0))
+    (labels ((build (s)
+               (and s (let* ((left (build (first s)))
+                             (key (incf next)))
+                        (bnode key left (build (second s)))))))
+      (build shape))))
+
+(defun all-small-bsts (max-size)
+  (loop for n from 0 to max-size
+        append (mapcar #'shape->bst (binary-trees n))))
+
+(defun traversal-model (order tree)
+  "The definition of 63.4, used as the oracle."
+  (and tree
+       (let ((k (list (bnode-key tree)))
+             (l (traversal-model order (bnode-left tree)))
+             (r (traversal-model order (bnode-right tree))))
+         (ecase order
+           (:pre (append k l r))
+           (:in (append l k r))
+           (:post (append l r k))))))
+
+(deftest test-recursive-traversals
+  (let ((tree (bst-from-list '(5 3 8 1 4 9))))
+    (check (equal (traversal-keys #'map-bst-preorder tree) '(5 3 1 4 8 9)))
+    (check (equal (traversal-keys #'map-bst-inorder tree) '(1 3 4 5 8 9)))
+    (check (equal (traversal-keys #'map-bst-postorder tree) '(1 4 3 9 8 5))))
+  (let ((trees (all-small-bsts 8)))
+    (check (= (length trees) 2056))
+    (check (every (lambda (tree)
+                    (and (equal (traversal-keys #'map-bst-preorder tree)
+                                (traversal-model :pre tree))
+                         (equal (traversal-keys #'map-bst-inorder tree)
+                                (traversal-model :in tree))
+                         (equal (traversal-keys #'map-bst-postorder tree)
+                                (traversal-model :post tree))))
+                  trees))
+    (check (every (lambda (tree)
+                    (equal (traversal-keys #'map-bst-inorder tree)
+                           (loop for i from 1 to (length (bst-keys tree)) collect i)))
+                  trees))))
+```
+
+### One walk, three stops
+
+The walk of 63.3 can be written once, with a hook for each of the three passes.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defun euler-tour (tree &key (before (constantly nil))
+                             (between (constantly nil))
+                             (after (constantly nil)))
+  "Walk TREE, calling each hook with the node on the way down, between the two
+subtrees, and on the way up."
+  (labels ((walk (node)
+             (when node
+               (funcall before node)
+               (walk (bnode-left node))
+               (funcall between node)
+               (walk (bnode-right node))
+               (funcall after node))))
+    (walk tree))
+  nil)
+
+(defun bst-notation (tree)
+  "A parenthesized drawing: each node is written as (left key right)."
+  (with-output-to-string (out)
+    (euler-tour tree
+                :before (lambda (node) (declare (ignore node)) (write-char #\( out))
+                :between (lambda (node) (format out "~D" (bnode-key node)))
+                :after (lambda (node) (declare (ignore node)) (write-char #\) out)))))
+
+(deftest test-euler-tour
+  (check (string= (bst-notation (bst-from-list '(2 1 3))) "((1)2(3))"))
+  (check (string= (bst-notation (bst-from-list '(1 2))) "(1(2))"))
+  (check (string= (bst-notation nil) ""))
+  (let ((events '()))
+    (flet ((note (tag) (lambda (node) (push (list tag (bnode-key node)) events))))
+      (euler-tour (bst-from-list '(2 1))
+                  :before (note :down) :between (note :middle) :after (note :up)))
+    (check (equal (reverse events)
+                  '((:down 2) (:down 1) (:middle 1) (:up 1) (:middle 2) (:up 2))))))
+```
+
+### Folding a tree
+
+A mapper visits keys and forgets the shape. A fold keeps it: each node combines the results of its subtrees.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defun tree-fold (function empty tree)
+  "EMPTY for the empty tree; otherwise (FUNCTION key left-result right-result)."
+  (if tree
+      (funcall function
+               (bnode-key tree)
+               (tree-fold function empty (bnode-left tree))
+               (tree-fold function empty (bnode-right tree)))
+      empty))
+
+(deftest test-tree-fold
+  (check (every (lambda (tree)
+                  (and (= (tree-fold (lambda (k l r) (declare (ignore k)) (1+ (max l r))) 0 tree)
+                          (bst-height tree))
+                       (equal (tree-fold (lambda (k l r) (append l r (list k))) '() tree)
+                              (traversal-model :post tree))
+                       ;; Rebuilding with the constructor is the identity.
+                       (equalp (tree-fold #'bnode nil tree) tree)))
+                (all-small-bsts 7))))
+```
+
+### Explicit stacks and a queue
+
+Each function returns the greatest number of nodes it held at once, so that the space claims of 63.10 can be tested rather than asserted.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defun map-bst-preorder-stack (function tree)
+  "Preorder without recursion. Returns the peak stack size."
+  (let ((stack (if tree (list tree) '()))
+        (size (if tree 1 0))
+        (peak 0))
+    (loop while stack
+          do (setf peak (max peak size))
+             (let ((node (pop stack)))
+               (decf size)
+               (funcall function (bnode-key node))
+               ;; Right first, so that left is on top.
+               (when (bnode-right node) (push (bnode-right node) stack) (incf size))
+               (when (bnode-left node) (push (bnode-left node) stack) (incf size))))
+    peak))
+
+(defun map-bst-inorder-stack (function tree)
+  "In-order without recursion. Returns the peak stack size."
+  (let ((stack '())
+        (size 0)
+        (peak 0)
+        (node tree))
+    (loop
+      (cond (node (push node stack)
+                  (setf peak (max peak (incf size))
+                        node (bnode-left node)))
+            (stack (let ((top (pop stack)))
+                     (decf size)
+                     (funcall function (bnode-key top))
+                     (setf node (bnode-right top))))
+            (t (return peak))))))
+
+(defun map-bst-postorder-stack (function tree)
+  "Postorder without recursion. No node may occur twice in TREE. Returns the peak stack size."
+  (let ((stack '())
+        (size 0)
+        (peak 0)
+        (node tree)
+        (finished nil))                 ; the node visited last
+    (loop
+      (cond (node (push node stack)
+                  (setf peak (max peak (incf size))
+                        node (bnode-left node)))
+            (stack (let ((right (bnode-right (first stack))))
+                     (if (and right (not (eq right finished)))
+                         (setf node right)
+                         (progn (setf finished (pop stack))
+                                (decf size)
+                                (funcall function (bnode-key finished))))))
+            (t (return peak))))))
+
+(defun map-bst-level-order (function tree)
+  "Level order, using the deque of Chapter 40. Returns the peak queue size."
+  (let ((queue (make-deque))
+        (peak 0))
+    (when tree (deque-push-back queue tree))
+    (loop while (plusp (deque-count queue))
+          do (setf peak (max peak (deque-count queue)))
+             (let ((node (deque-pop-front queue)))
+               (funcall function (bnode-key node))
+               (when (bnode-left node) (deque-push-back queue (bnode-left node)))
+               (when (bnode-right node) (deque-push-back queue (bnode-right node)))))
+    peak))
+
+(defun bst-levels (tree)
+  "A list of levels, each a list of keys from left to right."
+  (loop for level = (if tree (list tree) '())
+          then (loop for node in level
+                     when (bnode-left node) collect (bnode-left node)
+                     when (bnode-right node) collect (bnode-right node))
+        while level
+        collect (mapcar #'bnode-key level)))
+
+(defun max-left-edges (tree)
+  "The most left edges on any path down from the root."
+  (if tree
+      (max (if (bnode-left tree) (1+ (max-left-edges (bnode-left tree))) 0)
+           (max-left-edges (bnode-right tree)))
+      0))
+
+(deftest test-iterative-traversals
+  (check (every (lambda (tree)
+                  (and (equal (traversal-keys #'map-bst-preorder-stack tree)
+                              (traversal-model :pre tree))
+                       (equal (traversal-keys #'map-bst-inorder-stack tree)
+                              (traversal-model :in tree))
+                       (equal (traversal-keys #'map-bst-postorder-stack tree)
+                              (traversal-model :post tree))
+                       (equal (traversal-keys #'map-bst-level-order tree)
+                              (reduce #'append (bst-levels tree) :from-end t))))
+                (all-small-bsts 8)))
+  (check (equal (bst-levels (bst-from-list '(5 3 8 1 4 9))) '((5) (3 8) (1 4 9))))
+  (check (null (bst-levels nil))))
+
+(deftest test-traversal-space
+  ;; An upper bound alone would accept a function that reports too little.
+  (check (= (map-bst-preorder-stack (constantly nil) (bst-from-list '(5 3 8 1 4 9))) 3))
+  ;; Why postorder forbids a shared node: one of the two visits to LEAF is lost.
+  (let ((leaf (bnode 1 nil nil)))
+    (check (equal (traversal-keys #'map-bst-postorder-stack (bnode 2 leaf leaf)) '(1 2))))
+  (check (every (lambda (tree)
+                  (let ((n (length (bst-keys tree)))
+                        (h (bst-height tree))
+                        (ignore (constantly nil)))
+                    (and (<= (map-bst-preorder-stack ignore tree) h)
+                         (= (map-bst-inorder-stack ignore tree)
+                            (if tree (1+ (max-left-edges tree)) 0))
+                         (= (map-bst-postorder-stack ignore tree) h)
+                         (<= (map-bst-level-order ignore tree) (ceiling n 2)))))
+                (all-small-bsts 8))))
+```
+
+### Surviving deep trees
+
+A search tree built from sorted input is a chain, as deep as it is large. In a probe on SBCL 2.2.9 with default settings, a plain recursive height function handled a chain of 10,000 nodes and **killed the process** on one of 100,000 (control stack exhausted). The limit depends on the implementation and its settings. The explicit-stack versions keep their stack on the heap.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defun chain-bst (n side)
+  "A search tree of height N leaning to SIDE (:LEFT or :RIGHT), built bottom up."
+  (let ((tree nil))
+    (if (eq side :right)
+        (loop for key from n downto 1 do (setf tree (bnode key nil tree)))
+        (loop for key from 1 to n do (setf tree (bnode key tree nil))))
+    tree))
+
+(deftest test-deep-trees
+  (dolist (side '(:left :right))
+    (let ((tree (chain-bst 200000 side)))
+      (dolist (mapper (list #'map-bst-preorder-stack #'map-bst-inorder-stack
+                            #'map-bst-postorder-stack #'map-bst-level-order))
+        (let ((count 0))
+          (funcall mapper (lambda (key) (declare (ignore key)) (incf count)) tree)
+          (check (= count 200000)))))))
+```
+
+### A `do-` form
+
+Chapter 8's `define-do-macro` writes the usual wrapper: a `lambda` around the body and a `nil` block so that `return` works.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(define-do-macro do-bst-keys map-bst-inorder-stack)
+
+(deftest test-do-bst-keys
+  (let ((tree (bst-from-list '(5 3 8 1 4 9)))
+        (seen '()))
+    (check (null (do-bst-keys (key tree) (push key seen))))
+    (check (equal (reverse seen) '(1 3 4 5 8 9)))
+    (check (eql (do-bst-keys (key tree) (when (> key 3) (return key))) 4))))
+```
+
+### A cursor: traversal on demand
+
+A mapper is in charge of the loop, so it cannot walk **two** trees in step. A cursor hands control back to the caller. It is a closure over the in-order stack.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defun bst-cursor (tree)
+  "A function that returns the next key in order and T, then NIL and NIL."
+  (let ((stack '()))
+    (labels ((descend (node)
+               (loop while node
+                     do (push node stack)
+                        (setf node (bnode-left node)))))
+      (descend tree)
+      (lambda ()
+        (if stack
+            (let ((node (pop stack)))
+              (descend (bnode-right node))
+              (values (bnode-key node) t))
+            (values nil nil))))))
+
+(defun same-keys-p (a b)
+  "Do search trees A and B hold the same keys? Stops at the first difference."
+  (let ((next-a (bst-cursor a))
+        (next-b (bst-cursor b)))
+    (loop (multiple-value-bind (x more-x) (funcall next-a)
+            (multiple-value-bind (y more-y) (funcall next-b)
+              (cond ((not (eq more-x more-y)) (return nil))
+                    ((not more-x) (return t))
+                    ((/= x y) (return nil))))))))
+
+(deftest test-bst-cursor
+  (let ((next (bst-cursor (bst-from-list '(2 1)))))
+    (check (equal (multiple-value-list (funcall next)) '(1 t)))
+    (check (equal (multiple-value-list (funcall next)) '(2 t)))
+    (check (equal (multiple-value-list (funcall next)) '(nil nil)))
+    (check (equal (multiple-value-list (funcall next)) '(nil nil))))
+  (check (same-keys-p (bst-from-list '(1 2 3)) (bst-from-list '(2 1 3))))
+  (check (same-keys-p nil nil))
+  (check (not (same-keys-p (bst-from-list '(1 2)) (bst-from-list '(1 2 3)))))
+  (check (not (same-keys-p (bst-from-list '(1 2 3)) (bst-from-list '(1 2)))))
+  (check (not (same-keys-p (bst-from-list '(1 2 4)) (bst-from-list '(1 3 4)))))
+  (check (for-all ((xs (gen-list (gen-integer 0 6) :max-length 7))
+                   (ys (gen-list (gen-integer 0 6) :max-length 7)))
+           (let ((a (bst-from-list xs))
+                 (b (bst-from-list ys)))
+             (eq (same-keys-p a b) (equal (bst-keys a) (bst-keys b)))))))
+```
+
+### Rebuilding a tree
+
+With distinct keys, preorder and in-order together determine the tree: the first preorder key is the root, and its place in the in-order sequence splits the rest. A preorder that also records the **empty** subtrees determines the tree alone.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(define-condition traversal-mismatch (error)
+  ((reason :initarg :reason :reader traversal-mismatch-reason))
+  (:report (lambda (condition stream)
+             (format stream "No tree has this traversal: ~A"
+                     (traversal-mismatch-reason condition)))))
+
+(defun tree-from-orders (preorder inorder)
+  "The binary tree with these preorder and in-order sequences of distinct keys."
+  (let* ((keys (coerce preorder 'simple-vector))
+         (n (length keys))
+         (position (make-hash-table))
+         (next 0))
+    (unless (= n (length inorder))
+      (error 'traversal-mismatch :reason "the lengths differ"))
+    (loop for key in inorder
+          for i from 0
+          do (when (gethash key position)
+               (error 'traversal-mismatch :reason "a key is repeated"))
+             (setf (gethash key position) i))
+    (labels ((build (low high)          ; the in-order positions [LOW, HIGH)
+               (and (< low high)
+                    (let* ((key (svref keys next))
+                           (i (gethash key position)))
+                      (unless (and i (<= low i) (< i high))
+                        (error 'traversal-mismatch :reason "the two orders disagree"))
+                      (incf next)
+                      (let ((left (build low i)))
+                        (bnode key left (build (1+ i) high)))))))
+      (build 0 n))))
+
+(defun tree->tokens (tree)
+  "Preorder with NIL for every empty subtree. Keys must not be NIL."
+  (if tree
+      (cons (bnode-key tree)
+            (nconc (tree->tokens (bnode-left tree))
+                   (tree->tokens (bnode-right tree))))
+      (list nil)))
+
+(defun tokens->tree (tokens)
+  (let ((rest tokens))
+    (labels ((build ()
+               (unless rest
+                 (error 'traversal-mismatch :reason "the tokens end too soon"))
+               (let ((key (pop rest)))
+                 (and key
+                      (let ((left (build)))
+                        (bnode key left (build)))))))
+      (prog1 (build)
+        (when rest
+          (error 'traversal-mismatch :reason "tokens are left over"))))))
+
+(defun mismatch-reason (thunk)
+  (handler-case (progn (funcall thunk) :accepted)
+    (traversal-mismatch (c) (traversal-mismatch-reason c))))
+
+(deftest test-rebuilding
+  (check (every (lambda (tree)
+                  (and (equalp (tree-from-orders (traversal-model :pre tree)
+                                                 (traversal-model :in tree))
+                               tree)
+                       (equalp (tokens->tree (tree->tokens tree)) tree)
+                       (= (length (tree->tokens tree)) (1+ (* 2 (length (bst-keys tree)))))
+                       ;; Inserting a search tree's preorder rebuilds its shape.
+                       (equalp (bst-from-list (traversal-model :pre tree)) tree)))
+                (all-small-bsts 7)))
+  ;; Preorder and postorder together do NOT determine a tree.
+  (let ((a (bnode 1 (bnode 2 nil nil) nil))
+        (b (bnode 1 nil (bnode 2 nil nil))))
+    (check (equal (traversal-model :pre a) (traversal-model :pre b)))
+    (check (equal (traversal-model :post a) (traversal-model :post b)))
+    (check (not (equalp a b))))
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(1 2) '(1))))
+                "the lengths differ"))
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(1) '(1 2))))
+                "the lengths differ"))
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(1 1) '(1 1))))
+                "a key is repeated"))
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(1 2 3) '(3 1 2))))
+                "the two orders disagree"))
+  ;; The right subtree of 2 asks for a key that lies to the LEFT of its range.
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(2 1 1) '(1 2 3))))
+                "the two orders disagree"))
+  (check (equal (mismatch-reason (lambda () (tree-from-orders '(1 9) '(1 2))))
+                "the two orders disagree"))
+  (check (equal (mismatch-reason (lambda () (tokens->tree '(1 nil))))
+                "the tokens end too soon"))
+  (check (equal (mismatch-reason (lambda () (tokens->tree '(nil nil))))
+                "tokens are left over")))
+```
+
+### Morris traversal
+
+Threading writes into the tree, so it needs mutable nodes. There is a trap: if the visiting function leaves early, by `return-from`, `throw` or an unwinding error, threads remain and the "tree" contains cycles. `map-morris` therefore finishes the walk **silently** inside `unwind-protect`, which removes every thread. Each branch advances `node` *before* visiting, so the cleanup simply resumes where the walk stopped.
+
+```lisp
+;;; [tested] algorithms/ch63-traversals.lisp
+(defstruct (mnode (:constructor mnode (key left right)))
+  key left right)
+
+(defun mutable-copy (tree)
+  (and tree (mnode (bnode-key tree)
+                   (mutable-copy (bnode-left tree))
+                   (mutable-copy (bnode-right tree)))))
+
+(defun map-morris (function root &key on-step)
+  "In-order over MNODEs in constant extra space. The tree is modified during the walk
+and restored afterwards, even if FUNCTION exits early. FUNCTION must not traverse or
+change the tree. ON-STEP is called for each move along a right spine."
+  (let ((node root)
+        (reporting t))
+    (labels ((leave ()
+               (let ((current node))
+                 (setf node (mnode-right current))
+                 (when reporting
+                   (funcall function (mnode-key current)))))
+             (run ()
+               (loop while node
+                     do (let ((left (mnode-left node)))
+                          (if (null left)
+                              (leave)
+                              (let ((p left))
+                                (loop while (and (mnode-right p)
+                                                 (not (eq (mnode-right p) node)))
+                                      do (setf p (mnode-right p))
+                                         (when (and reporting on-step)
+                                           (funcall on-step)))
+                                (cond ((mnode-right p)
+                                       (setf (mnode-right p) nil)
+                                       (leave))
+                                      (t
+                                       (setf (mnode-right p) node
+                                             node left))))))))) 
+      (unwind-protect (run)
+        (setf reporting nil)
+        (run))))
+  nil)
+
+(defun right-spine-length (tree)
+  (loop for node = tree then (bnode-right node)
+        while node
+        count t))
+
+(defun count-left-children (tree)
+  (if tree
+      (+ (if (bnode-left tree) 1 0)
+         (count-left-children (bnode-left tree))
+         (count-left-children (bnode-right tree)))
+      0))
+
+(deftest test-morris
+  (dolist (tree (all-small-bsts 7))
+    (let* ((copy (mutable-copy tree))
+           (n (length (bst-keys tree)))
+           (seen '())
+           (steps 0))
+      (map-morris (lambda (k) (push k seen)) copy :on-step (lambda () (incf steps)))
+      (check (equal (reverse seen) (traversal-model :in tree)))
+      (check (equalp copy (mutable-copy tree)))
+      (check (= steps (* 2 (- n (right-spine-length tree) (count-left-children tree))))))))
+
+(deftest test-morris-early-exit
+  ;; Leave at every possible key of every small tree: the tree must come back whole.
+  (dolist (tree (all-small-bsts 6))
+    (loop for stop from 1 to (length (bst-keys tree))
+          do (let ((copy (mutable-copy tree))
+                   (calls 0))
+               (check (eql (catch 'stop
+                             (map-morris (lambda (k)
+                                           (incf calls)
+                                           (when (= k stop) (throw 'stop k)))
+                                         copy))
+                           stop))
+               (check (= calls stop))
+               (check (equalp copy (mutable-copy tree)))))))
+```
+
+## 63.9 Correctness
+
+**In-order lists a search tree in increasing order.** By structural induction. The empty tree gives the empty sequence. At a node with key k, in(L) and in(R) are increasing by induction, every key of L is less than k and every key of R greater, so in(L) · k · in(R) is increasing. ∎
+
+**The explicit-stack in-order.** Invariant: the keys still to be visited are, in order, those of the subtree at `node`, followed, for each stacked node from the top down, by its key and its right subtree. Pushing rewrites in(node) as in(L) · key · in(R). Popping visits exactly the next key and moves its right subtree into `node`. When `node` is empty and the stack is empty, nothing is left. ∎
+
+**Preorder and in-order determine the tree.** By induction on n. The first preorder key is the root. It occurs once in the in-order sequence, so the keys before it are exactly the left subtree's, say i of them, and the next i preorder keys are that subtree's preorder. Both halves are smaller instances. ∎ Distinct keys are essential.
+
+**Morris.** When the walk first reaches v with a left child, no thread to v exists, so the search for the predecessor p ends at an empty field. The thread is set and the left subtree is walked; by induction it is listed in order, its threads are set and removed, and its last node is p, whose thread leads back to v. The second search ends at the thread, removes it, and v is visited between its subtrees. ∎ For early exit: when `function` is called, `node` has already moved on, so `node` and the threads are a state of the normal walk, and running the loop again completes it. (Visiting before advancing would also restore the tree, after walking one left subtree a second time; no test here tells the two apart.)
+
+## 63.10 Complexity analysis
+
+Every traversal visits each of the n nodes a constant number of times: Θ(n) time.
+
+| Method | Extra space, exact or bound |
+|---|---|
+| recursion | h stack frames |
+| preorder with a stack | at most h |
+| in-order with a stack | 1 + the most left edges on a path |
+| postorder with a stack | h |
+| level order | at most ⌈n/2⌉ |
+| Morris | O(1) |
+
+*Preorder:* the stack holds at most one waiting right child per level above the current node, plus the two children just pushed. *Level order:* no node in the queue is an ancestor of another, and a binary tree with n nodes has room for at most ⌈n/2⌉ such nodes, because each can be given its own leaf and there are at most ⌈n/2⌉ leaves.
+
+**Morris is linear** although it searches for predecessors again and again. The searches from v run down the right spine of v's left child, and those spines are disjoint for different v. They cover every node except the r nodes of the root's own right spine. With L nodes that have a left child, each spine is walked twice, so the total number of moves is exactly **2(n − r − L)**, less than 2n. The test checks this equality on every tree with up to 7 nodes.
+
+## 63.11 Practical applications
+
+* **Compilers** compute types and generate code in postorder over syntax trees (Part XI).
+* **File tools** list directories in preorder and total their sizes in postorder.
+* **Databases** merge the ordered scans of two indexes with a cursor on each.
+* **Serialization** writes a tree in preorder with markers for empty subtrees.
+
+## 63.12 Alternatives and comparisons
+
+Use recursion when the height is logarithmic, as in the balanced trees of Chapters 45 and 46: it is the clearest. Use an explicit stack when the height is not controlled. Use a cursor when the caller must drive, as when comparing two trees. Use Morris only when memory is really short **and** nothing else can see the tree during the walk. A B+ tree (Chapter 47) links its leaves, so an ordered scan needs no traversal of the inner nodes at all.
+
+## 63.13 Common mistakes
+
+* Validating a search tree by comparing each node only with its children (Chapter 44).
+* In explicit-stack preorder, pushing left before right.
+* In explicit-stack postorder, forgetting which child was finished last, which loops forever.
+* Using that postorder on a structure where one node is shared by two parents: the `eq` test then skips a subtree.
+* Rebuilding from preorder and postorder, which do not determine a binary tree.
+* Leaving threads behind after an early exit from Morris.
+* Calling a Morris-walked tree "read-only". It is written during the walk, so other readers must not touch it.
+
+## 63.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| mappers, `tree-fold`, `euler-tour` | **Functions.** The variation is what to do at a node, which a function argument expresses. |
+| `bst-cursor` | **A closure.** It is state, not syntax. |
+| `do-bst-keys` | **A thin wrapper** from the existing `define-do-macro`: it adds `return`. |
+| a macro generating the three orders from one template | **Rejected.** `euler-tour` already does it at run time, and three short functions are easier to read. |
+
+## 63.15 Exercises
+
+1. *(Beginner)* Write `mirror-tree` with `tree-fold`. How does the preorder of the mirror relate to the original tree?
+2. *(Intermediate)* Rebuild a search tree from its preorder alone in linear time, and reject sequences that are no preorder.
+3. *(Intermediate)* Decide whether a search tree holds two different keys with a given sum, using extra space proportional to the height.
+4. *(Advanced)* Change `map-morris` to visit in preorder.
+
+## 63.16 Further reading
+
+* Knuth, *The Art of Computer Programming*, Volume 1, section 2.3.1, "Traversing binary trees".
+* Morris, J. M., "Traversing binary trees simply and cheaply," *Information Processing Letters* 9(5), 1979.
+* Perlis and Thornton, "Symbol manipulation by threaded lists," *Communications of the ACM* 3(4), 1960.
+
+## 63.17 Chapter summary
+
+* One walk passes each node three times; the pass you choose gives preorder, in-order or postorder.
+* A queue gives level order; a fold computes a result from the shape.
+* An explicit stack survives trees that exhaust the control stack.
+* A cursor lets the caller drive; Morris threading trades a writable tree for constant space.
+* Preorder with in-order, or preorder with empty markers, determines a tree.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -33831,4 +34543,10 @@ Notes, for honesty:
   4. The running median of chapter 43's solutions is cited, not rewritten.
   5. **Not established.** Proofs are by hand. The average formula is checked exactly only to n = 7. The asymptotic remarks and citations are from memory. Counts are comparisons on fixed inputs, not timings.
 
-*End of installment 41. Next: Part V, Chapter 63 (see PROGRESS.md).*
+* **Installment 42 (chapter 63).** Environment: SBCL 2.2.9.debian, installed fresh; the untouched project was re-run first (628 tests, 938799 checks, 0 failures). All three modes: 640 tests, 956483 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed in both `load` and `compile-file` modes.
+  2. **Mutation testing:** 32 mutants, this time including the solutions code. First sweep: 4 survivors among the first 27. Three were real gaps (the preorder stack peak had only an upper bound; an in-order sequence longer than the preorder was never tried; the lower range check of `tree-from-orders` was never triggered) and are closed. The fourth, visiting before advancing in `map-morris`, still restores the tree and is judged equivalent; the draft had implied the order was necessary and the text was corrected. Final: 31 of 32 detected. One (the explicit-stack postorder that never remembers the finished child) was detected only by heap exhaustion, which killed the whole sweep; the remaining verdicts come from running each mutant in its own process.
+  3. A probe, not a test: on this SBCL with default settings a recursive height function handled a chain of 10,000 nodes and the process died on 100,000.
+  4. **Not established.** Proofs are by hand. Space bounds are tested on all shapes up to 8 nodes (2,056 trees), the Morris move count up to 7. `map-morris` is not tested with a function that signals an unhandled error into the debugger, during which the tree stays threaded, nor with threads. The Mermaid diagram was not rendered. Citations are from memory.
+
+*End of installment 42. Next: Part V, Chapter 64 (see PROGRESS.md).*

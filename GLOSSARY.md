@@ -249,3 +249,8 @@
 **Partition point.** The first position where a monotone predicate is true (Ch. 55).
 **Sentinel.** A planted value that lets a loop drop its end test (Ch. 55).
 **Union-find.** A structure maintaining a partition under merging (Ch. 49).
+**Cursor.** An object or closure that yields the elements of a traversal one at a time, at the caller's request (Ch. 63).
+**Fold (tree).** A function computed from a value for the empty tree and a combination of a node's key with the results of its subtrees (Ch. 63).
+**Level order.** Visiting a tree by increasing depth, left to right within a depth (Ch. 63).
+**Preorder, in-order, postorder.** Depth-first orders that visit a node before, between, or after its subtrees (Ch. 63).
+**Threaded tree.** A tree whose empty child fields temporarily or permanently point to another node of the traversal, as in Morris's method (Ch. 63).
