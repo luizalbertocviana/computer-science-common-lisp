@@ -254,3 +254,7 @@
 **Level order.** Visiting a tree by increasing depth, left to right within a depth (Ch. 63).
 **Preorder, in-order, postorder.** Depth-first orders that visit a node before, between, or after its subtrees (Ch. 63).
 **Threaded tree.** A tree whose empty child fields temporarily or permanently point to another node of the traversal, as in Morris's method (Ch. 63).
+**Consistent hashing.** Assigning keys to nodes so that adding or removing a node moves only the keys that go to or come from it (Ch. 64).
+**Cuckoo hashing.** Open addressing with two possible slots per key, moving occupants to make room (Ch. 64).
+**k-independence.** A hash family's property that any k distinct keys get uniformly and independently distributed codes (Ch. 64).
+**Perfect hash.** A hash function without collisions on a given set of keys (Ch. 64).

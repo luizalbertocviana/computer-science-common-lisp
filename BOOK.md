@@ -34293,6 +34293,634 @@ Use recursion when the height is logarithmic, as in the balanced trees of Chapte
 
 ---
 
+# Chapter 64: Hashing Algorithms
+
+## 64.1 Learning objectives
+
+After this chapter you can:
+
+* hash strings with **FNV-1a** and with a **polynomial** family, and say what each guarantees;
+* use **tabulation hashing** and say what 3-independence means;
+* build a **perfect hash** table with no collisions, even at compile time;
+* implement **cuckoo hashing**, whose lookups examine two slots;
+* spread keys over servers so that adding or removing one moves few keys.
+
+## 64.2 Motivation
+
+Chapter 41 built hash tables and took the hash function almost for granted. The function decides whether a table is fast or useless, and hashing does more than tables: it splits data across machines and answers membership questions in a fixed number of steps.
+
+A concrete warning comes from `sxhash`, the function the standard provides. It only has to give `equal` objects equal codes. On SBCL 2.2.9, two nine-element lists that differ only in the last element get the **same** code, and so do the vectors `#(1 2)` and `#(3 4)`. Both are permitted, and both are ruinous if such objects are your keys.
+
+## 64.3 Intuition
+
+A hash function is a sorting clerk who assigns each letter a pigeonhole from what is written on it. A clerk who reads only the first line is quick and piles a whole street into one hole. A clerk with a **secret** rule, chosen at random each morning, cannot be fooled by a sender who wants to overload one hole.
+
+Two other ideas in this chapter: give each item **two** possible holes and move earlier letters to their other hole when needed (cuckoo hashing); or, when the list of addresses never changes, search once for a rule with no two alike (perfect hashing).
+
+## 64.4 Formal definitions
+
+A **hash family** is a set of functions from keys to codes, one of which is chosen at random. It is **k-independent** if for any k distinct keys the k codes are uniformly distributed and independent. **Universal** (Chapter 41) is the weaker property that two given keys collide with probability at most 1/m.
+
+A **perfect** hash function for a set S has no collisions on S.
+
+## 64.5 Mathematical foundations
+
+**Polynomial hashing.** Read a string c₁…cₙ as coefficients and evaluate at a base x modulo a prime p, with dᵢ = cᵢ + 1:
+
+h(x) = d₁xⁿ⁻¹ + d₂xⁿ⁻² + … + dₙ (mod p).
+
+Two different strings of length at most n, with all dᵢ < p, give different polynomials, because no dᵢ is zero. Their difference has degree at most n − 1, and a nonzero polynomial over a field has at most as many roots as its degree. So **at most n − 1 of the p bases collide them**. A random base collides them with probability at most (n − 1)/p.
+
+**The birthday bound** (Chapter 9): among about √(πM/2) random codes out of M, expect the first collision. For 32-bit codes that is about 82,000 keys.
+
+## 64.6 How it works
+
+Cuckoo hashing keeps two arrays and a hash function for each. A key is always in one of its two slots. To insert, put it in the first; whoever was there moves to its slot in the **other** array, and so on until an empty slot is found.
+
+With five slots a side, h₁(k) = k mod 5 and h₂(k) = ⌊k/5⌋ mod 5, insert 3, 8, 13, 28 and then 18. All five have h₁ = 3.
+
+| After inserting | left[3] | right[0] | right[1] | right[2] | right[3] |
+|---|---|---|---|---|---|
+| 3 | 3 | | | | |
+| 8 | 8 | 3 | | | |
+| 13 | 13 | 3 | 8 | | |
+| 28 | 28 | 3 | 8 | 13 | |
+| 18 | 3 | 28 | 8 | 13 | 18 |
+
+The last row took a chain of moves: 18 evicts 28, which evicts 3 from right[0], which returns to left[3] and evicts 18, which settles in right[3]. A chain can also cycle forever, so it is cut off and the table rebuilt with new functions.
+
+## 64.7 Pseudocode
+
+```text
+cuckoo-lookup(k):   return left[h1(k)] = k or right[h2(k)] = k
+
+cuckoo-insert(k):
+  side = left
+  repeat a bounded number of times:
+    swap k with side[h_side(k)]
+    if k is now empty: done
+    side = the other side
+  undo the swaps, choose new functions, rebuild
+
+perfect-build(S):                          -- two levels
+  choose h until the sum of squared bucket sizes is at most 4|S|
+  for each bucket of size s:
+    choose g, with s*s slots, until g is injective on the bucket
+```
+
+## 64.8 Common Lisp implementation
+
+### FNV-1a
+
+FNV-1a is a few instructions per byte: xor the byte in, multiply by a fixed prime. It has no key, so anyone can construct collisions: use it against accidents, never against an adversary.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(in-package :cs)
+
+(defun ascii-octets (string)
+  "The character codes of STRING, which must all be below 128."
+  (map 'vector (lambda (c)
+                 (let ((code (char-code c)))
+                   (assert (< code 128) () "Not ASCII: ~S" c)
+                   code))
+       string))
+
+(defun fnv-1a (octets &key (bits 32))
+  "The 32- or 64-bit FNV-1a hash of a sequence of bytes."
+  (multiple-value-bind (hash prime)
+      (ecase bits
+        (32 (values #x811C9DC5 #x01000193))
+        (64 (values #xCBF29CE484222325 #x100000001B3)))
+    (map nil (lambda (byte)
+               (setf hash (ldb (byte bits 0) (* (logxor hash byte) prime))))
+         octets)
+    hash))
+
+(deftest test-fnv-1a
+  ;; Published test values of the FNV authors.
+  (check (= (fnv-1a (ascii-octets "")) #x811C9DC5))
+  (check (= (fnv-1a (ascii-octets "a")) #xE40C292C))
+  (check (= (fnv-1a (ascii-octets "foobar")) #xBF9CF968))
+  (check (= (fnv-1a (ascii-octets "") :bits 64) #xCBF29CE484222325))
+  (check (= (fnv-1a (ascii-octets "a") :bits 64) #xAF63DC4C8601EC8C)))
+```
+
+### Polynomial hashing
+
+Horner's rule evaluates the polynomial with one multiplication per character.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(defun polynomial-hash (string base prime)
+  (let ((hash 0))
+    (loop for c across string
+          do (setf hash (mod (+ (* hash base) (char-code c) 1) prime)))
+    hash))
+
+(defun short-strings (alphabet max-length)
+  (loop for n from 0 to max-length
+        for level = (list "") then (loop for s in level
+                                         append (loop for c across alphabet
+                                                      collect (format nil "~A~C" s c)))
+        append level))
+
+(deftest test-polynomial-collision-bound
+  ;; Every pair of the 40 strings of length <= 3, against every one of 257 bases.
+  (let ((strings (short-strings "abz" 3))
+        (worst 0))
+    (check (= (length strings) 40))
+    (loop for (a . rest) on strings
+          do (dolist (b rest)
+               (setf worst
+                     (max worst (loop for x below 257
+                                      count (= (polynomial-hash a x 257)
+                                               (polynomial-hash b x 257)))))))
+    ;; The bound n - 1 = 2 holds and is reached.
+    (check (= worst 2)))
+  ;; Why d = c + 1: without it a leading NUL character would vanish.
+  (check (/= (polynomial-hash (coerce (list (code-char 0) #\a) 'string) 10 257)
+             (polynomial-hash "a" 10 257))))
+```
+
+### Tabulation hashing
+
+Split the key into characters, keep one table of random words per position, and xor the words selected. It is only 3-independent, yet Pătrașcu and Thorup proved that it behaves far better than that number suggests, including under linear probing.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(defun make-tabulation (positions char-bits out-bits rng)
+  (coerce (loop repeat positions
+                collect (coerce (loop repeat (ash 1 char-bits)
+                                      collect (random-below rng (ash 1 out-bits)))
+                                'simple-vector))
+          'simple-vector))
+
+(defun tabulation-hash (tables key char-bits)
+  "Xor of one table entry for each CHAR-BITS-wide character of KEY."
+  (let ((hash 0))
+    (dotimes (i (length tables) hash)
+      (setf hash (logxor hash (svref (svref tables i)
+                                     (ldb (byte char-bits (* i char-bits)) key)))))))
+
+(defun all-bit-tabulations ()
+  "All 256 fillings of two tables of four one-bit entries: every function of the family."
+  (loop for bits below 256
+        collect (flet ((table (start)
+                         (coerce (loop for i below 4
+                                       collect (ldb (byte 1 (+ start i)) bits))
+                                 'simple-vector)))
+                  (vector (table 0) (table 4)))))
+
+(deftest test-tabulation-independence
+  (let ((family (all-bit-tabulations)))
+    ;; 3-independence, exactly: for every three distinct keys, each of the 8 outcomes
+    ;; occurs for 256/8 = 32 of the functions.
+    (check (loop for x below 16
+                 always (loop for y from (1+ x) below 16
+                              always (loop for z from (1+ y) below 16
+                                           always (let ((counts (make-array 8 :initial-element 0)))
+                                                    (dolist (f family)
+                                                      (incf (aref counts
+                                                                  (+ (* 4 (tabulation-hash f x 2))
+                                                                     (* 2 (tabulation-hash f y 2))
+                                                                     (tabulation-hash f z 2)))))
+                                                    (every (lambda (c) (= c 32)) counts))))))
+    ;; Not 4-independent: the corners of a rectangle always xor to zero.
+    (check (every (lambda (f)
+                    (zerop (logxor (tabulation-hash f #b0000 2) (tabulation-hash f #b0001 2)
+                                   (tabulation-hash f #b0100 2) (tabulation-hash f #b0101 2))))
+                  family))))
+```
+
+### Perfect hashing for a fixed set
+
+The two-level scheme of Fredman, Komlós and Szemerédi. The table is made of vectors only, so a compiled file can contain it as a literal. The functions are wrapped in `eval-when` because a macro below calls them.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defconstant +mersenne-31+ 2147483647 "A prime; keys must be below it.")
+
+  (defun affine-hash (a b key m)
+    "The universal family of Chapter 41."
+    (mod (mod (+ (* a key) b) +mersenne-31+) m))
+
+  (defun draw-affine (rng)
+    (values (1+ (random-below rng (1- +mersenne-31+)))
+            (random-below rng (1- +mersenne-31+))))
+
+  (defun build-injective (keys rng)
+    "A vector (A B SLOTS) with length^2 slots and no two of KEYS in one slot."
+    (let ((m (expt (length keys) 2)))
+      (loop
+        (multiple-value-bind (a b) (draw-affine rng)
+          (let ((slots (make-array m :initial-element nil)))
+            (when (dolist (key keys t)
+                    (let ((i (affine-hash a b key m)))
+                      (if (svref slots i)
+                          (return nil)
+                          (setf (svref slots i) key))))
+              (return (vector a b slots))))))))
+
+  (defun build-perfect (keys &key (seed 1))
+    "A perfect hash table, (A B BUCKETS), for a list of distinct keys below 2^31 - 1."
+    (dolist (key keys)
+      (check-type key (integer 0 (2147483647))))
+    (unless (= (length keys) (length (remove-duplicates keys)))
+      (error "Perfect hashing needs distinct keys."))
+    (let ((rng (make-rng seed))
+          (m (max 1 (length keys))))
+      (loop
+        (multiple-value-bind (a b) (draw-affine rng)
+          (let ((lists (make-array m :initial-element '())))
+            (dolist (key keys)
+              (push key (svref lists (affine-hash a b key m))))
+            (when (<= (loop for list across lists sum (expt (length list) 2))
+                      (* 4 m))
+              (return (vector a b
+                              (map 'simple-vector
+                                   (lambda (list) (and list (build-injective list rng)))
+                                   lists))))))))))
+
+(defun perfect-member-p (table key)
+  (and (typep key '(integer 0 (2147483647)))
+       (let* ((buckets (svref table 2))
+              (bucket (svref buckets (affine-hash (svref table 0) (svref table 1)
+                                                  key (length buckets)))))
+         (and bucket
+              (let ((slots (svref bucket 2)))
+                (eql key (svref slots (affine-hash (svref bucket 0) (svref bucket 1)
+                                                   key (length slots)))))))))
+
+(defun perfect-slot-count (table)
+  (loop for bucket across (svref table 2)
+        when bucket sum (length (svref bucket 2))))
+
+(deftest test-perfect-hashing
+  (check (for-all ((keys (gen-list (gen-integer 0 300) :max-length 60))
+                   (seed (gen-integer 1 1000)))
+           (let* ((set (remove-duplicates keys))
+                  (table (build-perfect set :seed seed)))
+             (and (loop for k from -2 to 302
+                        always (eq (perfect-member-p table k) (and (member k set) t)))
+                  (<= (perfect-slot-count table) (* 4 (max 1 (length set))))))))
+  (let* ((keys (loop for i below 2000 collect (* i 1000003)))
+         (table (build-perfect keys)))
+    (check (every (lambda (k) (perfect-member-p table k)) keys))
+    (check (notany (lambda (k) (perfect-member-p table (1+ k))) keys))
+    (check (<= (perfect-slot-count table) 8000)))
+  (check (not (perfect-member-p (build-perfect '(1 2)) "1")))
+  (check (not (perfect-member-p (build-perfect '(5)) 2147483647))))
+```
+
+### Building the table at compile time
+
+When the keys are written in the source, the search for a collision-free function can be done once, by the compiler. The analysis is `build-perfect`; the macro only places its result in the code.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(defmacro define-perfect-set (name keys)
+  "Define (NAME key) as a membership test for the literal integers KEYS, with the
+perfect hash table computed at macroexpansion time."
+  `(defun ,name (key)
+     (perfect-member-p ,(build-perfect keys) key)))
+
+(define-perfect-set redirect-status-p (301 302 303 307 308))
+
+(deftest test-define-perfect-set
+  (check (equal (loop for k from 0 below 600 when (redirect-status-p k) collect k)
+                '(301 302 303 307 308)))
+  ;; The table is a literal in the expansion, and bad keys fail at expansion time.
+  (let ((form (macroexpand-1 '(define-perfect-set p (1 2 3)))))
+    (check (vectorp (second (fourth form)))))
+  (check (handler-case (progn (macroexpand-1 '(define-perfect-set p (1 1))) nil)
+           (simple-error (e) (search "distinct" (princ-to-string e)))))
+  (check (handler-case (progn (macroexpand-1 '(define-perfect-set p (1 -4))) nil)
+           (type-error (e) (eql (type-error-datum e) -4)))))
+```
+
+### Cuckoo hashing
+
+Keys are non-negative integers. The hash is a function of key and seed, so a rebuild needs only a new seed. A failed insertion **undoes its moves**, so the table is never left with a homeless key.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(define-condition cuckoo-failure (error) ()
+  (:report "No rebuild could place every key; the hash function is too weak."))
+
+(defstruct (cuckoo (:constructor %make-cuckoo (hash seed left right)))
+  hash seed left right (count 0))
+
+(defun make-cuckoo (&key (size 8) (hash #'mix64) (seed 0))
+  (%make-cuckoo hash seed
+                (make-array size :initial-element nil)
+                (make-array size :initial-element nil)))
+
+(defun cuckoo-vector (table side)
+  (if (zerop side) (cuckoo-left table) (cuckoo-right table)))
+
+(defun cuckoo-index (table side key)
+  (mod (funcall (cuckoo-hash table) key (+ (* 2 (cuckoo-seed table)) side))
+       (length (cuckoo-left table))))
+
+(defun cuckoo-member-p (table key)
+  (or (eql key (svref (cuckoo-left table) (cuckoo-index table 0 key)))
+      (eql key (svref (cuckoo-right table) (cuckoo-index table 1 key)))))
+
+(defun cuckoo-place (table key)
+  "Put an absent KEY in TABLE by moving others. Returns T, or NIL with TABLE unchanged."
+  (let ((homeless key)
+        (side 0)
+        (path '()))
+    (loop repeat (+ 8 (* 4 (integer-length (length (cuckoo-left table)))))
+          do (let ((i (cuckoo-index table side homeless)))
+               (push (cons side i) path)
+               (rotatef homeless (svref (cuckoo-vector table side) i))
+               (unless homeless
+                 (return-from cuckoo-place t))
+               (setf side (- 1 side))))
+    ;; PATH is newest first: swapping along it reverses every move.
+    (loop for (s . i) in path
+          do (rotatef homeless (svref (cuckoo-vector table s) i)))
+    nil))
+
+(defun cuckoo-keys (table)
+  (remove nil (concatenate 'list (cuckoo-left table) (cuckoo-right table))))
+
+(defun cuckoo-rebuild (table keys size)
+  "Install KEYS under new functions. TABLE changes only if every key finds a place."
+  (loop for attempt from 1 to 64
+        do (let ((fresh (make-cuckoo :size (* size (ash 1 (floor (1- attempt) 8)))
+                                     :hash (cuckoo-hash table)
+                                     :seed (+ (cuckoo-seed table) attempt))))
+             (when (every (lambda (k) (cuckoo-place fresh k)) keys)
+               (setf (cuckoo-seed table) (cuckoo-seed fresh)
+                     (cuckoo-left table) (cuckoo-left fresh)
+                     (cuckoo-right table) (cuckoo-right fresh)
+                     (cuckoo-count table) (length keys))
+               (return-from cuckoo-rebuild t))))
+  (error 'cuckoo-failure))
+
+(defun cuckoo-add (table key)
+  "Add KEY. Returns true if it was absent."
+  (check-type key (integer 0))
+  (unless (cuckoo-member-p table key)
+    (let ((size (length (cuckoo-left table))))
+      (cond ((> (1+ (cuckoo-count table)) (* 4/5 size)) ; total load stays below 1/2
+             (cuckoo-rebuild table (cons key (cuckoo-keys table)) (* 2 size)))
+            ((cuckoo-place table key)
+             (incf (cuckoo-count table)))
+            (t
+             (cuckoo-rebuild table (cons key (cuckoo-keys table)) size))))
+    t))
+
+(defun cuckoo-valid-p (table)
+  (let ((keys (cuckoo-keys table)))
+    (and (= (length keys) (cuckoo-count table))
+         (= (length keys) (length (remove-duplicates keys)))
+         (every (lambda (k) (cuckoo-member-p table k)) keys)
+         (<= (cuckoo-count table) (* 4/5 (length (cuckoo-left table)))))))
+
+(defun digit-hash (key seed)
+  "The two functions of the trace in 64.6: the last two digits of KEY in base 5."
+  (if (evenp seed) (mod key 5) (floor key 5)))
+
+(deftest test-cuckoo-trace
+  (let ((table (make-cuckoo :size 5 :hash #'digit-hash)))
+    (dolist (k '(3 8 13 28 18))
+      (check (cuckoo-place table k)))
+    (check (equalp (cuckoo-left table) #(nil nil nil 3 nil)))
+    (check (equalp (cuckoo-right table) #(28 8 13 18 nil)))))
+
+(deftest test-cuckoo-model
+  (check (for-all ((keys (gen-list (gen-integer 0 60) :max-length 50)))
+           (let ((table (make-cuckoo :size 2))
+                 (model '()))
+             (and (loop for k in keys
+                        always (and (eq (cuckoo-add table k) (not (member k model)))
+                                    (progn (pushnew k model) (cuckoo-valid-p table))))
+                  (loop for k from 0 to 61
+                        always (eq (cuckoo-member-p table k) (and (member k model) t))))))))
+
+(deftest test-cuckoo-growth-on-rebuild
+  ;; Keys 0, 1, 2 hash to 0, 8, 16: one slot per side in a table of 8, whatever the
+  ;; seed. Only a larger table can separate them.
+  (let ((table (make-cuckoo :hash (lambda (k seed) (declare (ignore seed)) (* 8 k)))))
+    (dotimes (k 3)
+      (cuckoo-add table k))
+    (check (= (length (cuckoo-left table)) 16))
+    (check (cuckoo-valid-p table))
+    (check (= (cuckoo-count table) 3))))
+
+(deftest test-cuckoo-failure
+  ;; A function that is useless for the first seeds forces rebuilds until it improves.
+  (let ((table (make-cuckoo :hash (lambda (k seed) (if (< seed 10) 0 (mix64 k seed))))))
+    (dotimes (k 20)
+      (cuckoo-add table k))
+    (check (cuckoo-valid-p table))
+    (check (= (cuckoo-count table) 20))
+    (check (>= (cuckoo-seed table) 5)))
+  ;; A function that is always useless: two keys fit, a third cannot, nothing is lost.
+  (let ((table (make-cuckoo :hash (constantly 0))))
+    (cuckoo-add table 1)
+    (cuckoo-add table 2)
+    (let ((left (copy-seq (cuckoo-left table)))
+          (right (copy-seq (cuckoo-right table))))
+      (check (not (cuckoo-place table 3)))
+      (check (equalp (cuckoo-left table) left))
+      (check (equalp (cuckoo-right table) right)))
+    (check (handler-case (progn (cuckoo-add table 3) nil) (cuckoo-failure () t)))
+    (check (and (cuckoo-member-p table 1) (cuckoo-member-p table 2)
+                (not (cuckoo-member-p table 3))
+                (= (cuckoo-count table) 2)))))
+```
+
+### Spreading keys over servers
+
+With `(mod hash n)`, going from n to n + 1 servers moves most keys. Three methods avoid that. A **ring** places several points per node on a circle and gives each key to the next point. **Rendezvous** hashing gives a key to the node with the highest score for that pair. **Jump** hashing needs no table but numbers its buckets 0 … n−1.
+
+```lisp
+;;; [tested] algorithms/ch64-hashing.lisp
+(defun string-hash64 (string)
+  (mix64 (fnv-1a (ascii-octets string) :bits 64)))
+
+(defun make-hash-ring (nodes &key (replicas 100))
+  "NODES are distinct ASCII strings, at least one. A sorted vector of (point . node)."
+  (assert nodes)
+  (sort (coerce (loop for node in nodes
+                      append (loop for i below replicas
+                                   collect (cons (mix64 (string-hash64 node) i) node)))
+                'simple-vector)
+        (lambda (a b)
+          (or (< (car a) (car b))
+              (and (= (car a) (car b)) (string< (cdr a) (cdr b)) t)))))
+
+(defun ring-node (ring key)
+  "The node of the first point at or after KEY's hash, going round."
+  (let ((i (lower-bound ring (mix64 key) :key #'car)))
+    (cdr (svref ring (mod i (length ring))))))
+
+(defun rendezvous-node (nodes key)
+  (let ((best nil)
+        (best-score -1))
+    (dolist (node nodes best)
+      (let ((score (mix64 (logxor (string-hash64 node) key))))
+        (when (or (> score best-score)
+                  (and (= score best-score) (string< node best)))
+          (setf best node
+                best-score score))))))
+
+(defun jump-hash (key buckets)
+  "Lamping and Veach: a bucket in [0, BUCKETS) for a 64-bit KEY."
+  (check-type key (unsigned-byte 64))
+  (check-type buckets (integer 1))
+  (let ((b -1)
+        (j 0))
+    (loop while (< j buckets)
+          do (setf b j
+                   key (ldb (byte 64 0) (1+ (* key 2862933555777941757)))
+                   j (floor (* (1+ b) (/ 2147483648d0
+                                         (float (1+ (ash key -33)) 1d0))))))
+    b))
+
+(defun moved-keys (before after keys)
+  "The (old . new) pairs of the keys whose assignment differs."
+  (loop for key in keys
+        for old = (funcall before key)
+        for new = (funcall after key)
+        unless (equal old new)
+          collect (cons old new)))
+
+(defparameter *hash-nodes* '("ant" "bee" "cat" "dog" "eel" "fox" "gnu" "hen" "ibis" "jay"))
+
+(deftest test-consistent-hashing
+  (let ((keys (loop for k below 3000 collect k))
+        (more (cons "kiwi" *hash-nodes*)))
+    (dolist (assign (list (lambda (nodes)
+                            (let ((ring (make-hash-ring nodes)))
+                              (lambda (k) (ring-node ring k))))
+                          (lambda (nodes)
+                            (lambda (k) (rendezvous-node nodes k)))))
+      (let ((ten (funcall assign *hash-nodes*))
+            (eleven (funcall assign more)))
+        ;; Adding a node moves keys only TO it; read backwards, removing it moves only ITS keys.
+        (let ((moved (moved-keys ten eleven keys)))
+          (check moved)
+          (check (every (lambda (pair) (equal (cdr pair) "kiwi")) moved))
+          (check (< (length moved) 600)))
+        ;; The order in which nodes are listed does not matter.
+        (check (null (moved-keys ten (funcall assign (reverse *hash-nodes*)) keys))))))
+  (check (equal (rendezvous-node '("only") 5) "only"))
+  (check (equal (ring-node (make-hash-ring '("only")) 5) "only"))
+  ;; Past the last point the search wraps round to the first.
+  (check (equal (ring-node (vector (cons 0 "first") (cons 1 "last")) 5) "first")))
+
+(deftest test-jump-hash
+  (check (loop for k below 500
+               for key = (mix64 k)
+               always (and (= (jump-hash key 1) 0)
+                           (loop for n from 1 below 40
+                                 for old = (jump-hash key n)
+                                 for new = (jump-hash key (1+ n))
+                                 always (and (< -1 old n) (or (= new old) (= new n)))))))
+  ;; All ten buckets are used, none wildly: 10,000 keys, 1,000 expected in each.
+  (let ((counts (make-array 10 :initial-element 0)))
+    (dotimes (k 10000)
+      (incf (aref counts (jump-hash (mix64 k) 10))))
+    (check (every (lambda (c) (< 850 c 1150)) counts))))
+
+(defun ring-imbalance (replicas)
+  "Largest load divided by mean load, for 10,000 keys on the ten nodes."
+  (let ((ring (make-hash-ring *hash-nodes* :replicas replicas))
+        (loads (make-hash-table :test 'equal)))
+    (dotimes (k 10000)
+      (incf (gethash (ring-node ring k) loads 0)))
+    (/ (loop for c being the hash-values of loads maximize c) 1000)))
+
+(deftest test-ring-balance
+  (check (< (ring-imbalance 200) (ring-imbalance 1))))
+```
+
+On these ten names and 10,000 integer keys, the busiest node carries 2.6 times the mean load with one point per node and 1.18 times with 200. These are measurements of one input, not bounds.
+
+## 64.9 Correctness
+
+**Perfect hashing.** A table is returned only after each bucket's function has been checked injective, so `perfect-member-p` examines the one slot that can hold the key. It compares the stored key, so a non-member that lands there is rejected. **Termination:** with m = n ≥ 1 buckets, universality gives an expected number of colliding pairs of at most (n − 1)/2, so E[Σsᵢ²] ≤ 2n − 1, and by Markov's inequality the sum exceeds 4n with probability below 1/2. Within a bucket, s² slots give fewer than 1/2 expected collisions. Each loop therefore needs fewer than two tries on average, if the draws are independent; a Park–Miller generator only imitates that. ∎
+
+**Cuckoo.** Invariant: each stored key is in one of its two slots, once. A swap puts the homeless key in one of *its* slots, and the evicted key next goes to its other slot. Reversing the swaps in the opposite order restores every slot. A rebuild installs new arrays only when all keys have been placed. ∎
+
+**Consistent hashing.** Adding a node adds points and removes none. A key's next point either stays or becomes one of the new node's. For rendezvous, a new node changes a key's maximum only by being the maximum. ∎
+
+**Jump hashing** replays, for each key, the sequence of bucket counts at which the key would jump; raising n by one can only add a final jump to the new bucket.
+
+## 64.10 Complexity analysis
+
+| Structure | Lookup | Build or insert | Space |
+|---|---|---|---|
+| perfect (FKS) | 2 hashes, worst case | expected O(n) build | at most 4n slots plus n buckets |
+| cuckoo | at most 2 slots, worst case | expected amortized O(1) | about 2.5 to 5 slots per key as it grows |
+| ring, r points per node | O(log(rN)) | O(rN log(rN)) | O(rN) |
+| rendezvous | O(N) | none | O(N) |
+| jump | expected O(log N) | none | O(1) |
+
+Here N is the number of nodes. The cuckoo insertion bound is the analysis of Pagh and Rodler for suitably independent functions; it is cited, not proved or measured here.
+
+## 64.11 Practical applications
+
+* **Compilers** recognize reserved words with perfect hash functions.
+* **Network hardware** uses cuckoo tables for their bounded lookup time.
+* **Caches and databases** place keys with rings or rendezvous hashing (Chapter 133).
+* **Search** for a pattern with a rolling polynomial hash is Rabin–Karp (Chapter 87).
+
+## 64.12 Alternatives and comparisons
+
+For general use take the built-in hash tables. Take a perfect hash when the keys are fixed and a worst-case bound matters, but for a handful of literals `case` is simpler and was not compared for speed here. Cuckoo hashing gives bounded lookups on changing sets, at the price of a low load factor. Cryptographic hash functions (Chapter 156) resist deliberate collisions; nothing in this chapter does.
+
+## 64.13 Common mistakes
+
+* Trusting `sxhash` to distinguish long lists or vectors.
+* Combining field hashes with xor, so that equal fields cancel (Exercise 1).
+* Using a fixed, public hash on keys an attacker chooses.
+* Losing the homeless key when a cuckoo insertion fails.
+* Distributing with `mod n` when n changes.
+* Using jump hashing when an arbitrary server may be removed: only the last bucket can go.
+
+## 64.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| hash functions, cuckoo, rings | **Functions and structures.** Nothing here needs new syntax. |
+| `define-perfect-set` | **Justified:** it computes at compile time and rejects bad keys then. |
+| a macro choosing `case` or a perfect hash by size | **Rejected** without measurements to choose the threshold. |
+
+## 64.15 Exercises
+
+1. *(Beginner)* Write a hash of a **multiset** that ignores order. Why is xor the wrong way to combine?
+2. *(Intermediate)* Find two different strings whose FNV-1a hashes agree in the low 16 bits. How many strings do you expect to try?
+3. *(Intermediate)* Add `cuckoo-remove`.
+4. *(Advanced)* Two replicas hold 2ᵏ blocks. Compare a **Merkle tree** of hashes from the root down to find the differing blocks. How many comparisons does one difference cost?
+
+## 64.16 Further reading
+
+* Carter and Wegman, "Universal classes of hash functions," *JCSS* 18(2), 1979.
+* Fredman, Komlós and Szemerédi, "Storing a sparse table with O(1) worst case access time," *JACM* 31(3), 1984.
+* Pagh and Rodler, "Cuckoo hashing," *Journal of Algorithms* 51(2), 2004.
+* Pătrașcu and Thorup, "The power of simple tabulation hashing," *JACM* 59(3), 2012.
+* Karger et al., "Consistent hashing and random trees," *STOC*, 1997.
+* Thaler and Ravishankar, "Using name-based mappings to increase hit rates," *IEEE/ACM Transactions on Networking* 6(1), 1998.
+* Lamping and Veach, "A fast, minimal memory, consistent hash algorithm," arXiv:1406.2294, 2014.
+
+## 64.17 Chapter summary
+
+* `sxhash` promises very little; choose a hash for what you need it to guarantee.
+* A random polynomial base collides two strings with probability at most (n − 1)/p.
+* Tabulation is exactly 3-independent.
+* Perfect and cuckoo hashing bound the worst-case lookup.
+* Rings, rendezvous and jump hashing move few keys when servers change.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -34549,4 +35177,10 @@ Notes, for honesty:
   3. A probe, not a test: on this SBCL with default settings a recursive height function handled a chain of 10,000 nodes and the process died on 100,000.
   4. **Not established.** Proofs are by hand. Space bounds are tested on all shapes up to 8 nodes (2,056 trees), the Morris move count up to 7. `map-morris` is not tested with a function that signals an unhandled error into the debugger, during which the tree stays threaded, nor with threads. The Mermaid diagram was not rendered. Citations are from memory.
 
-*End of installment 42. Next: Part V, Chapter 64 (see PROGRESS.md).*
+* **Installment 43 (chapter 64).** Environment: SBCL 2.2.9.debian. All three modes: 653 tests, 956594 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed in `load` mode. Review then found a wrong space figure for cuckoo hashing in the draft (under 2.5 slots per key; it is about 2.5 to 5), now corrected.
+  2. A probe changed the text of solution 64.2: the sequential names used there need 1,203 tries for a 16-bit FNV-1a collision, where random codes would suggest about 321.
+  3. **Mutation testing:** 29 mutants including the solutions. First sweep: 5 survivors. Three were real gaps (no string with a NUL character, so the polynomial's `c + 1` was unused; no cuckoo rebuild needed a larger table; no key wrapped round the ring) and are closed. Final: 27 detected. The two survivors are the tie-breaks in `make-hash-ring` and `rendezvous-node`, which run only on a 64-bit hash collision; **they are untested**.
+  4. **Not established.** Proofs are by hand. The probability bounds assume independent draws from the family, which a Park-Miller generator only imitates. Cuckoo insertion cost is cited, not measured. No timings are claimed. The ring balance figures are two measurements of one input. The FNV test values and all citations are from memory; the FNV values agree with the implementation.
+
+*End of installment 43. Part V is complete. Next: Part VI, Chapter 65 (see PROGRESS.md).*

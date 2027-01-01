@@ -143,3 +143,9 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Hoare, C. A. R. "Algorithm 65: Find." *Communications of the ACM* 4(7), 1961.
 * Morris, J. M. "Traversing binary trees simply and cheaply." *Information Processing Letters* 9(5), 1979.
 * Perlis, A. J., and Thornton, C. "Symbol manipulation by threaded lists." *Communications of the ACM* 3(4), 1960.
+* Fredman, M., Komlós, J., and Szemerédi, E. "Storing a sparse table with O(1) worst case access time." *JACM* 31(3), 1984.
+* Pagh, R., and Rodler, F. "Cuckoo hashing." *Journal of Algorithms* 51(2), 2004.
+* Pătrașcu, M., and Thorup, M. "The power of simple tabulation hashing." *JACM* 59(3), 2012.
+* Karger, D., et al. "Consistent hashing and random trees." *STOC*, 1997.
+* Thaler, D., and Ravishankar, C. "Using name-based mappings to increase hit rates." *IEEE/ACM Transactions on Networking* 6(1), 1998.
+* Lamping, J., and Veach, E. "A fast, minimal memory, consistent hash algorithm." arXiv:1406.2294, 2014.
