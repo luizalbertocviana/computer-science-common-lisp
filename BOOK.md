@@ -34921,6 +34921,428 @@ For general use take the built-in hash tables. Take a perfect hash when the keys
 
 ---
 
+# Chapter 65: Brute Force
+
+## 65.1 Learning objectives
+
+After this chapter you can:
+
+* describe a problem as a **candidate space** and a test, and search it completely;
+* choose a representation that shrinks the space before any cleverness is needed;
+* improve exhaustive search with **meet in the middle**;
+* use brute force as an **oracle** that finds counterexamples to faster ideas.
+
+## 65.2 Motivation
+
+The most direct algorithm for many problems is to try everything. It is often too slow for large inputs, but it is short, it is easy to believe, and for small inputs it is exactly what you want. Every later technique of Part VI is a way of not trying everything, and each is best checked against a program that does.
+
+## 65.3 Intuition
+
+To open a three-digit lock whose code you forgot, turn through 000 to 999. You cannot miss the code, and you need no insight into the lock. The method fails only when the dial has too many wheels.
+
+## 65.4 Formal definitions
+
+A **search problem** is a finite set C of **candidates** and a predicate P; find some c ∈ C with P(c), or report that none exists. An **optimization problem** replaces P by a feasibility test and a cost, and asks for a feasible candidate of least cost. **Brute force** (exhaustive search) examines members of C one by one without skipping any that could be the answer.
+
+## 65.5 Mathematical foundations
+
+The cost is |C| times the cost of one test, so counting (Chapter 8) is the analysis.
+
+| Space | Size | n = 10 | n = 20 |
+|---|---|---|---|
+| subsets | 2ⁿ | 1,024 | 1,048,576 |
+| permutations | n! | 3,628,800 | about 2.4·10¹⁸ |
+| words of length n over k letters | kⁿ | 10¹⁰ (k = 10) | 10²⁰ (k = 10) |
+
+The same puzzle has spaces of very different sizes. Place eight queens on a chessboard so that none attacks another. Choosing any 8 of the 64 squares gives 4,426,165,368 candidates; one queen per row gives 8⁸ = 16,777,216; one per row **and column** gives 8! = 40,320.
+
+## 65.6 How it works
+
+Three parts stay separate: an **enumerator** that calls a function on each candidate, a **test**, and a **policy** that says what to do with successes: stop at the first, count, collect or keep the best. The mappers of Chapter 8 are enumerators, so only the policies are new.
+
+## 65.7 Pseudocode
+
+```text
+find-first(C, P):      for c in C: if P(c): return c
+                       return none
+
+best(C, cost):         b = none
+                       for c in C: if cost(c) exists and (b = none or cost(c) < cost(b)): b = c
+                       return b
+
+meet-in-middle(items, target):
+    split items into halves L and R
+    record every subset sum of L
+    for each subset of R with sum s: if target - s was recorded: combine the two
+```
+
+## 65.8 Common Lisp implementation
+
+### Policies over any enumerator
+
+An **enumerator** here is a function of one argument, the function to call on each candidate. Early exit uses `return-from`, which stops the enumeration at once.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(in-package :cs)
+
+(defun find-candidate (enumerate predicate)
+  "The first candidate satisfying PREDICATE and T; or NIL and NIL."
+  (funcall enumerate (lambda (c)
+                       (when (funcall predicate c)
+                         (return-from find-candidate (values c t)))))
+  (values nil nil))
+
+(defun count-candidates (enumerate predicate)
+  (let ((n 0))
+    (funcall enumerate (lambda (c) (when (funcall predicate c) (incf n))))
+    n))
+
+(defun best-candidate (enumerate cost)
+  "The candidate of least COST and that cost. COST returns NIL for an infeasible
+candidate. The first of several equal candidates wins."
+  (let ((best nil)
+        (best-cost nil))
+    (funcall enumerate (lambda (c)
+                         (let ((k (funcall cost c)))
+                           (when (and k (or (null best-cost) (< k best-cost)))
+                             (setf best c best-cost k)))))
+    (values best best-cost)))
+
+(defun map-words (function alphabet length)
+  "Call FUNCTION on every list of LENGTH letters of ALPHABET, in odometer order."
+  (labels ((walk (n prefix-reversed)
+             (if (zerop n)
+                 (funcall function (reverse prefix-reversed))
+                 (dolist (letter alphabet)
+                   (walk (1- n) (cons letter prefix-reversed))))))
+    (walk length '()))
+  nil)
+
+(deftest test-policies
+  (let ((words (lambda (f) (map-words f '(0 1 2) 2))))
+    (check (= (count-candidates words (constantly t)) 9))
+    (check (equal (multiple-value-list (find-candidate words (lambda (w) (equal w '(1 2)))))
+                  '((1 2) t)))
+    (check (equal (multiple-value-list (find-candidate words (constantly nil))) '(nil nil)))
+    (check (equal (multiple-value-list
+                   (best-candidate words (lambda (w) (and (/= (first w) (second w))
+                                                          (reduce #'+ w)))))
+                  '((0 1) 1))))
+  (let ((all '()))
+    (map-words (lambda (w) (push w all)) '(a b) 2)
+    (check (equal (reverse all) '((a a) (a b) (b a) (b b)))))
+  (check (= (count-candidates (lambda (f) (map-words f '(a b) 0)) (constantly t)) 1))
+  ;; Early exit really stops the enumeration.
+  (let ((seen 0))
+    (find-candidate (lambda (f) (map-words f '(0 1 2 3 4 5 6 7 8 9) 3))
+                    (lambda (w) (incf seen) (equal w '(0 4 2))))
+    (check (= seen 43))))
+```
+
+### Subset sum, twice
+
+Given integers and a target, is there a subset with that sum? Exhaustion tries 2ⁿ subsets.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defun subset-sum (items target)
+  "A subset of ITEMS (by position) adding to TARGET and T; or NIL and NIL."
+  (find-candidate (lambda (f) (map-subsets f items))
+                  (lambda (s) (= (reduce #'+ s) target))))
+```
+
+**Meet in the middle** (Horowitz and Sahni) splits the items into halves, stores every sum of one half and looks up the complement of every sum of the other: about 2·2^(n/2) subsets instead of 2ⁿ, paid for with memory.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defun subset-sum-halves (items target)
+  (let ((middle (floor (length items) 2))
+        (sums (make-hash-table)))
+    (map-subsets (lambda (s) (setf (gethash (reduce #'+ s) sums) s))
+                 (subseq items 0 middle))
+    (map-subsets (lambda (s)
+                   (multiple-value-bind (left found)
+                       (gethash (- target (reduce #'+ s)) sums)
+                     (when found
+                       (return-from subset-sum-halves (values (append left s) t)))))
+                 (nthcdr middle items))
+    (values nil nil)))
+
+(defun sub-multiset-p (a b)
+  (every (lambda (x) (<= (count x a) (count x b))) a))
+
+(deftest test-subset-sum
+  (check (equal (multiple-value-list (subset-sum '(3 34 4 12 5 2) 9)) '((4 5) t)))
+  (check (equal (multiple-value-list (subset-sum '() 0)) '(nil t)))
+  (check (equal (multiple-value-list (subset-sum-halves '() 0)) '(nil t)))
+  (check (equal (multiple-value-list (subset-sum-halves '(2 4) 5)) '(nil nil)))
+  (check (for-all ((items (gen-list (gen-integer -10 10) :max-length 9))
+                   (target (gen-integer -25 25)))
+           (multiple-value-bind (a found-a) (subset-sum items target)
+             (multiple-value-bind (b found-b) (subset-sum-halves items target)
+               (and (eq found-a found-b)
+                    (or (not found-a)
+                        (and (= (reduce #'+ a) target) (sub-multiset-p a items)
+                             (= (reduce #'+ b) target) (sub-multiset-p b items)))))))))
+```
+
+### The shortest round trip
+
+The **travelling salesman problem** asks for the shortest tour through all cities. Fixing city 0 as the start leaves (n − 1)! orders.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defun tour-length (distances tour)
+  "The length of the closed TOUR, a non-empty list of cities."
+  (loop for (a . rest) on tour
+        sum (aref distances a (if rest (first rest) (first tour)))))
+
+(defun shortest-tour (distances)
+  "A shortest tour starting at city 0 and its length, by trying every order."
+  (let ((others (loop for i from 1 below (array-dimension distances 0) collect i)))
+    (best-candidate (lambda (f)
+                      (map-permutations (lambda (p) (funcall f (cons 0 p))) others))
+                    (lambda (tour) (tour-length distances tour)))))
+
+(defun manhattan-matrix (points)
+  (let* ((n (length points))
+         (matrix (make-array (list n n))))
+    (loop for (x1 y1) in points
+          for i from 0
+          do (loop for (x2 y2) in points
+                   for j from 0
+                   do (setf (aref matrix i j) (+ (abs (- x1 x2)) (abs (- y1 y2))))))
+    matrix))
+
+(deftest test-shortest-tour
+  (multiple-value-bind (tour len)
+      (shortest-tour (manhattan-matrix '((0 0) (1 1) (1 0) (0 1))))
+    (check (= len 4))
+    (check (equal tour '(0 2 1 3))))
+  (check (equal (multiple-value-list (shortest-tour (manhattan-matrix '((5 5))))) '((0) 0)))
+  ;; Fixing the start loses nothing: compare with all n! orders, asymmetric costs.
+  (let ((rng (make-rng 7)))
+    (dotimes (trial 20)
+      (let ((d (make-array '(5 5) :initial-element 0))
+            (shortest nil))
+        (dotimes (i 5)
+          (dotimes (j 5)
+            (unless (= i j) (setf (aref d i j) (random-below rng 100)))))
+        (map-permutations (lambda (p)
+                            (let ((len (tour-length d p)))
+                              (when (or (null shortest) (< len shortest))
+                                (setf shortest len))))
+                          '(0 1 2 3 4))
+        (check (= (nth-value 1 (shortest-tour d)) shortest))))))
+```
+
+### Eight queens: representation first
+
+With one queen per row, a candidate is the list of columns. Using permutations rules out shared columns before any test runs, leaving only the diagonals.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defun diagonals-safe-p (columns)
+  "No two of the queens, one per row in these COLUMNS, share a diagonal."
+  (loop for (a . rest) on columns
+        always (loop for b in rest
+                     for rows from 1
+                     never (= (abs (- a b)) rows))))
+
+(defun count-queens (n)
+  (count-candidates (lambda (f)
+                      (map-permutations f (loop for i below n collect i)))
+                    #'diagonals-safe-p))
+
+(defun count-queens-by-words (n)
+  "The same count over the larger space of one queen per row."
+  (count-candidates (lambda (f)
+                      (map-words f (loop for i below n collect i) n))
+                    (lambda (columns)
+                      (and (= (length (remove-duplicates columns)) n)
+                           (diagonals-safe-p columns)))))
+
+(deftest test-queens
+  (check (equal (loop for n from 1 to 8 collect (count-queens n))
+                '(1 0 0 2 10 4 40 92)))
+  (check (loop for n from 1 to 6
+               always (= (count-queens n) (count-queens-by-words n))))
+  ;; The three spaces of 65.5.
+  (check (= (binomial 64 8) 4426165368))
+  (check (= (expt 8 8) 16777216))
+  (check (= (factorial 8) 40320)))
+```
+
+### Brute force as an oracle
+
+The greedy way to pay an amount takes the largest coin that fits. Is it optimal? Exhaustion over all payments answers, one amount at a time.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defun map-payments (function coins amount)
+  "Call FUNCTION on every multiset of COINS (distinct positive integers) worth AMOUNT."
+  (labels ((walk (coins rest chosen)
+             (cond ((zerop rest) (funcall function chosen))
+                   (coins
+                    (let ((coin (first coins)))
+                      (loop for k from 0 to (floor rest coin)
+                            for picked = chosen then (cons coin picked)
+                            do (walk (rest coins) (- rest (* k coin)) picked)))))))
+    (walk coins amount '())
+    nil))
+
+(defun fewest-coins (coins amount)
+  "A smallest payment and its size; NIL and NIL if AMOUNT cannot be paid."
+  (best-candidate (lambda (f) (map-payments f coins amount)) #'length))
+
+(defun greedy-coins (coins amount)
+  "Largest coin first. Returns the payment and T, or NIL and NIL if it gets stuck."
+  (let ((payment '()))
+    (dolist (coin (sort (copy-list coins) #'>))
+      (loop while (>= amount coin)
+            do (push coin payment)
+               (decf amount coin)))
+    (if (zerop amount)
+        (values payment t)
+        (values nil nil))))
+
+(defun greedy-counterexample (coins limit)
+  "The least amount up to LIMIT for which greedy is not optimal, or NIL. COINS
+must contain 1, so that greedy never gets stuck."
+  (assert (member 1 coins))
+  (loop for amount from 1 to limit
+        when (> (length (greedy-coins coins amount))
+                (nth-value 1 (fewest-coins coins amount)))
+          return amount))
+
+(deftest test-coins
+  (check (eql (greedy-counterexample '(1 3 4) 100) 6))
+  (check (= (length (greedy-coins '(1 3 4) 6)) 3))
+  (check (equal (fewest-coins '(1 3 4) 6) '(3 3)))
+  (check (null (greedy-counterexample '(1 5 10 25) 100)))
+  (check (equal (multiple-value-list (fewest-coins '(4 6) 7)) '(nil nil)))
+  (check (equal (multiple-value-list (greedy-coins '(3 4) 6)) '(nil nil)))
+  (check (equal (multiple-value-list (fewest-coins '(3 4) 0)) '(nil 0))))
+```
+
+A finite search settles more than it seems. Kozen and Zaks showed that if a coin system containing 1 has any counterexample, it has one **below the sum of its two largest coins**. The test below checks that statement on every system {1, a, b} with b ≤ 15, against a much longer search.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(deftest test-counterexamples-are-small
+  (check (loop for a from 2 to 14
+               always (loop for b from (1+ a) to 15
+                            always (let ((long (greedy-counterexample (list 1 a b) 60)))
+                                     (or (null long) (< long (+ a b))))))))
+```
+
+### A `do-` form for nested choices
+
+`do-choices` writes nested loops as one list of choices. There is a trap: nesting `dolist` would give each level its own `nil` block, so `(return x)` would leave only the innermost loop. Using `mapc`, which establishes no block, makes `return` leave the whole search.
+
+```lisp
+;;; [tested] algorithms/ch65-brute-force.lisp
+(defmacro do-choices (bindings &body body)
+  "Run BODY for every combination of (VARIABLE LIST-FORM) BINDINGS. A later LIST-FORM
+may use earlier variables. (RETURN value) leaves the whole form, which otherwise
+returns NIL. Declarations in BODY apply to the last variable."
+  (labels ((nest (bindings)
+             (destructuring-bind ((variable form) &rest more) bindings
+               `(mapc (lambda (,variable)
+                        ,@(if more (list (nest more)) body))
+                      ,form))))
+    `(block nil
+       ,@(if bindings (list (nest bindings)) body)
+       nil)))
+
+(deftest test-do-choices
+  (let ((triples '()))
+    (do-choices ((a (loop for i from 1 to 20 collect i))
+                 (b (loop for i from a to 20 collect i))
+                 (c (loop for i from b to 20 collect i)))
+      (when (= (+ (* a a) (* b b)) (* c c))
+        (push (list a b c) triples)))
+    (check (equal (reverse triples)
+                  '((3 4 5) (5 12 13) (6 8 10) (8 15 17) (9 12 15) (12 16 20)))))
+  (let ((visits 0))
+    (check (equal (do-choices ((x '(1 2 3)) (y '(1 2 3)))
+                    (incf visits)
+                    (when (= (+ x y) 4) (return (list x y))))
+                  '(1 3)))
+    (check (= visits 3)))
+  (check (null (do-choices ((x '())) (return x))))
+  (check (eql (do-choices () (return 5)) 5)))
+```
+
+## 65.9 Correctness
+
+Exhaustive search is correct when the enumerator is **complete** (every possible answer appears among the candidates) and the test is right. Completeness is where the proof lies.
+
+* **Fixing city 0.** A closed tour and its rotations have the same length, and one rotation starts at 0.
+* **Meet in the middle.** Every subset is the union of one subset of L and one of R, and its sum is the sum of the two parts. Each part of R is tried, and the table holds a subset for every sum attainable in L. ∎
+* **Payments.** `map-payments` chooses the count of the first coin in all possible ways and recurses on the others, so each multiset appears exactly once. ∎
+
+## 65.10 Complexity analysis
+
+| Procedure | Candidates | Extra space |
+|---|---|---|
+| `subset-sum` | at most 2ⁿ | O(n) |
+| `subset-sum-halves` | at most 2^⌊n/2⌋ + 2^⌈n/2⌉ | O(n·2^(n/2)) |
+| `shortest-tour` | (n − 1)! | O(n²) |
+| `count-queens` | n! | O(n²) |
+
+Each test costs O(n), except the queens test, which is O(n²). Chapter 8's `map-permutations` builds a fresh list of the remaining items at each of n levels, hence the O(n²); `map-subsets` only shares tails. Best case for a first-success search is one candidate; worst case, including every unsuccessful search, is all of them.
+
+## 65.11 Practical applications
+
+* **Testing**: checking a fast routine against an exhaustive one on all small inputs, as this book does throughout.
+* **Security**: key lengths are chosen so that exhausting the keys is infeasible.
+* **Small instances**: a tour of eight stops has 5,040 orders; nothing cleverer is needed.
+
+## 65.12 Alternatives and comparisons
+
+**Backtracking** (Chapter 70) tests partial candidates and abandons whole families at once. **Dynamic programming** (Chapter 69) reuses answers to repeated subproblems. **Greedy** methods (Chapter 68) commit to choices and need a proof. Brute force needs none of that insight, which is why it is the reference the others are tested against.
+
+## 65.13 Common mistakes
+
+* An enumerator that silently misses candidates, such as the empty set.
+* Searching a larger space than the constraints require.
+* Collecting all candidates into a list before testing them.
+* Using `return` inside nested `dolist` forms and expecting to leave all of them.
+* Concluding that an idea is correct because small cases found no counterexample, without an argument that small cases suffice.
+
+## 65.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| search policies | **Functions.** An enumerator is an ordinary function argument. |
+| `do-choices` | **Justified:** it binds names and changes what `return` means. |
+| a macro that builds an enumerator from constraints | **Rejected.** That is a constraint solver, and belongs in a language with its own analysis. |
+
+## 65.15 Exercises
+
+1. *(Beginner)* Find the largest sum of a contiguous run in a vector, trying every run. Make the obvious cubic version quadratic.
+2. *(Intermediate)* Solve TWO + TWO = FOUR: distinct digits for distinct letters, no leading zero. How many solutions?
+3. *(Intermediate)* Enumerate subsets in **Gray code** order, so that each differs from the last in one item, and maintain the sum in constant time per subset.
+4. *(Advanced)* Write the step from one permutation to the next in lexicographic order, changing a vector in place.
+
+## 65.16 Further reading
+
+* Levitin, *Introduction to the Design and Analysis of Algorithms*, the chapter on brute force and exhaustive search.
+* Horowitz and Sahni, "Computing partitions with applications to the knapsack problem," *JACM* 21(2), 1974.
+* Kozen and Zaks, "Optimal bounds for the change-making problem," *Theoretical Computer Science* 123(2), 1994.
+* Knuth, *The Art of Computer Programming*, Volume 4A, on generating all tuples, permutations and combinations.
+
+## 65.17 Chapter summary
+
+* Separate the enumerator, the test and the policy.
+* Count the space first; a better representation can shrink it by orders of magnitude.
+* Meet in the middle trades memory for a square root of the search.
+* A complete enumerator is the whole proof, and makes brute force the oracle for everything after it.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -35183,4 +35605,9 @@ Notes, for honesty:
   3. **Mutation testing:** 29 mutants including the solutions. First sweep: 5 survivors. Three were real gaps (no string with a NUL character, so the polynomial's `c + 1` was unused; no cuckoo rebuild needed a larger table; no key wrapped round the ring) and are closed. Final: 27 detected. The two survivors are the tie-breaks in `make-hash-ring` and `rendezvous-node`, which run only on a 64-bit hash collision; **they are untested**.
   4. **Not established.** Proofs are by hand. The probability bounds assume independent draws from the family, which a Park-Miller generator only imitates. Cuckoo insertion cost is cited, not measured. No timings are claimed. The ring balance figures are two measurements of one input. The FNV test values and all citations are from memory; the FNV values agree with the implementation.
 
-*End of installment 43. Part V is complete. Next: Part VI, Chapter 65 (see PROGRESS.md).*
+* **Installment 44 (chapter 65).** Environment: SBCL 2.2.9.debian. All three modes: 661 tests, 956675 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The first build passed in `load` mode. Review of Chapter 8's mappers showed that the draft overstated the extra space of `subset-sum` (O(n²); it is O(n)); corrected.
+  2. **Mutation testing:** 23 mutants including the solutions, 22 detected (one only by heap exhaustion). The survivor drops the test that T is not zero in TWO + TWO = FOUR; it is equivalent, because F not zero already forces T to be at least 5.
+  3. **Not established.** Proofs are by hand. Candidate counts are upper bounds from counting; no running times were measured. The Kozen-Zaks bound is cited from memory and checked only on coin systems {1, a, b} with b up to 15 against amounts up to 60. All citations are from memory.
+
+*End of installment 44. Next: Part VI, Chapter 66 (see PROGRESS.md).*

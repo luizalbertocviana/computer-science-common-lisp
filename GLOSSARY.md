@@ -258,3 +258,6 @@
 **Cuckoo hashing.** Open addressing with two possible slots per key, moving occupants to make room (Ch. 64).
 **k-independence.** A hash family's property that any k distinct keys get uniformly and independently distributed codes (Ch. 64).
 **Perfect hash.** A hash function without collisions on a given set of keys (Ch. 64).
+**Brute force (exhaustive search).** Examining every candidate that could be a solution (Ch. 65).
+**Candidate space.** The set of possible solutions that a search examines (Ch. 65).
+**Meet in the middle.** Splitting a search into two halves and matching their results, trading memory for time (Ch. 65).

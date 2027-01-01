@@ -9,7 +9,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 1 Architecture (TOC, dependencies, conventions, repository, tooling) | **done** |
 | 2 Foundations | **Part I complete (10 of 10 chapters)**; Part II (Common Lisp as a language workbench) chapters 11-26 and the capstone `csbook-kit` done |
 | 3 Core computer science | **Part III written: chapters 27-36 and capstone** |
-| 4 Advanced computer science | planned (Part V complete: chapters 55-64) |
+| 4 Advanced computer science | planned (Part V complete: chapters 55-64; Part VI started: chapter 65) |
 | 5 Integration | planned |
 | 6 Final review | planned |
 
@@ -84,6 +84,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 62 | Selection and Order Statistics | done | verified | against `sort`; exact average to n = 7; partition-size bound to n = 600; 11 mutants | 4 exercises; all tested |
 | 63 | Tree Traversals | done | verified | all 2,056 tree shapes to 8 nodes; exact stack peaks and Morris move count; early exit from Morris at every key; 32 mutants, 31 detected, 1 equivalent | 4 exercises; all tested |
 | 64 | Hashing Algorithms | done | verified | published FNV-1a values; exhaustive polynomial and tabulation bounds; cuckoo model test and undo; consistent-hashing movement properties; 29 mutants, 27 detected, 2 tie-breaks untested | 4 exercises; all tested |
+| 65 | Brute Force | done | verified | known queens counts; two subset-sum methods and two queens representations agree; greedy counterexamples; 23 mutants, 22 detected, 1 equivalent | 4 exercises; all tested |
 
 ## Quality log
 
@@ -146,6 +147,8 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapter 64: 29 mutants, 3 real gaps closed, 2 tie-breaks untested. A collision estimate for random codes did not hold for FNV on sequential names: run the exercise before quoting the estimate.
 
+* Chapter 65: 23 mutants, 1 equivalent. Check a complexity claim against the helper's source before writing it (the subset mapper shares tails). Check every chapter cross-reference against the table of contents. Run mutants in batches of about six, one process each, writing results as they come.
+
 ## Next exact task
 
-**Part VI, Chapter 65: Brute Force**, the first chapter of Algorithmic Paradigms. Counting the candidates is in chapter 8 and permutation/subset mappers are there too: build on them. Part V has no capstone listed in the table of contents although its header says every part ends with one: ask the owner whether to add one. Read the table of contents entry, follow the chapter template of chapter 64, and keep all three verification modes and the mutation script green.
+**Part VI, Chapter 66: Divide and Conquer.** The maximum-run exercise of chapter 65 is a natural worked example; recurrences are in chapter 60 or nearby (check), and merge sort and quicksort are already in Part V: build on them. The Part VI capstone is `define-dp`. The Part V capstone is still not listed: ask the owner. Read the table of contents entry, follow the chapter template, and keep all three verification modes and the mutation script green.

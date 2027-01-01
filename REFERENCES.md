@@ -149,3 +149,6 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Karger, D., et al. "Consistent hashing and random trees." *STOC*, 1997.
 * Thaler, D., and Ravishankar, C. "Using name-based mappings to increase hit rates." *IEEE/ACM Transactions on Networking* 6(1), 1998.
 * Lamping, J., and Veach, E. "A fast, minimal memory, consistent hash algorithm." arXiv:1406.2294, 2014.
+* Horowitz, E., and Sahni, S. "Computing partitions with applications to the knapsack problem." *JACM* 21(2), 1974.
+* Kozen, D., and Zaks, S. "Optimal bounds for the change-making problem." *Theoretical Computer Science* 123(2), 1994.
+* Levitin, A. *Introduction to the Design and Analysis of Algorithms.* Pearson.
