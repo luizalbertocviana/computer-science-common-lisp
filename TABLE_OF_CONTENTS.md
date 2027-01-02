@@ -86,7 +86,7 @@ flowchart TD
 
 65 Brute Force · 66 Divide and Conquer · 67 Decrease and Conquer · 68 Greedy Algorithms · 69 Dynamic Programming (memoization and tabulation) · 70 Backtracking · 71 Branch and Bound · 72 Randomized Algorithms · 73 Approximation Algorithms · 74 Online Algorithms · 75 Streaming Algorithms · 76 Parallel Algorithms
 
-✅ 65
+✅ 65-66
 
 *Capstone:* `define-dp` generates memoized and tabulated variants from a recurrence and cross-checks them.
 

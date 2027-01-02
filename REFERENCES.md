@@ -152,3 +152,7 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Horowitz, E., and Sahni, S. "Computing partitions with applications to the knapsack problem." *JACM* 21(2), 1974.
 * Kozen, D., and Zaks, S. "Optimal bounds for the change-making problem." *Theoretical Computer Science* 123(2), 1994.
 * Levitin, A. *Introduction to the Design and Analysis of Algorithms.* Pearson.
+* Karatsuba, A., and Ofman, Y. "Multiplication of multidigit numbers on automata." *Soviet Physics Doklady* 7, 1963.
+* Strassen, V. "Gaussian elimination is not optimal." *Numerische Mathematik* 13, 1969.
+* Shamos, M. I., and Hoey, D. "Closest-point problems." *FOCS*, 1975.
+* Bentley, J. "Programming pearls: algorithm design techniques." *Communications of the ACM* 27(9), 1984.

@@ -261,3 +261,5 @@
 **Brute force (exhaustive search).** Examining every candidate that could be a solution (Ch. 65).
 **Candidate space.** The set of possible solutions that a search examines (Ch. 65).
 **Meet in the middle.** Splitting a search into two halves and matching their results, trading memory for time (Ch. 65).
+**Divide and conquer.** Solving a problem by dividing it into smaller instances, solving them and combining the results (Ch. 66).
+**Karatsuba multiplication.** Multiplying two-part numbers or polynomials with three recursive products instead of four (Ch. 66).

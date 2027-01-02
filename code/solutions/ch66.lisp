@@ -1,0 +1,141 @@
+(in-package :cs)
+
+(defun majority-element (vector)
+  "The element occurring more than half the time and T; or NIL and NIL."
+  (labels ((walk (start end)
+             (cond ((= (- end start) 1) (values (aref vector start) t))
+                   (t (let ((middle (floor (+ start end) 2)))
+                        (multiple-value-bind (a found-a) (walk start middle)
+                          (multiple-value-bind (b found-b) (walk middle end)
+                            (cond ((and found-a (major-p a start end)) (values a t))
+                                  ((and found-b (major-p b start end)) (values b t))
+                                  (t (values nil nil)))))))))
+           (major-p (x start end)
+             (> (count x vector :start start :end end) (floor (- end start) 2))))
+    (if (zerop (length vector))
+        (values nil nil)
+        (walk 0 (length vector)))))
+
+(defun merge-skylines (a b)
+  (let ((ha 0) (hb 0) (last 0) (out '()))
+    (loop while (or a b)
+          do (let ((x (cond ((null a) (car (first b)))
+                            ((null b) (car (first a)))
+                            (t (min (car (first a)) (car (first b)))))))
+               (when (and a (= (car (first a)) x))
+                 (setf ha (cdr (pop a))))
+               (when (and b (= (car (first b)) x))
+                 (setf hb (cdr (pop b))))
+               (let ((h (max ha hb)))
+                 (unless (= h last)
+                   (push (cons x h) out)
+                   (setf last h)))))
+    (nreverse out)))
+
+(defun skyline (buildings)
+  "BUILDINGS are (LEFT RIGHT HEIGHT) with LEFT < RIGHT and HEIGHT > 0."
+  (cond ((null buildings) '())
+        ((null (rest buildings))
+         (destructuring-bind (left right height) (first buildings)
+           (list (cons left height) (cons right 0))))
+        (t (let ((half (floor (length buildings) 2)))
+             (merge-skylines (skyline (subseq buildings 0 half))
+                             (skyline (nthcdr half buildings)))))))
+
+(defun tile-board (k hole-row hole-column)
+  "A 2^K board where the hole holds 0 and each L-shaped piece has its own number."
+  (let* ((n (ash 1 k))
+         (board (make-array (list n n) :initial-element nil))
+         (piece 0))
+    (labels ((walk (top left size hr hc)        ; (HR HC) is already occupied
+               (when (> size 1)
+                 (let ((h (floor size 2))
+                       (id (incf piece))
+                       (parts '()))
+                   (dolist (dr (list 0 h))
+                     (dolist (dc (list 0 h))
+                       (let ((r (+ top dr))
+                             (c (+ left dc)))
+                         (if (and (< (1- r) hr (+ r h)) (< (1- c) hc (+ c h)))
+                             (push (list r c hr hc) parts)
+                             ;; the square of this quadrant nearest the centre
+                             (let ((mr (+ top h (if (zerop dr) -1 0)))
+                                   (mc (+ left h (if (zerop dc) -1 0))))
+                               (setf (aref board mr mc) id)
+                               (push (list r c mr mc) parts))))))
+                   (loop for (r c row column) in parts
+                         do (walk r c h row column))))))
+      (setf (aref board hole-row hole-column) 0)
+      (walk 0 0 n hole-row hole-column))
+    board))
+
+(defun l-piece-p (cells)
+  "Three cells inside a 2x2 square."
+  (and (= (length cells) 3)
+       (let ((rows (mapcar #'car cells))
+             (columns (mapcar #'cdr cells)))
+         (and (= (- (reduce #'max rows) (reduce #'min rows)) 1)
+              (= (- (reduce #'max columns) (reduce #'min columns)) 1)))))
+
+(defun strassen-any (a b)
+  "STRASSEN for square matrices of any positive side, by padding with zeros."
+  (let* ((n (array-dimension a 0))
+         (size (ash 1 (integer-length (1- n)))))
+    (flet ((pad (m)
+             (let ((p (make-array (list size size) :initial-element 0)))
+               (dotimes (i n p)
+                 (dotimes (j n)
+                   (setf (aref p i j) (aref m i j)))))))
+      (matrix-block (strassen (pad a) (pad b)) 0 0 n))))
+
+(deftest test-solutions-66
+  (check (for-all ((xs (gen-list (gen-integer 0 2) :max-length 11)))
+           (multiple-value-bind (m found) (majority-element (coerce xs 'vector))
+             (let ((true (find-if (lambda (x) (> (count x xs) (floor (length xs) 2))) xs)))
+               (if true
+                   (and found (= m true))
+                   (not found))))))
+  (check (equal (skyline '((1 5 3) (2 7 2) (6 8 4)))
+                '((1 . 3) (5 . 2) (6 . 4) (8 . 0))))
+  (let ((rng (make-rng 9)))
+    (dotimes (trial 200)
+      (let* ((buildings (loop repeat (random-below rng 8)
+                              collect (let ((left (random-below rng 20)))
+                                        (list left (+ left 1 (random-below rng 8))
+                                              (+ 1 (random-below rng 5))))))
+             (outline (skyline buildings)))
+        (check (loop for x from 0 to 30
+                     always (= (loop with h = 0
+                                     for (px . ph) in outline
+                                     while (<= px x)
+                                     do (setf h ph)
+                                     finally (return h))
+                               (loop for (l r h) in buildings
+                                     when (and (<= l x) (< x r)) maximize h into top
+                                     finally (return (or top 0))))))
+        (check (loop for (p q) on outline
+                     while q
+                     always (and (< (car p) (car q)) (/= (cdr p) (cdr q))))))))
+  (loop for k from 0 to 3
+        do (let ((n (ash 1 k)))
+             (dotimes (hr n)
+               (dotimes (hc n)
+                 (let ((board (tile-board k hr hc))
+                       (cells (make-hash-table)))
+                   (dotimes (r n)
+                     (dotimes (c n)
+                       (push (cons r c) (gethash (aref board r c) cells))))
+                   (check (equal (gethash 0 cells) (list (cons hr hc))))
+                   (check (null (gethash nil cells)))
+                   (check (= (hash-table-count cells) (1+ (floor (1- (* n n)) 3))))
+                   (check (loop for id being the hash-keys of cells using (hash-value where)
+                                always (or (eql id 0) (l-piece-p where)))))))))
+  (let ((rng (make-rng 13)))
+    (loop for n from 1 to 7
+          do (let ((a (random-matrix n rng))
+                   (b (random-matrix n rng)))
+               (check (equalp (strassen-any a b) (naive-matrix-product a b))))))
+  ;; A side that is already a power of two must not be padded.
+  (let ((*multiplications* 0))
+    (strassen-any (random-matrix 4 (make-rng 1)) (random-matrix 4 (make-rng 2)))
+    (check (= *multiplications* 49))))

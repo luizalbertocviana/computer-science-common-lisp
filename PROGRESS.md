@@ -9,7 +9,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 1 Architecture (TOC, dependencies, conventions, repository, tooling) | **done** |
 | 2 Foundations | **Part I complete (10 of 10 chapters)**; Part II (Common Lisp as a language workbench) chapters 11-26 and the capstone `csbook-kit` done |
 | 3 Core computer science | **Part III written: chapters 27-36 and capstone** |
-| 4 Advanced computer science | planned (Part V complete: chapters 55-64; Part VI started: chapter 65) |
+| 4 Advanced computer science | planned (Part V complete: chapters 55-64; Part VI started: chapters 65-66) |
 | 5 Integration | planned |
 | 6 Final review | planned |
 
@@ -85,6 +85,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 63 | Tree Traversals | done | verified | all 2,056 tree shapes to 8 nodes; exact stack peaks and Morris move count; early exit from Morris at every key; 32 mutants, 31 detected, 1 equivalent | 4 exercises; all tested |
 | 64 | Hashing Algorithms | done | verified | published FNV-1a values; exhaustive polynomial and tabulation bounds; cuckoo model test and undo; consistent-hashing movement properties; 29 mutants, 27 detected, 2 tie-breaks untested | 4 exercises; all tested |
 | 65 | Brute Force | done | verified | known queens counts; two subset-sum methods and two queens representations agree; greedy counterexamples; 23 mutants, 22 detected, 1 equivalent | 4 exercises; all tested |
+| 66 | Divide and Conquer | done | verified | Karatsuba and Strassen against naive products with exact multiplication counts; closest pair against all pairs; 22 mutants, all detected after 3 gaps closed | 4 exercises; all tested |
 
 ## Quality log
 
@@ -149,6 +150,8 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapter 65: 23 mutants, 1 equivalent. Check a complexity claim against the helper's source before writing it (the subset mapper shares tails). Check every chapter cross-reference against the table of contents. Run mutants in batches of about six, one process each, writing results as they come.
 
+* Chapter 66: 22 mutants, 3 real gaps. Test a higher-order combinator with a non-commutative operation. When only performance distinguishes a fault, test an operation count.
+
 ## Next exact task
 
-**Part VI, Chapter 66: Divide and Conquer.** The maximum-run exercise of chapter 65 is a natural worked example; recurrences are in chapter 60 or nearby (check), and merge sort and quicksort are already in Part V: build on them. The Part VI capstone is `define-dp`. The Part V capstone is still not listed: ask the owner. Read the table of contents entry, follow the chapter template, and keep all three verification modes and the mutation script green.
+**Part VI, Chapter 67: Decrease and Conquer.** Binary search (chapter 55 or 72 of the sorting part), insertion sort (56), quickselect (62) and Euclid (chapter 92, not yet written) are the usual examples: build on what exists and do not duplicate it. The Part VI capstone is `define-dp`. The Part V capstone is still not listed: ask the owner. Read the table of contents entry, follow the chapter template, and keep all three verification modes and the mutation script green.
