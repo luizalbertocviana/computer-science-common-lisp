@@ -35801,6 +35801,373 @@ If the subproblems **overlap**, dividing repeats work exponentially; remember an
 
 ---
 
+# Chapter 67: Decrease and Conquer
+
+## 67.1 Learning objectives
+
+After this chapter you can:
+
+* recognize the three forms of the technique: decrease by a **constant**, by a **constant factor**, and by a **variable** amount;
+* compute powers under any associative operation with logarithmically many steps;
+* prove a strategy optimal by counting the outcomes of its questions;
+* turn a relation between a problem and **one** smaller problem into a loop.
+
+## 67.2 Motivation
+
+Divide and conquer (Chapter 66) solves several smaller problems. Often **one** is enough. You have met this already: binary search (Chapter 55), insertion sort (Chapter 56), quickselect (Chapter 62) and Euclid's algorithm (Chapter 7). This chapter names the pattern and adds new members.
+
+## 67.3 Intuition
+
+To find a word in a dictionary you open it in the middle and throw half away. To sort a hand of cards you assume all but the new card are already sorted. In both you ask: *if I had the answer for something smaller, how would I finish?*
+
+## 67.4 Formal definitions
+
+A decrease-and-conquer algorithm reduces an instance of size n to a **single** smaller instance:
+
+| Form | Smaller size | Typical cost of T(n) | Examples |
+|---|---|---|---|
+| by a constant | n − c | T(n − 1) + f(n) | insertion sort, Josephus |
+| by a constant factor | n/b | T(n/b) + f(n) | binary search, powers, weighing |
+| by a variable amount | depends on the input | no single recurrence | Euclid, quickselect, Nim |
+
+Solving downward by recursion or upward by a loop computes the same thing.
+
+## 67.5 Mathematical foundations
+
+T(n) = T(n − 1) + Θ(n) gives Θ(n²); T(n) = T(n/b) + Θ(1) gives Θ(log n). For lower bounds, a question with k possible answers distinguishes at most k^q cases after q questions, so finding one case among n needs at least ⌈log_k n⌉ questions (Chapter 10 makes this a statement about information).
+
+## 67.6 How it works
+
+Among n coins one is lighter, and a balance compares two groups. Weigh two groups of ⌈n/3⌉ coins. If one side rises, the light coin is on it; if they balance, it is among the rest. Either way at most ⌈n/3⌉ coins remain: **one** subproblem, a third of the size.
+
+```mermaid
+flowchart TD
+    W["9 coins: weigh 0,1,2 against 3,4,5"] -->|left lighter| L["0,1,2: weigh 0 against 1"]
+    W -->|balanced| R["6,7,8: weigh 6 against 7"]
+    W -->|right lighter| M["3,4,5: weigh 3 against 4"]
+```
+
+## 67.7 Pseudocode
+
+```text
+power(x, n):                          find-light(coins):
+  if n = 1: return x                    while more than one coin:
+  if n even: h = power(x, n/2)              weigh two groups of ceil(n/3)
+             return h∘h                     keep the lighter group, or the rest
+  return x ∘ power(x, n−1)              return the coin
+
+josephus(n, k):  survivor = 0
+                 for size from 2 to n: survivor = (survivor + k) mod size
+```
+
+## 67.8 Common Lisp implementation
+
+### Decrease by one: permutations by adjacent swaps
+
+Given all permutations of n − 1 items, insert the last item into every position of each, sweeping right to left, then left to right, alternately. Consecutive results then differ by **one swap of neighbours** (the Steinhaus–Johnson–Trotter order).
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(in-package :cs)
+
+(defun insert-at (item list position)
+  (append (subseq list 0 position) (cons item (nthcdr position list))))
+
+(defun adjacent-order-permutations (items)
+  "All permutations of the distinct ITEMS, each one adjacent swap from the last."
+  (if (null items)
+      (list '())
+      (let ((item (first (last items))))
+        (loop for p in (adjacent-order-permutations (butlast items))
+              for i from 0
+              append (let ((positions (loop for j from 0 to (length p) collect j)))
+                       (mapcar (lambda (j) (insert-at item p j))
+                               (if (evenp i) (reverse positions) positions)))))))
+
+(defun one-adjacent-swap-p (a b)
+  (let ((i (mismatch a b)))
+    (and i
+         (< (1+ i) (length a))
+         (eql (nth i a) (nth (1+ i) b))
+         (eql (nth (1+ i) a) (nth i b))
+         (equal (nthcdr (+ i 2) a) (nthcdr (+ i 2) b)))))
+
+(deftest test-adjacent-order-permutations
+  (check (equal (adjacent-order-permutations '(1 2 3))
+                '((1 2 3) (1 3 2) (3 1 2) (3 2 1) (2 3 1) (2 1 3))))
+  (check (equal (adjacent-order-permutations '()) '(())))
+  (loop for n from 1 to 6
+        do (let ((all (adjacent-order-permutations (loop for i below n collect i))))
+             (check (= (length all) (factorial n)))
+             (check (= (length (remove-duplicates all :test #'equal)) (factorial n)))
+             (check (loop for (a b) on all
+                          while b
+                          always (one-adjacent-swap-p a b))))))
+```
+
+### Decrease by half: powers
+
+Chapter 7 raised integers to powers modulo m. The method needs only an **associative** operation, so pass the operation in.
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(defun monoid-power (x n operation identity)
+  "X combined with itself N times by the associative OPERATION; IDENTITY if N is 0."
+  (check-type n (integer 0))
+  (labels ((walk (n)
+             (cond ((= n 1) x)
+                   ((evenp n) (let ((half (walk (floor n 2))))
+                                (funcall operation half half)))
+                   (t (funcall operation x (walk (1- n)))))))
+    (if (zerop n) identity (walk n))))
+
+(defun product-2x2 (a b)
+  "Matrices as lists (a11 a12 a21 a22)."
+  (destructuring-bind (a11 a12 a21 a22) a
+    (destructuring-bind (b11 b12 b21 b22) b
+      (list (+ (* a11 b11) (* a12 b21)) (+ (* a11 b12) (* a12 b22))
+            (+ (* a21 b11) (* a22 b21)) (+ (* a21 b12) (* a22 b22))))))
+
+(defun fibonacci-by-matrix (n)
+  "The Nth Fibonacci number: an entry of the Nth power of ((1 1) (1 0))."
+  (second (monoid-power '(1 1 1 0) n #'product-2x2 '(1 0 0 1))))
+
+(deftest test-monoid-power
+  (check (= (monoid-power 3 13 #'* 1) (expt 3 13)))
+  ;; With + as the operation this is the "Russian peasant" multiplication.
+  (check (= (monoid-power 238 13 #'+ 0) (* 238 13)))
+  (check (string= (monoid-power "ab" 3 (lambda (a b) (concatenate 'string a b)) "")
+                  "ababab"))
+  (check (eql (monoid-power 5 0 #'* 1) 1))
+  (check (equal (loop for n from 0 to 10 collect (fibonacci-by-matrix n))
+                '(0 1 1 2 3 5 8 13 21 34 55)))
+  ;; Exactly floor(log2 n) + (number of one bits) - 1 operations.
+  (check (loop for n from 1 to 600
+               always (let ((count 0))
+                        (monoid-power 1 n (lambda (a b) (incf count) (* a b)) 1)
+                        (= count (+ (integer-length n) (logcount n) -2))))))
+```
+
+### Decrease by a factor of three: the light coin
+
+The procedure is given only the **balance**, a function comparing two index ranges, so it cannot peek at the coins.
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(defun find-light-coin (n balance)
+  "The index of the one light coin among N >= 1. BALANCE takes (start1 start2 size)
+and returns :LEFT or :RIGHT for the lighter group, or :BALANCED."
+  (let ((start 0))
+    (loop while (> n 1)
+          do (let ((third (ceiling n 3)))
+               (ecase (funcall balance start (+ start third) third)
+                 (:left (setf n third))
+                 (:right (incf start third)
+                         (setf n third))
+                 (:balanced (incf start (* 2 third))
+                            (decf n (* 2 third))))))
+    start))
+
+(defun balance-for (light)
+  "A balance for coins of which number LIGHT is the light one."
+  (lambda (a b size)
+    (cond ((< (1- a) light (+ a size)) :left)
+          ((< (1- b) light (+ b size)) :right)
+          (t :balanced))))
+
+(defun ceiling-log (base n)
+  "The least Q with BASE^Q >= N."
+  (loop for q from 0
+        for reach = 1 then (* reach base)
+        when (>= reach n) return q))
+
+(deftest test-find-light-coin
+  (loop for n from 1 to 250
+        do (let ((worst 0)
+                 (right t))
+             (dotimes (light n)
+               (let* ((weighings 0)
+                      (balance (balance-for light))
+                      (found (find-light-coin n (lambda (a b size)
+                                                  (incf weighings)
+                                                  ;; Only real coins may be weighed.
+                                                  (unless (<= (max a b) (- n size))
+                                                    (setf right nil))
+                                                  (funcall balance a b size)))))
+                 (unless (= found light) (setf right nil))
+                 (setf worst (max worst weighings))))
+             (check right)
+             (check (= worst (ceiling-log 3 n))))))
+```
+
+### Decrease by one: Josephus
+
+n people stand in a circle, numbered from 0, and every k-th is removed until one remains. After the first removal, n − 1 people remain: the same problem, renumbered to start k places on. So J(1) = 0 and J(n) = (J(n − 1) + k) mod n.
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(defun josephus (n k)
+  (check-type n (integer 1))
+  (check-type k (integer 1))
+  (let ((survivor 0))
+    (loop for size from 2 to n
+          do (setf survivor (mod (+ survivor k) size)))
+    survivor))
+
+(defun josephus-by-simulation (n k)
+  (let ((circle (loop for i below n collect i))
+        (position 0))
+    (loop while (rest circle)
+          do (setf position (mod (+ position k -1) (length circle)))
+             (setf circle (append (subseq circle 0 position)
+                                  (nthcdr (1+ position) circle))))
+    (first circle)))
+
+(deftest test-josephus
+  (check (= (josephus 41 3) 30))        ; the traditional story: position 31
+  (check (loop for n from 1 to 60
+               always (loop for k from 1 to 9
+                            always (= (josephus n k) (josephus-by-simulation n k))))))
+```
+
+### Variable decrease: square roots and Nim
+
+Newton's iteration on integers moves down by a varying amount and stops at ⌊√n⌋. (The standard function `isqrt` does this job; it serves as the oracle.)
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(defun newton-isqrt (n)
+  (check-type n (integer 0))
+  (if (zerop n)
+      0
+      (let ((x (ash 1 (ceiling (integer-length n) 2)))) ; at least the root
+        (loop (let ((y (floor (+ x (floor n x)) 2)))
+                (if (< y x)
+                    (setf x y)
+                    (return x)))))))
+
+(deftest test-newton-isqrt
+  (check (loop for n from 0 to 5000 always (= (newton-isqrt n) (isqrt n))))
+  (check (loop for k from 1 to 60
+               for square = (expt (+ (expt 7 k) 1) 2)
+               always (and (= (newton-isqrt square) (isqrt square))
+                           (= (newton-isqrt (1- square)) (isqrt (1- square)))))))
+```
+
+In **Nim**, players take turns removing any positive number of objects from one heap; whoever takes the last object wins. Bouton's theorem: the player to move can force a win exactly when the exclusive or of the heap sizes, the **nim sum**, is not zero. The winning move reduces one heap so that the sum becomes zero.
+
+```lisp
+;;; [tested] algorithms/ch67-decrease-and-conquer.lisp
+(defun nim-move (heaps)
+  "A winning move as (values heap-index new-size), or NIL if there is none."
+  (let ((sum (reduce #'logxor heaps)))
+    (loop for heap in heaps
+          for i from 0
+          when (< (logxor heap sum) heap)
+            return (values i (logxor heap sum)))))
+
+(defun nim-wins-p (heaps memo)
+  "By exhaustive game search: can the player to move force a win?"
+  (multiple-value-bind (value found) (gethash heaps memo)
+    (if found
+        value
+        (setf (gethash heaps memo)
+              (loop for heap in heaps
+                    for i from 0
+                    thereis (loop for new below heap
+                                  thereis (let ((next (copy-list heaps)))
+                                            (setf (nth i next) new)
+                                            (not (nim-wins-p next memo)))))))))
+
+(deftest test-nim
+  (let ((memo (make-hash-table :test 'equal)))
+    (check (loop for a to 6
+                 always (loop for b to 6
+                              always (loop for c to 6
+                                           always (let ((heaps (list a b c)))
+                                                    (multiple-value-bind (i new) (nim-move heaps)
+                                                      (and (eq (nim-wins-p heaps memo) (and i t))
+                                                           (or (null i)
+                                                               (let ((next (copy-list heaps)))
+                                                                 (setf (nth i next) new)
+                                                                 (and (< new (nth i heaps))
+                                                                      (not (nim-wins-p next memo))))))))))))))
+```
+
+## 67.9 Correctness
+
+Each proof is induction on the size, with one inductive hypothesis.
+
+* **Adjacent order.** Within a sweep the new item moves by one place. Between sweeps it stays at the same end while the smaller permutation changes by one adjacent swap. ∎
+* **Powers.** x²ʰ = xʰ ∘ xʰ and xⁿ = x ∘ xⁿ⁻¹ by associativity; commutativity is not needed. ∎
+* **Light coin.** The invariant is that the light coin is among the n coins from `start`. Each of the three outcomes preserves it. ∎
+* **Newton.** Every step gives y ≥ ⌊√n⌋, because the average of x and n/x is at least √n. While x > ⌊√n⌋ we have n/x < x, so y < x. So the sequence falls until it reaches ⌊√n⌋ and then stops. ∎
+* **Nim.** From a position with nim sum 0 every move changes one heap, so the sum becomes nonzero. From a nonzero sum s, some heap h has the leading bit of s, so h ⊕ s < h, and that move gives sum 0. The empty position has sum 0 and is lost. ∎
+
+## 67.10 Complexity analysis
+
+| Algorithm | Cost | Extra space |
+|---|---|---|
+| adjacent-order permutations | Θ(n·n!) | Θ(n·n!) |
+| `monoid-power` | at most 2⌊log₂n⌋ operations | O(log n) stack |
+| light coin | ⌈log₃n⌉ weighings, optimal | O(1) |
+| Josephus | Θ(n) | O(1) |
+| Newton square root | O(log n) steps | O(1) numbers |
+| Nim move | Θ(number of heaps) | O(1) |
+
+The permutation function is also Θ(n·n!): each result is built in O(n), and the smaller levels are a fraction of the last. An operation count is not a time when numbers grow: the Fibonacci numbers here have Θ(n) digits, so the last multiplications dominate.
+
+The weighing bound is optimal because q weighings have at most 3^q outcome sequences, which must tell n coins apart.
+
+## 67.11 Practical applications
+
+* **Cryptography** raises numbers to enormous powers by repeated squaring (Chapter 157).
+* **Fault finding**: bisecting a history of changes to find the one that broke a build.
+* **Exhaustive search** in adjacent-swap order can update a tour's length in constant time from one candidate to the next.
+
+## 67.12 Alternatives and comparisons
+
+If one subproblem does not suffice, use divide and conquer. If the same smaller problems recur, record them (Chapter 69). If you can commit to a choice without solving the rest first, that is the greedy method (Chapter 68). Topological sorting by removing a vertex with no incoming edge is decrease by one; it waits for graphs (Chapter 79).
+
+## 67.13 Common mistakes
+
+* Computing `(power x (floor n 2))` twice instead of squaring one result, which makes the method linear.
+* Assuming the operation commutes when it only associates.
+* Splitting the coins in half when three groups are available.
+* Off-by-one renumbering in Josephus: be clear whether people count from 0 or 1.
+* Stopping Newton's iteration only when y = x, which can oscillate forever.
+
+## 67.14 Macro Verdict
+
+| Construct | Verdict |
+|---|---|
+| `monoid-power` | **A function** with the operation as an argument. |
+| the balance | **A function**, which is what keeps the search honest. |
+| a macro for "reduce and recurse" | **Rejected:** `loop` and recursion already say it. |
+
+## 67.15 Exercises
+
+1. *(Beginner)* Compute a gcd using only subtraction, halving and parity (**binary gcd**).
+2. *(Intermediate)* Find the Josephus survivor for k = 2 in constant time.
+3. *(Intermediate)* A **celebrity** is known by everyone and knows nobody. Find one among n people with at most 3(n − 1) questions "does a know b?".
+4. *(Advanced)* Visit the adjacent-swap permutations of 0 … n−1 **one at a time**, in linear time per step, without building the list.
+
+## 67.16 Further reading
+
+* Levitin, *Introduction to the Design and Analysis of Algorithms*, the chapter on decrease and conquer.
+* Bouton, C. L., "Nim, a game with a complete mathematical theory," *Annals of Mathematics* 3, 1901–1902.
+* Graham, Knuth and Patashnik, *Concrete Mathematics*, section 1.3, "The Josephus problem".
+* Knuth, *The Art of Computer Programming*, Volume 2, section 4.6.3, "Evaluation of powers".
+
+## 67.17 Chapter summary
+
+* One smaller problem, reduced by a constant, a factor, or a variable amount.
+* Associativity is all that repeated squaring needs.
+* Counting outcomes proves that three-way weighing is optimal.
+* A good invariant turns the recursion into a loop.
+
+---
+
 # Verification Record
 
 Produced by `sh tools/build.sh` on **SBCL 2.2.9.debian** (Ubuntu package), Linux.
@@ -36073,4 +36440,9 @@ Notes, for honesty:
   2. **Mutation testing:** 22 mutants including the solutions. First sweep: 4 survivors. Three were real gaps (the combinator was only tried with operations blind to order; nothing noticed a closest-pair scan without its strip filter; nothing noticed needless padding in `strassen-any`) and are closed. The fourth did not change behavior, being a badly written mutant, and was replaced. Final: 22 of 22 detected.
   3. **Not established.** Proofs are by hand. Multiplication counts are exact for the sizes tested (Karatsuba to length 64, Strassen to side 16); no running times were measured, so no crossover size is claimed. The bound of 7 comparisons is tested on the inputs in the tests. Floating-point accuracy was not examined. The Mermaid diagram was not rendered. Citations are from memory.
 
-*End of installment 45. Next: Part VI, Chapter 67 (see PROGRESS.md).*
+* **Installment 46 (chapter 67).** Environment: SBCL 2.2.9.debian. All three modes: 674 tests, 959416 checks, 0 failures; no duplicate names; the kit is unchanged at 19 tests, 223 checks.
+  1. The duplicate-name check showed that the planned Advanced exercise (`kth-of-two`) was already in chapter 55; it was replaced.
+  2. **Mutation testing:** 19 mutants including the solutions. First sweep: 1 survivor, a real gap: `find-light-coin` could weigh coins that do not exist without any test noticing. Closed. Final: 19 of 19 detected, one of them only by heap exhaustion.
+  3. **Not established.** Proofs are by hand; Bouton's theorem is also checked exhaustively for three heaps of up to 6. No running times were measured. The Mermaid diagram was not rendered. Citations are from memory.
+
+*End of installment 46. Next: Part VI, Chapter 68 (see PROGRESS.md).*

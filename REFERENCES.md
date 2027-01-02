@@ -156,3 +156,4 @@ Works cited so far. Each is a work I know to exist; page and section pointers ar
 * Strassen, V. "Gaussian elimination is not optimal." *Numerische Mathematik* 13, 1969.
 * Shamos, M. I., and Hoey, D. "Closest-point problems." *FOCS*, 1975.
 * Bentley, J. "Programming pearls: algorithm design techniques." *Communications of the ACM* 27(9), 1984.
+* Bouton, C. L. "Nim, a game with a complete mathematical theory." *Annals of Mathematics* 3, 1901–1902.

@@ -263,3 +263,5 @@
 **Meet in the middle.** Splitting a search into two halves and matching their results, trading memory for time (Ch. 65).
 **Divide and conquer.** Solving a problem by dividing it into smaller instances, solving them and combining the results (Ch. 66).
 **Karatsuba multiplication.** Multiplying two-part numbers or polynomials with three recursive products instead of four (Ch. 66).
+**Decrease and conquer.** Solving a problem by relating it to a single smaller instance (Ch. 67).
+**Nim sum.** The exclusive or of the heap sizes in Nim; zero exactly in losing positions (Ch. 67).

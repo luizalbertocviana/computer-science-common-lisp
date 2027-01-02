@@ -9,7 +9,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 1 Architecture (TOC, dependencies, conventions, repository, tooling) | **done** |
 | 2 Foundations | **Part I complete (10 of 10 chapters)**; Part II (Common Lisp as a language workbench) chapters 11-26 and the capstone `csbook-kit` done |
 | 3 Core computer science | **Part III written: chapters 27-36 and capstone** |
-| 4 Advanced computer science | planned (Part V complete: chapters 55-64; Part VI started: chapters 65-66) |
+| 4 Advanced computer science | planned (Part V complete: chapters 55-64; Part VI started: chapters 65-67) |
 | 5 Integration | planned |
 | 6 Final review | planned |
 
@@ -86,6 +86,7 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 | 64 | Hashing Algorithms | done | verified | published FNV-1a values; exhaustive polynomial and tabulation bounds; cuckoo model test and undo; consistent-hashing movement properties; 29 mutants, 27 detected, 2 tie-breaks untested | 4 exercises; all tested |
 | 65 | Brute Force | done | verified | known queens counts; two subset-sum methods and two queens representations agree; greedy counterexamples; 23 mutants, 22 detected, 1 equivalent | 4 exercises; all tested |
 | 66 | Divide and Conquer | done | verified | Karatsuba and Strassen against naive products with exact multiplication counts; closest pair against all pairs; 22 mutants, all detected after 3 gaps closed | 4 exercises; all tested |
+| 67 | Decrease and Conquer | done | verified | weighing counts optimal to n = 250; Josephus against simulation; Nim against game search; 19 mutants, all detected after 1 gap closed | 4 exercises; all tested |
 
 ## Quality log
 
@@ -152,6 +153,8 @@ Status key: **verified** = code extracted and all tests pass in both `load` and 
 
 * Chapter 66: 22 mutants, 3 real gaps. Test a higher-order combinator with a non-commutative operation. When only performance distinguishes a fault, test an operation count.
 
+* Chapter 67: 19 mutants, 1 real gap. Before writing an exercise, grep the solutions of earlier chapters for it. A test double (a balance, an oracle) should reject calls the real thing could not answer.
+
 ## Next exact task
 
-**Part VI, Chapter 67: Decrease and Conquer.** Binary search (chapter 55 or 72 of the sorting part), insertion sort (56), quickselect (62) and Euclid (chapter 92, not yet written) are the usual examples: build on what exists and do not duplicate it. The Part VI capstone is `define-dp`. The Part V capstone is still not listed: ask the owner. Read the table of contents entry, follow the chapter template, and keep all three verification modes and the mutation script green.
+**Part VI, Chapter 68: Greedy Algorithms.** Chapter 65 already has `greedy-coins` and `greedy-counterexample`: build on them. Huffman coding, MST and Dijkstra have their own later chapters (check the table of contents): mention, do not implement them there. The Part VI capstone is `define-dp`. The Part V capstone is still not listed: ask the owner. Follow the chapter template and keep all three verification modes and the mutation script green.

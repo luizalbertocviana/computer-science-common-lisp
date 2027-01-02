@@ -32,7 +32,8 @@
  "algorithms/ch60-bucket-sort.lisp" "algorithms/ch61-lower-bound.lisp"
  "algorithms/ch62-selection.lisp" "algorithms/ch63-traversals.lisp"
  "algorithms/ch64-hashing.lisp" "algorithms/ch65-brute-force.lisp"
- "algorithms/ch66-divide-and-conquer.lisp" "solutions/ch01.lisp"
+ "algorithms/ch66-divide-and-conquer.lisp"
+ "algorithms/ch67-decrease-and-conquer.lisp" "solutions/ch01.lisp"
  "solutions/ch02.lisp" "solutions/ch03.lisp" "solutions/ch04.lisp"
  "solutions/ch05.lisp" "solutions/ch06.lisp" "solutions/ch07.lisp"
  "solutions/ch08.lisp" "solutions/ch09.lisp" "solutions/ch10.lisp"
@@ -55,4 +56,4 @@
  "solutions/ch57.lisp" "solutions/ch58.lisp" "solutions/ch59.lisp"
  "solutions/ch60.lisp" "solutions/ch61.lisp" "solutions/ch62.lisp"
  "solutions/ch63.lisp" "solutions/ch64.lisp" "solutions/ch65.lisp"
- "solutions/ch66.lisp")
+ "solutions/ch66.lisp" "solutions/ch67.lisp")
